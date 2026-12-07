@@ -191,7 +191,7 @@ async function buildBootstrapPayload(session) {
     offersByProduct: { AT: atOffers, MT: mtOffers },
     states: (st.locations && st.locations.length ? st.locations.map(l => l.name) : LOCATION_PRESETS),
     locations: st.locations || [],
-    languages: ['Hindi', 'Telugu', 'English', 'Kannada', 'Tamil', 'Marathi', 'Bengali', 'Gujarati', 'Malayalam', 'Punjabi', 'Odia', 'Bhojpuri'],
+    languages: [],
     igPresets: st.igPresets,
     adCopies: st.adCopies,
     attributions: ['7-1-1', '1-1-1'],
@@ -254,6 +254,8 @@ async function handleValidateQueue(items, session) {
       let reason = 'OK';
       if (as.mediaSource === 'local' && as.localFiles && as.localFiles.length) {
         found = groupLocalFiles(as.localFiles).slice(0, adsCount);
+      } else if (!offer || !lang) {
+        reason = !offer ? 'Missing Drive Root folder' : `No Language subfolder selected under "${offer}"`;
       } else {
         const driveRes = await listFilesInDriveFolder(prod, offer, lang, startNum);
         found = (driveRes.files || []).slice(0, adsCount);
@@ -430,8 +432,8 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job) {
               const subSpec = {
                 ...campSpec,
                 product: String(as.product || campSpec.product).toUpperCase(),
-                offer: String(as.offer || 'Cycle'),
-                lang: String(as.lang || 'Hindi'),
+                offer: String(as.offer || '').trim(),
+                lang: String(as.lang || '').trim(),
                 budget: parseFloat(as.budget || campSpec.budget) || 500,
                 bidStrategy: String(as.bidStrategy || campSpec.bidStrategy),
                 bid: parseFloat(as.bid !== undefined && as.bid !== '' ? as.bid : campSpec.bid) || 0,
@@ -812,16 +814,30 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && pathname === '/api/drive/languages') {
       const prod = reqUrl.searchParams.get('product') || 'AT';
       const offer = reqUrl.searchParams.get('offer') || '';
-      const languages = await getLanguagesForOffer(prod, offer);
-      return sendJson(res, 200, { ok: true, languages });
+      const refresh = reqUrl.searchParams.get('refresh') === '1';
+      const languages = offer ? await getLanguagesForOffer(prod, offer, refresh) : [];
+      return sendJson(res, 200, { ok: true, product: prod, offer, languages });
     }
 
     if (req.method === 'GET' && pathname === '/api/drive/preview') {
       const prod = reqUrl.searchParams.get('product') || 'AT';
       const offer = reqUrl.searchParams.get('offer') || '';
-      const lang = reqUrl.searchParams.get('lang') || 'Hindi';
+      const lang = reqUrl.searchParams.get('lang') || '';
       const start = parseInt(reqUrl.searchParams.get('start') || '1', 10) || 1;
       const count = parseInt(reqUrl.searchParams.get('count') || '6', 10) || 6;
+
+      if (!offer || !lang) {
+        return sendJson(res, 200, {
+          ok: true,
+          reason: !offer ? 'Select a Drive Root folder first.' : 'No Language subfolder available under this Root.',
+          totalAvailable: 0,
+          selectedCount: 0,
+          pairedCount: 0,
+          videoCount: 0,
+          singleCount: 0,
+          items: []
+        });
+      }
 
       const driveRes = await listFilesInDriveFolder(prod, offer, lang, start);
       const slice = (driveRes.files || []).slice(0, count);

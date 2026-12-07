@@ -11,6 +11,7 @@ const STATE = {
   teamActivity: [],
   offersByProduct: { AT: [], MT: [] },
   langsByOfferCache: {},
+  langsPending: {},
   locations: [],
   locMap: {},
   locPickedGeoItems: [],
@@ -541,7 +542,8 @@ async function bootstrapWorkspace() {
   const data = await api('/api/bootstrap');
   applyBootstrapData(data);
   if (STATE.builderAdSets.length === 0) {
-    addBuilderAdSet({ offer: STATE.offersByProduct.AT[0] || 'Cycle', lang: 'Hindi', adsCount: 6, driveStartNum: 1 });
+    const firstOffer = (STATE.offersByProduct.AT || [])[0] || '';
+    addBuilderAdSet({ offer: firstOffer, lang: '', adsCount: 6, driveStartNum: 1 });
   }
   renderQueue();
   renderLaunchHistory();
@@ -582,7 +584,7 @@ function applyBootstrapData(data) {
   STATE.locMap = {};
   STATE.locations.forEach(l => { STATE.locMap[l.name] = l; });
   STATE.states = STATE.locations.length ? STATE.locations.map(l => l.name) : (data.states || ['APTS']);
-  STATE.languages = data.languages || ['Hindi', 'Telugu', 'English'];
+  STATE.languages = Array.isArray(data.languages) ? data.languages : [];
   STATE.igPresets = data.igPresets || [];
   STATE.igMap = {};
   STATE.igPresets.forEach(ig => { STATE.igMap[ig.name] = ig; });
@@ -694,24 +696,113 @@ function onBuilderAccountChange() {
   updateNamePreview();
 }
 
+function langsCacheKey(product, offer) {
+  return `${String(product || 'AT').toUpperCase()}::${String(offer || '').trim()}`;
+}
+
+function syncRowsWithOfferLangs(product, offer, langs) {
+  const p = String(product || 'AT').toUpperCase();
+  const o = String(offer || '').trim();
+  const list = Array.isArray(langs) ? langs : [];
+  let builderChanged = false;
+  STATE.builderAdSets.forEach(as => {
+    if (String(as.product || '').toUpperCase() === p && String(as.offer || '').trim() === o) {
+      if (as.mediaSource === 'local') return;
+      const match = list.find(l => l.toLowerCase() === String(as.lang || '').trim().toLowerCase());
+      const next = match || (list[0] || '');
+      if (as.lang !== next) {
+        as.lang = next;
+        builderChanged = true;
+      }
+    }
+  });
+
+  let anaChanged = false;
+  (STATE.analyzerRows || []).forEach(r => {
+    if (r.action === 'New Root' && String(r.product || '').toUpperCase() === p && String(r.newOffer || '').trim() === o) {
+      const match = list.find(l => l.toLowerCase() === String(r.newLang || '').trim().toLowerCase());
+      const next = match || (list[0] || '');
+      if (r.newLang !== next) {
+        r.newLang = next;
+        anaChanged = true;
+      }
+    }
+  });
+
+  if (builderChanged || STATE.builderAdSets.some(as => String(as.product || '').toUpperCase() === p && String(as.offer || '').trim() === o)) {
+    renderBuilderAdSets();
+    updateNamePreview();
+  }
+  if (anaChanged || (STATE.analyzerRows || []).some(r => r.action === 'New Root' && String(r.product || '').toUpperCase() === p && String(r.newOffer || '').trim() === o)) {
+    renderAnalyzerTable();
+  }
+}
+
+async function ensureLanguagesForOffer(product, offer, { forceRefresh = false } = {}) {
+  const p = String(product || 'AT').toUpperCase();
+  const o = String(offer || '').trim();
+  if (!o) return [];
+  const key = langsCacheKey(p, o);
+  if (!forceRefresh && Array.isArray(STATE.langsByOfferCache[key])) {
+    syncRowsWithOfferLangs(p, o, STATE.langsByOfferCache[key]);
+    return STATE.langsByOfferCache[key];
+  }
+  if (!forceRefresh && STATE.langsPending[key]) {
+    return STATE.langsPending[key];
+  }
+  const req = api(`/api/drive/languages?product=${encodeURIComponent(p)}&offer=${encodeURIComponent(o)}${forceRefresh ? '&refresh=1' : ''}`)
+    .then(d => {
+      const langs = Array.isArray(d && d.languages) ? d.languages : [];
+      STATE.langsByOfferCache[key] = langs;
+      delete STATE.langsPending[key];
+      syncRowsWithOfferLangs(p, o, langs);
+      return langs;
+    })
+    .catch(() => {
+      delete STATE.langsPending[key];
+      return Array.isArray(STATE.langsByOfferCache[key]) ? STATE.langsByOfferCache[key] : [];
+    });
+  STATE.langsPending[key] = req;
+  return req;
+}
+
 async function onBuilderProductChange() {
   const prod = document.getElementById('fProduct').value;
   let offers = STATE.offersByProduct[prod] || [];
   STATE.builderAdSets.forEach(as => {
     as.product = prod;
-    if (offers.length && !offers.includes(as.offer)) as.offer = offers[0];
+    if (offers.length) {
+      if (!offers.includes(as.offer)) as.offer = offers[0];
+    } else {
+      as.offer = '';
+    }
+    const cached = STATE.langsByOfferCache[langsCacheKey(prod, as.offer)];
+    as.lang = Array.isArray(cached) ? (cached[0] || '') : '';
   });
   renderBuilderAdSets();
   updateNamePreview();
   try {
     const d = await api(`/api/drive/offers?product=${encodeURIComponent(prod)}&refresh=1`);
-    if (d && Array.isArray(d.offers) && d.offers.length) {
+    if (d && Array.isArray(d.offers)) {
       STATE.offersByProduct[prod] = d.offers;
+      const seenOffers = new Set();
       STATE.builderAdSets.forEach(as => {
-        if (as.product === prod && !d.offers.includes(as.offer)) as.offer = d.offers[0];
+        if (as.product === prod) {
+          if (d.offers.length) {
+            if (!d.offers.includes(as.offer)) {
+              as.offer = d.offers[0];
+              as.lang = '';
+            }
+          } else {
+            as.offer = '';
+            as.lang = '';
+          }
+          if (as.offer) seenOffers.add(as.offer);
+        }
       });
       renderBuilderAdSets();
       updateNamePreview();
+      seenOffers.forEach(o => ensureLanguagesForOffer(prod, o, { forceRefresh: true }));
     }
   } catch {}
 }
@@ -760,10 +851,31 @@ async function rescanDriveQuick() {
   const btn = document.getElementById('btnQuickRescanDrive');
   btn.disabled = true;
   try {
+    STATE.langsByOfferCache = {};
+    STATE.langsPending = {};
     const d = await api('/api/drive/rescan', { method: 'POST', body: JSON.stringify({}) });
     STATE.offersByProduct = d.offersByProduct || STATE.offersByProduct;
+    const toFetch = [];
+    STATE.builderAdSets.forEach(as => {
+      const list = STATE.offersByProduct[as.product] || [];
+      if (as.mediaSource !== 'local' && list.length && !list.includes(as.offer)) {
+        as.offer = list[0];
+        as.lang = '';
+      }
+      if (as.offer) toFetch.push([as.product, as.offer]);
+    });
+    (STATE.analyzerRows || []).forEach(r => {
+      if (r.action === 'New Root' && r.newOffer) toFetch.push([r.product, r.newOffer]);
+    });
     renderBuilderAdSets();
     if (STATE.analyzerRows && STATE.analyzerRows.length) renderAnalyzerTable();
+    const seen = new Set();
+    await Promise.all(toFetch.map(([p, o]) => {
+      const k = langsCacheKey(p, o);
+      if (seen.has(k)) return Promise.resolve();
+      seen.add(k);
+      return ensureLanguagesForOffer(p, o, { forceRefresh: true });
+    }));
     const atCnt = (STATE.offersByProduct.AT || []).length;
     const mtCnt = (STATE.offersByProduct.MT || []).length;
     showToast(`Drive folders synced: ${atCnt} AT roots, ${mtCnt} MT roots`, 'success');
@@ -775,10 +887,15 @@ async function rescanDriveQuick() {
 function addBuilderAdSet(preset = {}) {
   const prod = preset.product || document.getElementById('fProduct').value || 'AT';
   const offers = STATE.offersByProduct[prod] || [];
+  const chosenOffer = preset.offer !== undefined ? preset.offer : (offers[0] || '');
+  const cachedLangs = STATE.langsByOfferCache[langsCacheKey(prod, chosenOffer)];
+  const chosenLang = preset.lang !== undefined
+    ? preset.lang
+    : (Array.isArray(cachedLangs) ? (cachedLangs[0] || '') : '');
   STATE.builderAdSets.push({
     product: prod,
-    offer: preset.offer || offers[0] || 'Cycle',
-    lang: preset.lang || 'Hindi',
+    offer: chosenOffer,
+    lang: chosenLang,
     adsCount: preset.adsCount || 6,
     driveStartNum: preset.driveStartNum || 1,
     mediaSource: preset.mediaSource || 'drive',
@@ -787,6 +904,9 @@ function addBuilderAdSet(preset = {}) {
   document.getElementById('fAdsetCount').value = STATE.builderAdSets.length;
   renderBuilderAdSets();
   updateNamePreview();
+  if (chosenOffer && (STATE.builderAdSets[STATE.builderAdSets.length - 1].mediaSource !== 'local')) {
+    ensureLanguagesForOffer(prod, chosenOffer);
+  }
 }
 
 function setBuilderAdSetCount(val) {
@@ -808,8 +928,20 @@ function removeBuilderAdSet(idx) {
 }
 
 function updateBuilderAdSetField(idx, field, val) {
-  if (!STATE.builderAdSets[idx]) return;
-  STATE.builderAdSets[idx][field] = val;
+  const as = STATE.builderAdSets[idx];
+  if (!as) return;
+  as[field] = val;
+  if (field === 'offer') {
+    const cached = STATE.langsByOfferCache[langsCacheKey(as.product, val)];
+    if (Array.isArray(cached)) {
+      const match = cached.find(l => l.toLowerCase() === String(as.lang || '').trim().toLowerCase());
+      as.lang = match || (cached[0] || '');
+    } else {
+      as.lang = '';
+      ensureLanguagesForOffer(as.product, val);
+    }
+    renderBuilderAdSets();
+  }
   updateNamePreview();
 }
 
@@ -827,7 +959,26 @@ function renderBuilderAdSets() {
     const offerOpts = offers.length
       ? offers.map(o => `<option value="${esc(o)}" ${o === as.offer ? 'selected' : ''}>${esc(o)}</option>`).join('')
       : '<option value="">No Drive folders</option>';
-    const langOpts = STATE.languages.map(l => `<option value="${esc(l)}" ${l === as.lang ? 'selected' : ''}>${esc(l)}</option>`).join('');
+
+    const cKey = langsCacheKey(as.product, as.offer);
+    const cachedLangs = STATE.langsByOfferCache[cKey];
+    let langOpts = '';
+    let langWarn = '';
+    if (!as.offer) {
+      langOpts = '<option value="">Select Root first</option>';
+    } else if (cachedLangs === undefined) {
+      if (as.mediaSource !== 'local') ensureLanguagesForOffer(as.product, as.offer);
+      langOpts = as.lang
+        ? `<option value="${esc(as.lang)}" selected>${esc(as.lang)}</option>`
+        : '<option value="">Loading folders...</option>';
+    } else if (!cachedLangs.length) {
+      langOpts = '<option value="">No language folders</option>';
+      if (as.mediaSource !== 'local') {
+        langWarn = `<p class="text-[11px] text-amber-700 font-semibold">⚠ No language subfolders found inside "${esc(as.offer)}" in ${esc(as.product)} Drive.</p>`;
+      }
+    } else {
+      langOpts = cachedLangs.map(l => `<option value="${esc(l)}" ${l === as.lang ? 'selected' : ''}>${esc(l)}</option>`).join('');
+    }
     return `
       <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-2 text-xs">
         <div class="flex items-center justify-between gap-2">
@@ -846,6 +997,7 @@ function renderBuilderAdSets() {
           <input ${disAttr} type="number" min="1" max="15" value="${as.adsCount}" onchange="updateBuilderAdSetField(${idx}, 'adsCount', Number(this.value))" title="Ads count" class="rounded-lg border border-slate-300 ${lockCls} px-2 py-1 text-center font-semibold" />
           <input ${disAttr} type="number" min="1" value="${as.driveStartNum}" onchange="updateBuilderAdSetField(${idx}, 'driveStartNum', Number(this.value))" title="Start from file #" class="rounded-lg border border-slate-300 ${lockCls} px-2 py-1 text-center font-semibold" />
         </div>
+        ${langWarn}
         ${as.mediaSource === 'local' && as.localFiles.length ? `<p class="text-[11px] text-emerald-700 font-semibold">Using ${as.localFiles.length} local file(s) ${!locked ? `· <button type="button" onclick="updateBuilderAdSetField(${idx}, 'mediaSource', 'drive'); renderBuilderAdSets()" class="underline">Switch to Drive</button>` : ''}</p>` : ''}
       </div>`;
   }).join('');
@@ -991,6 +1143,20 @@ function buildQueueItemFromBuilder() {
 }
 
 async function saveBuilderToQueue({ keepForDuplicate = false } = {}) {
+  for (let i = 0; i < STATE.builderAdSets.length; i++) {
+    const as = STATE.builderAdSets[i];
+    if (as.mediaSource === 'local' && as.localFiles && as.localFiles.length) continue;
+    if (!as.offer) {
+      return showErrorBanner(`Ad Set ${i + 1}: Select a valid Drive Root folder first.`);
+    }
+    const langs = await ensureLanguagesForOffer(as.product, as.offer);
+    if (!langs.length) {
+      return showErrorBanner(`Ad Set ${i + 1}: Root "${as.offer}" has no language subfolders in ${as.product} Drive. Pick another Root or upload Local files.`);
+    }
+    if (!as.lang || !langs.some(l => l.toLowerCase() === String(as.lang).trim().toLowerCase())) {
+      return showErrorBanner(`Ad Set ${i + 1}: Language "${as.lang || '(none)'}" does not exist inside "${as.offer}" in Drive.`);
+    }
+  }
   const item = buildQueueItemFromBuilder();
   try {
     const res = await api('/api/queue/item', { method: 'POST', body: JSON.stringify({ item }) });
@@ -1045,6 +1211,9 @@ function duplicateQueueItem(uid) {
   if (q.ageMax) document.getElementById('fAgeMax').value = q.ageMax;
   document.getElementById('fDestUrl').value = q.destUrl || '';
   STATE.builderAdSets = JSON.parse(JSON.stringify(q.adsets || []));
+  STATE.builderAdSets.forEach(as => {
+    if (as.mediaSource !== 'local' && as.offer) ensureLanguagesForOffer(as.product, as.offer);
+  });
   document.getElementById('fAdsetCount').value = STATE.builderAdSets.length || 1;
   document.getElementById('btnSaveToQueueText').textContent = 'Add Duplicate to Queue';
   document.getElementById('btnCancelEdit').classList.remove('hidden');
@@ -1224,6 +1393,9 @@ function editQueueItem(uid) {
   if (q.ageMax) document.getElementById('fAgeMax').value = q.ageMax;
   document.getElementById('fDestUrl').value = q.destUrl || '';
   STATE.builderAdSets = JSON.parse(JSON.stringify(q.adsets || []));
+  STATE.builderAdSets.forEach(as => {
+    if (as.mediaSource !== 'local' && as.offer) ensureLanguagesForOffer(as.product, as.offer);
+  });
   renderBuilderAdSets();
   updateNamePreview();
   document.getElementById('btnSaveToQueueText').textContent = 'Update Staged Campaign';
@@ -2458,7 +2630,23 @@ function renderAnalyzerTable() {
       : r.suggest === 'Stop or New Root' ? 'bg-rose-100 text-rose-800'
       : 'bg-emerald-100 text-emerald-800';
     let offers = (STATE.offersByProduct[r.product] || []).slice();
-    if (r.newRootOffer && !offers.includes(r.newRootOffer)) offers.unshift(r.newRootOffer);
+    if (r.newOffer && !offers.includes(r.newOffer)) offers.unshift(r.newOffer);
+    const chosenOffer = r.newOffer || offers[0] || '';
+    const anaLangKey = langsCacheKey(r.product, chosenOffer);
+    const anaLangs = STATE.langsByOfferCache[anaLangKey];
+    let anaLangOpts = '';
+    if (!chosenOffer) {
+      anaLangOpts = '<option value="">No Roots</option>';
+    } else if (anaLangs === undefined) {
+      if (r.action === 'New Root') ensureLanguagesForOffer(r.product, chosenOffer);
+      anaLangOpts = r.newLang
+        ? `<option value="${esc(r.newLang)}" selected>${esc(r.newLang)}</option>`
+        : '<option value="">Loading...</option>';
+    } else if (!anaLangs.length) {
+      anaLangOpts = '<option value="">No language folders</option>';
+    } else {
+      anaLangOpts = anaLangs.map(l => `<option value="${esc(l)}" ${l === r.newLang ? 'selected' : ''}>${esc(l)}</option>`).join('');
+    }
     return `
       <tr class="hover:bg-slate-50/70 align-top">
         <td class="p-3">
@@ -2489,10 +2677,10 @@ function renderAnalyzerTable() {
           ${r.action === 'New Root' ? `
             <div class="flex gap-1">
               <select onchange="updateAnaRow('${esc(r.uid)}', 'newOffer', this.value)" class="rounded-lg border border-slate-300 bg-white px-1.5 py-0.5 text-[11px]">
-                ${offers.map(o => `<option value="${esc(o)}" ${o === r.newOffer ? 'selected' : ''}>${esc(o)}</option>`).join('')}
+                ${offers.length ? offers.map(o => `<option value="${esc(o)}" ${o === chosenOffer ? 'selected' : ''}>${esc(o)}</option>`).join('') : '<option value="">No Roots</option>'}
               </select>
               <select onchange="updateAnaRow('${esc(r.uid)}', 'newLang', this.value)" class="rounded-lg border border-slate-300 bg-white px-1.5 py-0.5 text-[11px]">
-                ${STATE.languages.map(l => `<option value="${esc(l)}" ${l === r.newLang ? 'selected' : ''}>${esc(l)}</option>`).join('')}
+                ${anaLangOpts}
               </select>
             </div>` : ''}
         </td>
@@ -2505,12 +2693,41 @@ function updateAnaRow(uid, field, val) {
   const row = STATE.analyzerRows.find(r => r.uid === uid);
   if (!row) return;
   row[field] = val;
-  if (field === 'action') renderAnalyzerTable();
+  if (field === 'action') {
+    if (val === 'New Root') {
+      const offers = STATE.offersByProduct[row.product] || [];
+      if (!row.newOffer || (offers.length && !offers.includes(row.newOffer))) {
+        row.newOffer = offers[0] || '';
+      }
+      if (row.newOffer) ensureLanguagesForOffer(row.product, row.newOffer);
+    }
+    renderAnalyzerTable();
+  } else if (field === 'newOffer') {
+    const cached = STATE.langsByOfferCache[langsCacheKey(row.product, val)];
+    if (Array.isArray(cached)) {
+      const match = cached.find(l => l.toLowerCase() === String(row.newLang || '').trim().toLowerCase());
+      row.newLang = match || (cached[0] || '');
+    } else {
+      row.newLang = '';
+      if (val) ensureLanguagesForOffer(row.product, val);
+    }
+    renderAnalyzerTable();
+  }
 }
 
 async function applyAnalyzerSelected() {
   const items = STATE.analyzerRows.filter(r => r.action && r.action !== 'Keep');
   if (!items.length) return showErrorBanner('Choose at least one Relaunch, New Root, or Stop action first.');
+  for (const r of items) {
+    if (r.action === 'New Root') {
+      if (!r.newOffer) return showErrorBanner(`${r.adsetName}: Select a valid Drive Root folder for New Root.`);
+      const langs = await ensureLanguagesForOffer(r.product, r.newOffer);
+      if (!langs.length) return showErrorBanner(`${r.adsetName}: Root "${r.newOffer}" has no language subfolders in ${r.product} Drive.`);
+      if (!r.newLang || !langs.some(l => l.toLowerCase() === String(r.newLang).trim().toLowerCase())) {
+        return showErrorBanner(`${r.adsetName}: Language "${r.newLang || '(none)'}" does not exist inside "${r.newOffer}".`);
+      }
+    }
+  }
   await withBusyAction('ana_apply', `Applying ${items.length} Analyzer Action(s)...`, 'Submitting Relaunch / New Root / Stop job.', 'btnAnaApply', async () => {
     try {
       const res = await api('/api/analyzer/apply', { method: 'POST', body: JSON.stringify({ items }) });
