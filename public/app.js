@@ -64,6 +64,7 @@ const STATE = {
   aslSelectedIds: new Set(),
   activeAslJobId: null,
   topAdsData: null,
+  topAdsSubTab: 'ads',
   topAdsLever: 'adset',
   topAdsSelectedUids: new Set(),
   topAdSetsSelectedIds: new Set(),
@@ -4891,6 +4892,7 @@ async function initTopAdsDefaults() {
   const fromEl = document.getElementById('topAdsDateFrom');
   const toEl = document.getElementById('topAdsDateTo');
   if (fromEl && !fromEl.value) setTopAdsQuickDays(7);
+  setTopAdsSubTab(STATE.topAdsSubTab || 'ads', { skipRender: true });
   if (!STATE.topAdsData) {
     try {
       const d = await api('/api/top-ads/cache');
@@ -4917,14 +4919,57 @@ function setTopAdsQuickDays(days) {
   if (tEl) tEl.value = fmt(now);
 }
 
-function setTopAdsLever(lever) {
-  STATE.topAdsLever = lever;
+function setTopAdsSubTab(subTab, opts = {}) {
+  const isAdSet = subTab === 'adsets';
+  STATE.topAdsSubTab = isAdSet ? 'adsets' : 'ads';
+
+  const adsBtn = document.getElementById('topSubBtn-ads');
+  const adsetsBtn = document.getElementById('topSubBtn-adsets');
+  if (adsBtn) adsBtn.className = !isAdSet ? 'px-3.5 py-1.5 rounded-lg bg-white text-rose-700 shadow-sm' : 'px-3.5 py-1.5 rounded-lg text-slate-600';
+  if (adsetsBtn) adsetsBtn.className = isAdSet ? 'px-3.5 py-1.5 rounded-lg bg-white text-indigo-700 shadow-sm' : 'px-3.5 py-1.5 rounded-lg text-slate-600';
+
+  const h = document.getElementById('topSubHeading');
+  const sub = document.getElementById('topSubSubtitle');
+  if (h) h.textContent = isAdSet ? 'Top Ad Sets Intelligence & Campaign Cloner' : 'Top Ads Intelligence & Cross-State Launcher';
+  if (sub) sub.textContent = isAdSet
+    ? 'Clone winning Ad Sets into Target Campaigns (Level 2 Cross-State & Level 3 All-Over Root/Lang, Max 10 active ad sets cap).'
+    : 'Winners below CPT threshold across custom dates — differentiated by Root & Language, skipping ads already inside target ad sets.';
+
+  // Hide Lever 1 (Existing Ad Set) when in Top Ad Sets mode
+  const lever1Btn = document.getElementById('topLeverBtn-adset');
+  if (lever1Btn) lever1Btn.classList.toggle('hidden', isAdSet);
+
+  // Toggle full-width Ad Level vs AdSet Level panels inside Lever 2 & Lever 3
+  document.getElementById('topAdsStateWrap')?.classList.toggle('hidden', isAdSet);
+  document.getElementById('topAdSetsStateWrap')?.classList.toggle('hidden', !isAdSet);
+  document.getElementById('topAdsStateFocusWrap')?.classList.toggle('hidden', isAdSet);
+  document.getElementById('topAdsStateToolbarActions')?.classList.toggle('hidden', isAdSet);
+  document.getElementById('topAdsGlobalWrap')?.classList.toggle('hidden', isAdSet);
+  document.getElementById('topAdSetsGlobalWrap')?.classList.toggle('hidden', !isAdSet);
+
+  if (isAdSet && STATE.topAdsLever === 'adset') {
+    STATE.topAdsLever = 'state';
+  }
+  if (!opts.skipRender) setTopAdsLever(STATE.topAdsLever);
+  else syncTopAdsLeverButtons();
+}
+
+function syncTopAdsLeverButtons() {
+  const isAdSet = STATE.topAdsSubTab === 'adsets';
+  const activeColor = isAdSet ? 'text-indigo-700' : 'text-rose-700';
   ['adset', 'state', 'global'].forEach(l => {
     const btn = document.getElementById(`topLeverBtn-${l}`);
     const pnl = document.getElementById(`topLeverPanel-${l}`);
-    if (btn) btn.className = l === lever ? 'px-3 py-1.5 rounded-lg bg-white text-rose-700 shadow-sm' : 'px-3 py-1.5 rounded-lg text-slate-600';
-    if (pnl) pnl.classList.toggle('hidden', l !== lever);
+    const isHidden = isAdSet && l === 'adset';
+    if (btn) btn.className = (l === STATE.topAdsLever ? `px-3 py-1.5 rounded-lg bg-white ${activeColor} shadow-sm` : 'px-3 py-1.5 rounded-lg text-slate-600') + (isHidden ? ' hidden' : '');
+    if (pnl) pnl.classList.toggle('hidden', l !== STATE.topAdsLever);
   });
+}
+
+function setTopAdsLever(lever) {
+  if (STATE.topAdsSubTab === 'adsets' && lever === 'adset') lever = 'state';
+  STATE.topAdsLever = lever;
+  syncTopAdsLeverButtons();
   renderTopAdsCurrentLever();
 }
 
@@ -5735,10 +5780,17 @@ async function disableSelectedGeoExpansion() {
   });
 }
 
+function setCleanupQuotaCount(val) {
+  const el = document.getElementById('cleanupQuotaCount');
+  if (el) el.value = String(Math.max(1, Math.min(5000, parseInt(val, 10) || 100)));
+}
+
 async function runCleanupQuotaTool() {
   const acct = document.getElementById('cleanupQuotaAccount')?.value || '';
-  const count = parseInt(document.getElementById('cleanupQuotaCount')?.value || '10', 10) || 10;
+  const rawCount = parseInt(document.getElementById('cleanupQuotaCount')?.value || '0', 10);
   if (!acct) return;
+  if (!Number.isFinite(rawCount) || rawCount < 1) return showErrorBanner('Enter a valid number of ads to delete (1 - 5000).');
+  const count = Math.min(5000, rawCount);
   const outEl = document.getElementById('cleanupQuotaResult');
   await withBusyAction('cleanup_quota', `Freeing Quota on ${acct}...`, `Deleting up to ${count} oldest paused ads (keeping campaigns intact).`, 'btnCleanupFreeQuota', async () => {
     try {
