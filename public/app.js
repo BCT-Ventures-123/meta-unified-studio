@@ -54,8 +54,45 @@ const STATE = {
   // Busy / double-click lock & rate limit popup
   inFlight: new Set(),
   rateLimitAlertItems: [],
-  rateLimitContext: ''
+  rateLimitContext: '',
+  // Launch Subtabs (Camp Launch vs Ad Set Launch) & Top Ads
+  launchSubTab: 'camp',
+  aslAdSets: [],
+  aslCampaigns: [],
+  aslSelectedIds: new Set(),
+  activeAslJobId: null,
+  topAdsData: null,
+  topAdsLever: 'adset',
+  topAdsSelectedUids: new Set(),
+  activeTopAdsJobId: null,
+  pickTopAdsCtx: null,
+  topDeployCtx: null,
+  cachedTopAdsAll: []
 };
+
+function matchesMultiSearch(rawQuery, haystackFields) {
+  const raw = String(rawQuery || '').trim();
+  if (!raw) return true;
+  const hay = (Array.isArray(haystackFields) ? haystackFields : [haystackFields])
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+
+  // Preserve space/comma numeric ID matching (e.g. "12021 12022" or "12021, 12022")
+  const spaceCommaTokens = raw.split(/[\s,;]+/).map(t => t.replace(/^id:/i, '').trim().toLowerCase()).filter(Boolean);
+  if (spaceCommaTokens.length > 0 && spaceCommaTokens.every(t => /^\d{6,}$/.test(t))) {
+    return spaceCommaTokens.some(tok => hay.includes(tok));
+  }
+
+  // Split comma/semicolon/newline OR-terms (e.g. "APTS, MH" matches APTS OR MH)
+  const orGroups = raw.split(/[,;\n]+/).map(g => g.replace(/^id:/i, '').trim().toLowerCase()).filter(Boolean);
+  if (!orGroups.length) return true;
+  return orGroups.some(group => {
+    if (hay.includes(group)) return true;
+    const words = group.split(/\s+/).filter(Boolean);
+    return words.length > 1 && words.every(w => hay.includes(w));
+  });
+}
 
 let loadingTimerInterval = null;
 
@@ -435,6 +472,55 @@ function connectSSE() {
     refreshTeamStatusQuiet();
   });
 
+  es.addEventListener('adset_launch_progress', e => {
+    const d = JSON.parse(e.data || '{}');
+    if (STATE.activeAslJobId && d.jobId && d.jobId !== STATE.activeAslJobId) return;
+    if (d.msg) {
+      showLiveBanner(55, d.msg);
+      renderApplyBannerProgress('aslStatusBanner', d.msg);
+    }
+  });
+
+  es.addEventListener('adset_launch_done', e => {
+    const d = JSON.parse(e.data || '{}');
+    STATE.activeAslJobId = null;
+    if (!d.ok && d.error) showErrorBanner(d.error);
+    const list = Array.isArray(d.results) ? d.results : [];
+    list.forEach(r => {
+      const row = (STATE.aslCampaigns || []).find(x => x.campaignId === r.campaignId);
+      if (row) row.resultMsg = (r.ok ? '✅ ' : '❌ ') + r.message;
+    });
+    if (list.length) renderAslCampaignsTable();
+    renderApplyBannerResult('aslStatusBanner', 'Ad Set Launch', d.results ? { ...d, results: d.results.map(x => ({ ...x, adsetName: x.campaignName })) } : d);
+    const okCount = list.filter(r => r.ok).length;
+    if (!d.ok && d.error) showToast(`Ad Set Launch failed: ${d.error}`, 'error');
+    else if (list.length) showToast(`Ad Set Launch: ${okCount}/${list.length} campaign(s) updated`, okCount === list.length ? 'success' : 'error');
+    setTimeout(hideLiveBanner, 1200);
+    refreshTeamStatusQuiet();
+  });
+
+  es.addEventListener('top_ads_progress', e => {
+    const d = JSON.parse(e.data || '{}');
+    if (STATE.activeTopAdsJobId && d.jobId && d.jobId !== STATE.activeTopAdsJobId) return;
+    if (d.msg) {
+      showLiveBanner(55, d.msg);
+      renderApplyBannerProgress('topAdsStatusBanner', d.msg);
+    }
+  });
+
+  es.addEventListener('top_ads_done', e => {
+    const d = JSON.parse(e.data || '{}');
+    STATE.activeTopAdsJobId = null;
+    if (!d.ok && d.error) showErrorBanner(d.error);
+    renderApplyBannerResult('topAdsStatusBanner', 'Top Ads Launch', d.results ? { ...d, results: d.results.map(x => ({ ...x, adsetName: x.targetName })) } : d);
+    const list = Array.isArray(d.results) ? d.results : [];
+    const okCount = list.filter(r => r.ok).length;
+    if (!d.ok && d.error) showToast(`Top Ads Launch failed: ${d.error}`, 'error');
+    else if (list.length) showToast(`Top Ads: ${okCount}/${list.length} target(s) completed`, okCount === list.length ? 'success' : 'error');
+    setTimeout(hideLiveBanner, 1200);
+    refreshTeamStatusQuiet();
+  });
+
   es.addEventListener('automation_log_updated', () => {
     loadRulesState();
   });
@@ -618,6 +704,18 @@ function populateDropdowns() {
   const fIG = document.getElementById('fIG');
   fIG.innerHTML = STATE.igPresets.map(ig => `<option value="${esc(ig.name)}">${esc(ig.name)}${ig.notes ? ' — ' + esc(ig.notes) : ''}</option>`).join('');
 
+  const topAcctEl = document.getElementById('topAdsAccountFilter');
+  if (topAcctEl) topAcctEl.innerHTML = allAcctOpts;
+  const aslAcctEl = document.getElementById('aslAccountFilter');
+  if (aslAcctEl) aslAcctEl.innerHTML = allAcctOpts;
+  const aslStateEl = document.getElementById('aslState');
+  if (aslStateEl) {
+    aslStateEl.innerHTML = STATE.states.map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join('');
+    if (STATE.states.includes('APTS')) aslStateEl.value = 'APTS';
+  }
+  const aslIgEl = document.getElementById('aslIG');
+  if (aslIgEl) aslIgEl.innerHTML = fIG.innerHTML;
+
   onBuilderAccountChange();
   onBuilderStateChange();
   onBuilderIGChange();
@@ -626,9 +724,11 @@ function populateDropdowns() {
 function switchMode(mode) {
   STATE.activeMode = mode;
   localStorage.setItem('studio_mode', mode);
-  ['launch', 'panel', 'analyzer', 'rules'].forEach(m => {
-    document.getElementById(`view-${m}`).classList.toggle('hidden', m !== mode);
+  ['launch', 'panel', 'analyzer', 'topads', 'rules'].forEach(m => {
+    const el = document.getElementById(`view-${m}`);
+    if (el) el.classList.toggle('hidden', m !== mode);
     const btn = document.getElementById(`modeBtn-${m}`);
+    if (!btn) return;
     if (m === mode) {
       btn.className = 'mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition bg-white text-slate-900 shadow-sm';
     } else {
@@ -636,6 +736,7 @@ function switchMode(mode) {
     }
   });
   if (mode === 'panel') renderPanelTable();
+  if (mode === 'topads') initTopAdsDefaults();
   lucide.createIcons();
 }
 
@@ -732,9 +833,25 @@ function syncRowsWithOfferLangs(product, offer, langs) {
     }
   });
 
+  let aslChanged = false;
+  (STATE.aslAdSets || []).forEach(as => {
+    if (String(as.product || '').toUpperCase() === p && String(as.offer || '').trim() === o) {
+      if (as.mediaSource === 'local') return;
+      const match = list.find(l => l.toLowerCase() === String(as.lang || '').trim().toLowerCase());
+      const next = match || (list[0] || '');
+      if (as.lang !== next) {
+        as.lang = next;
+        aslChanged = true;
+      }
+    }
+  });
+
   if (builderChanged || STATE.builderAdSets.some(as => String(as.product || '').toUpperCase() === p && String(as.offer || '').trim() === o)) {
     renderBuilderAdSets();
     updateNamePreview();
+  }
+  if (aslChanged || (STATE.aslAdSets || []).some(as => String(as.product || '').toUpperCase() === p && String(as.offer || '').trim() === o)) {
+    if (typeof renderAslAdSets === 'function') renderAslAdSets();
   }
   if (anaChanged || (STATE.analyzerRows || []).some(r => r.action === 'New Root' && String(r.product || '').toUpperCase() === p && String(r.newOffer || '').trim() === o)) {
     renderAnalyzerTable();
@@ -902,7 +1019,9 @@ function addBuilderAdSet(preset = {}) {
     adsCount: preset.adsCount || 6,
     driveStartNum: preset.driveStartNum || 1,
     mediaSource: preset.mediaSource || 'drive',
-    localFiles: preset.localFiles || []
+    localFiles: preset.localFiles || [],
+    topAdIds: Array.isArray(preset.topAdIds) ? preset.topAdIds : [],
+    maxCpt: preset.maxCpt || 250
   });
   document.getElementById('fAdsetCount').value = STATE.builderAdSets.length;
   renderBuilderAdSets();
@@ -982,26 +1101,40 @@ function renderBuilderAdSets() {
     } else {
       langOpts = cachedLangs.map(l => `<option value="${esc(l)}" ${l === as.lang ? 'selected' : ''}>${esc(l)}</option>`).join('');
     }
+    const src = as.mediaSource || 'drive';
+    const pickedCnt = Array.isArray(as.topAdIds) ? as.topAdIds.length : 0;
     return `
       <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-2 text-xs">
-        <div class="flex items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center justify-between gap-1.5">
           <span class="font-bold text-slate-700">Ad Set ${idx + 1} ${locked ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700 text-[10px]">Locked</span>' : ''}</span>
-          <div class="flex items-center gap-1.5">
-            <button type="button" onclick="previewAdSetDrive(${idx})" class="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] font-semibold text-[#1877F2] hover:bg-blue-50">Preview</button>
+          <div class="flex items-center gap-1 flex-wrap">
+            ${!locked ? `<select onchange="updateBuilderAdSetField(${idx}, 'mediaSource', this.value); renderBuilderAdSets();" class="rounded-md border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] font-semibold">
+              <option value="drive" ${src === 'drive' ? 'selected' : ''}>Drive Start #</option>
+              <option value="top_ads" ${src === 'top_ads' ? 'selected' : ''}>Top Ads (&le; ₹${as.maxCpt || 250})</option>
+              <option value="local" ${src === 'local' ? 'selected' : ''}>Local Files</option>
+            </select>` : ''}
+            ${src === 'drive' ? `<button type="button" onclick="previewAdSetDrive(${idx})" class="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] font-semibold text-[#1877F2] hover:bg-blue-50">Preview</button>` : ''}
+            ${src === 'top_ads' ? `<button type="button" onclick="openPickTopAdsModal('camp', ${idx})" class="px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-[11px] font-semibold text-rose-700 hover:bg-rose-100">Pick Top Ads (${pickedCnt || 'Auto'})</button>` : ''}
             ${!locked ? `<label class="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] font-semibold text-slate-600 cursor-pointer hover:bg-slate-100">
-              Local<input type="file" multiple accept="image/*,video/*" class="hidden" onchange="uploadLocalAdSetFiles(${idx}, this.files)" />
+              Upload<input type="file" multiple accept="image/*,video/*" class="hidden" onchange="uploadLocalAdSetFiles(${idx}, this.files)" />
             </label>` : ''}
             ${(!locked && STATE.builderAdSets.length > 1) ? `<button type="button" onclick="removeBuilderAdSet(${idx})" class="text-rose-500 hover:text-rose-700 font-bold px-1">✕</button>` : ''}
           </div>
         </div>
-        <div class="grid grid-cols-4 gap-1.5">
-          <select ${disAttr} onchange="updateBuilderAdSetField(${idx}, 'offer', this.value)" class="rounded-lg border border-slate-300 ${lockCls} px-2 py-1 font-medium">${offerOpts}</select>
-          <select ${disAttr} onchange="updateBuilderAdSetField(${idx}, 'lang', this.value)" class="rounded-lg border border-slate-300 ${lockCls} px-2 py-1 font-medium">${langOpts}</select>
-          <input ${disAttr} type="number" min="1" max="15" value="${as.adsCount}" onchange="updateBuilderAdSetField(${idx}, 'adsCount', Number(this.value))" title="Ads count" class="rounded-lg border border-slate-300 ${lockCls} px-2 py-1 text-center font-semibold" />
-          <input ${disAttr} type="number" min="1" value="${as.driveStartNum}" onchange="updateBuilderAdSetField(${idx}, 'driveStartNum', Number(this.value))" title="Start from file #" class="rounded-lg border border-slate-300 ${lockCls} px-2 py-1 text-center font-semibold" />
+        <div class="grid grid-cols-12 gap-1.5 items-center">
+          <select ${disAttr} onchange="updateBuilderAdSetField(${idx}, 'offer', this.value)" class="col-span-4 rounded-lg border border-slate-300 ${lockCls} px-2 py-1 font-medium">${offerOpts}</select>
+          <select ${disAttr} onchange="updateBuilderAdSetField(${idx}, 'lang', this.value)" class="col-span-3 rounded-lg border border-slate-300 ${lockCls} px-2 py-1 font-medium">${langOpts}</select>
+          <div class="col-span-3 flex items-center gap-1">
+            <input ${disAttr} type="number" min="1" max="50" value="${as.adsCount}" onchange="updateBuilderAdSetField(${idx}, 'adsCount', Number(this.value))" title="Max Ads count" class="w-full rounded-lg border border-slate-300 ${lockCls} px-1.5 py-1 text-center font-semibold" />
+            ${!locked ? `<button type="button" onclick="setRowMaxAds('camp', ${idx})" title="Set to maximum available" class="px-1.5 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-[10px] font-bold shrink-0">Max</button>` : ''}
+          </div>
+          ${src === 'top_ads'
+            ? `<input ${disAttr} type="number" min="10" step="10" value="${as.maxCpt || 250}" onchange="updateBuilderAdSetField(${idx}, 'maxCpt', Number(this.value)); renderBuilderAdSets();" title="Max CPT (₹)" class="col-span-2 rounded-lg border border-rose-300 ${lockCls} px-1.5 py-1 text-center font-semibold text-rose-700" />`
+            : `<input ${disAttr} type="number" min="1" value="${as.driveStartNum}" onchange="updateBuilderAdSetField(${idx}, 'driveStartNum', Number(this.value))" title="Start from Drive file #" class="col-span-2 rounded-lg border border-slate-300 ${lockCls} px-1.5 py-1 text-center font-semibold" />`}
         </div>
         ${langWarn}
-        ${as.mediaSource === 'local' && as.localFiles.length ? `<p class="text-[11px] text-emerald-700 font-semibold">Using ${as.localFiles.length} local file(s) ${!locked ? `· <button type="button" onclick="updateBuilderAdSetField(${idx}, 'mediaSource', 'drive'); renderBuilderAdSets()" class="underline">Switch to Drive</button>` : ''}</p>` : ''}
+        ${src === 'top_ads' ? `<p class="text-[11px] text-rose-700 font-semibold">${pickedCnt ? `${pickedCnt} specific Top Ad(s) picked` : `Auto top ${as.adsCount} winning ads (&le; ₹${as.maxCpt || 250}) for ${esc(as.offer || 'Root')} / ${esc(as.lang || 'Lang')}`}.</p>` : ''}
+        ${src === 'local' && as.localFiles.length ? `<p class="text-[11px] text-emerald-700 font-semibold">Using ${as.localFiles.length} local file(s) ${!locked ? `· <button type="button" onclick="updateBuilderAdSetField(${idx}, 'mediaSource', 'drive'); renderBuilderAdSets()" class="underline">Switch to Drive</button>` : ''}</p>` : ''}
       </div>`;
   }).join('');
 }
@@ -1150,7 +1283,11 @@ async function saveBuilderToQueue({ keepForDuplicate = false } = {}) {
     const as = STATE.builderAdSets[i];
     if (as.mediaSource === 'local' && as.localFiles && as.localFiles.length) continue;
     if (!as.offer) {
-      return showErrorBanner(`Ad Set ${i + 1}: Select a valid Drive Root folder first.`);
+      return showErrorBanner(`Ad Set ${i + 1}: Select a valid Root folder first.`);
+    }
+    if (as.mediaSource === 'top_ads') {
+      if (!as.lang) return showErrorBanner(`Ad Set ${i + 1}: Select a Language for Top Ads.`);
+      continue;
     }
     const langs = await ensureLanguagesForOffer(as.product, as.offer);
     if (!langs.length) {
@@ -2026,29 +2163,10 @@ function getFilteredPanelRows() {
   if (clrBtn) clrBtn.classList.toggle('hidden', !raw);
 
   if (raw) {
-    const q = raw.toLowerCase();
-    const tokens = raw.split(/[\s,;]+/).map(t => t.replace(/^id:/i, '').trim().toLowerCase()).filter(Boolean);
-    const allNumericTokens = tokens.length > 0 && tokens.every(t => /^\d{6,}$/.test(t));
-
-    baseRows = baseRows.filter(r => {
-      const idPool = [
-        String(r.id || '').toLowerCase(),
-        String(r.campaignId || '').toLowerCase(),
-        String(r.adsetId || '').toLowerCase(),
-        ...((r.adsetIds || []).map(x => String(x).toLowerCase()))
-      ];
-      if (allNumericTokens) {
-        return tokens.some(tok => idPool.some(idVal => idVal && idVal.includes(tok)));
-      }
-      const cleanQ = q.replace(/^id:/i, '').trim();
-      return (
-        idPool.some(idVal => idVal && idVal.includes(cleanQ)) ||
-        (r.name || '').toLowerCase().includes(q) ||
-        (r.campaignName || '').toLowerCase().includes(q) ||
-        (r.adsetName || '').toLowerCase().includes(q) ||
-        (r.account || '').toLowerCase().includes(q)
-      );
-    });
+    baseRows = baseRows.filter(r => matchesMultiSearch(raw, [
+      r.id, r.campaignId, r.adsetId, ...((r.adsetIds || []).map(String)),
+      r.name, r.campaignName, r.adsetName, r.account
+    ]));
   }
 
   // 5. Account Series (MA1..MA4 -> FA1..FA5) & Spend / Sales / CPT sorting
@@ -2618,8 +2736,7 @@ function getFilteredAnalyzerRows({ ignoreCategory = false } = {}) {
     if (!ignoreCategory && STATE.analyzerFilter !== 'ALL' && r.suggest !== STATE.analyzerFilter) return false;
     if (stateFilter !== 'ALL' && (r.state || 'Unmapped') !== stateFilter) return false;
     if (q) {
-      const hay = `${r.account} ${r.state || ''} ${r.adsetName} ${r.adsetId} ${r.campaignName} ${r.campaignId} ${r.offer} ${r.lang} ${r.product} ${r.reason} ${r.suggest}`.toLowerCase();
-      if (!hay.includes(q)) return false;
+      if (!matchesMultiSearch(q, [r.account, r.state, r.adsetName, r.adsetId, r.campaignName, r.campaignId, r.offer, r.lang, r.product, r.reason, r.suggest])) return false;
     }
     return true;
   });
@@ -3189,8 +3306,7 @@ function renderScopedLogPanel({
     if (modF !== 'ALL' && item.module !== modF) return false;
     if (acctF !== 'ALL' && String(item.account || '').toUpperCase() !== acctF) return false;
     if (q) {
-      const hay = `${item.moduleLabel} ${item.source} ${item.account} ${item.state} ${item.campaign} ${item.adset} ${item.target} ${item.targetId} ${item.action} ${item.detail} ${item.result} ${item.error} ${item.fixHint}`.toLowerCase();
-      if (!hay.includes(q)) return false;
+      if (!matchesMultiSearch(q, [item.moduleLabel, item.source, item.account, item.state, item.campaign, item.adset, item.target, item.targetId, item.action, item.detail, item.result, item.error, item.fixHint])) return false;
     }
     return true;
   });
@@ -3863,12 +3979,21 @@ async function deleteCustomLocation(id) {
 }
 
 function renderLibraryView() {
-  document.getElementById('libIgCount').textContent = STATE.igPresets.length;
-  document.getElementById('libraryIgContainer').innerHTML = STATE.igPresets.map(ig => `
-    <div class="rounded-xl border border-slate-200 p-3 text-xs">
-      <p class="font-bold text-slate-900">${esc(ig.name)} ${ig.notes ? '— ' + esc(ig.notes) : ''}</p>
-      <p class="text-[11px] text-slate-500 mt-0.5">${esc((ig.keywords || []).join(', ') || 'Broad')}</p>
-    </div>`).join('');
+  const q = (document.getElementById('libIgSearch')?.value || '').trim();
+  const indexed = STATE.igPresets.map((ig, idx) => ({ ig, idx }))
+    .filter(({ ig }) => !q || matchesMultiSearch(q, [ig.name, ig.notes, (ig.keywords || []).join(' ')]));
+  document.getElementById('libIgCount').textContent = `${indexed.length}/${STATE.igPresets.length}`;
+  document.getElementById('libraryIgContainer').innerHTML = indexed.map(({ ig, idx }) => `
+    <div class="rounded-xl border border-slate-200 p-3 text-xs flex items-start justify-between gap-2 hover:bg-slate-50">
+      <div class="min-w-0">
+        <p class="font-bold text-slate-900">${esc(ig.name)} ${ig.notes ? '— ' + esc(ig.notes) : ''}</p>
+        <p class="text-[11px] text-slate-500 mt-0.5 break-words">${esc((ig.keywords || []).join(', ') || 'Broad')}</p>
+      </div>
+      <div class="flex items-center gap-1 shrink-0">
+        <button type="button" onclick="openEditIgModal(${idx})" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-blue-50 text-[#1877F2] font-semibold">Edit</button>
+        ${idx > 0 ? `<button type="button" onclick="deleteIgPreset(${idx})" class="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 font-semibold">Del</button>` : ''}
+      </div>
+    </div>`).join('') || '<p class="text-xs text-slate-400 p-4 text-center">No matching IG presets found.</p>';
 
   const copies = Object.values(STATE.adCopies || {});
   document.getElementById('libCopyCount').textContent = copies.length;
@@ -3880,22 +4005,70 @@ function renderLibraryView() {
     </div>`).join('');
 }
 
+function renderModalIgExistingList() {
+  const wrap = document.getElementById('modalIgExistingList');
+  if (!wrap) return;
+  const editIdx = parseInt(document.getElementById('igEditIdx')?.value || '-1', 10);
+  wrap.innerHTML = STATE.igPresets.map((ig, idx) => `
+    <div onclick="openEditIgModal(${idx})" class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border cursor-pointer ${idx === editIdx ? 'border-[#1877F2] bg-blue-50' : 'border-slate-200 hover:bg-slate-50'}">
+      <span class="font-semibold text-slate-800 truncate">${esc(ig.name)}${ig.notes ? ' — ' + esc(ig.notes) : ''}</span>
+      <span class="text-[10px] text-slate-500 shrink-0">${(ig.keywords || []).length ? `${ig.keywords.length} kw` : 'Broad'} · Edit</span>
+    </div>`).join('');
+}
+
 function openAddIgModal() {
+  document.getElementById('modalIgTitle').textContent = 'Add IG Preset (or Click Existing Below to Edit)';
+  document.getElementById('igEditIdx').value = '-1';
+  document.getElementById('igNewName').value = '';
+  document.getElementById('igNewNotes').value = '';
+  document.getElementById('igNewKeywords').value = '';
+  renderModalIgExistingList();
   document.getElementById('modalAddIg').classList.remove('hidden');
 }
 
+function openEditIgModal(idx) {
+  const ig = STATE.igPresets[idx];
+  if (!ig) return;
+  document.getElementById('modalIgTitle').textContent = `Edit IG Preset: ${ig.name}`;
+  document.getElementById('igEditIdx').value = String(idx);
+  document.getElementById('igNewName').value = ig.name || '';
+  document.getElementById('igNewNotes').value = ig.notes || '';
+  document.getElementById('igNewKeywords').value = (ig.keywords || []).join(', ');
+  renderModalIgExistingList();
+  document.getElementById('modalAddIg').classList.remove('hidden');
+}
+
+async function deleteIgPreset(idx) {
+  const ig = STATE.igPresets[idx];
+  if (!ig) return;
+  if (!confirm(`Delete IG Preset "${ig.name}"?`)) return;
+  try {
+    const next = STATE.igPresets.filter((_, i) => i !== idx);
+    await api('/api/ig-presets', { method: 'PUT', body: JSON.stringify({ igPresets: next }) });
+    await refreshBootstrapQuiet();
+    renderLibraryView();
+    showToast(`Deleted IG preset "${ig.name}".`, 'info');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
 async function saveNewIgPreset() {
+  const editIdx = parseInt(document.getElementById('igEditIdx').value || '-1', 10);
   const name = document.getElementById('igNewName').value.trim();
   const notes = document.getElementById('igNewNotes').value.trim();
   const keywords = document.getElementById('igNewKeywords').value.split(',').map(s => s.trim()).filter(Boolean);
   if (!name) return showErrorBanner('Preset Name is required.');
   try {
-    const next = [...STATE.igPresets, { name, notes, keywords }];
+    const next = STATE.igPresets.slice();
+    if (editIdx >= 0 && editIdx < next.length) {
+      next[editIdx] = { name, notes, keywords };
+    } else {
+      next.push({ name, notes, keywords });
+    }
     await api('/api/ig-presets', { method: 'PUT', body: JSON.stringify({ igPresets: next }) });
     closeModal('modalAddIg');
     await refreshBootstrapQuiet();
     renderLibraryView();
-    showToast(`IG preset "${name}" saved!`, 'success');
+    showToast(`IG preset "${name}" ${editIdx >= 0 ? 'updated' : 'saved'}!`, 'success');
   } catch (e) { showErrorBanner(e.message); }
 }
 
@@ -4050,4 +4223,822 @@ function hideErrorBanner() {
 
 function closeModal(id) {
   document.getElementById(id).classList.add('hidden');
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// LAUNCH ROW MAX ADS + TOP ADS PICKER MODAL (SHARED BY CAMP LAUNCH & AD SET LAUNCH)
+// ══════════════════════════════════════════════════════════════════════════════
+async function setRowMaxAds(targetKind, idx) {
+  const arr = targetKind === 'asl' ? STATE.aslAdSets : STATE.builderAdSets;
+  const as = arr[idx];
+  if (!as) return;
+  if (!as.offer || !as.lang) return showErrorBanner('Select a Root folder and Language first.');
+  try {
+    if (as.mediaSource === 'top_ads') {
+      const d = await api(`/api/top-ads/list?product=${encodeURIComponent(as.product)}&offer=${encodeURIComponent(as.offer)}&lang=${encodeURIComponent(as.lang)}&maxCpt=${as.maxCpt || 250}`);
+      const list = d.ads || [];
+      if (!list.length) return showErrorBanner(`No Top Ads found for ${as.product}/${as.offer}/${as.lang} <= ₹${as.maxCpt || 250}. Try clicking "Pick Top Ads -> Rescan Live Top Ads".`);
+      as.adsCount = Math.min(50, list.length);
+      as.topAdIds = list.slice(0, as.adsCount).map(x => x.uid);
+      showToast(`Set Max Ads to ${as.adsCount} Top Ads (${list.length} available)`, 'success');
+    } else {
+      const d = await api(`/api/drive/preview?product=${encodeURIComponent(as.product)}&offer=${encodeURIComponent(as.offer)}&lang=${encodeURIComponent(as.lang)}&start=${as.driveStartNum || 1}&count=100`);
+      const avail = Number(d.totalAvailable || 0);
+      if (!avail) return showErrorBanner(d.reason || `No files found from #${as.driveStartNum || 1}.`);
+      as.adsCount = Math.min(50, avail);
+      showToast(`Set Max Ads to ${as.adsCount} (${avail} available in Drive from #${as.driveStartNum || 1})`, 'success');
+    }
+    if (targetKind === 'asl') renderAslAdSets();
+    else { renderBuilderAdSets(); updateNamePreview(); }
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+async function openPickTopAdsModal(targetKind, idx) {
+  const arr = targetKind === 'asl' ? STATE.aslAdSets : STATE.builderAdSets;
+  const as = arr[idx];
+  if (!as) return;
+  if (!as.offer || !as.lang) return showErrorBanner('Select a Root folder and Language first before picking Top Ads.');
+  STATE.pickTopAdsCtx = { targetKind, idx, selected: new Set((as.topAdIds || []).map(String)), ads: [] };
+  document.getElementById('pickTopAdsTitle').textContent = `Pick Top Ads — ${as.product} / ${as.offer} / ${as.lang}`;
+  document.getElementById('pickTopAdsCpt').value = as.maxCpt || 250;
+  document.getElementById('modalPickTopAds').classList.remove('hidden');
+  await refreshPickTopAdsList(false);
+}
+
+async function refreshPickTopAdsList(forceRescan = false) {
+  const ctx = STATE.pickTopAdsCtx;
+  if (!ctx) return;
+  const arr = ctx.targetKind === 'asl' ? STATE.aslAdSets : STATE.builderAdSets;
+  const as = arr[ctx.idx];
+  if (!as) return;
+  const maxCpt = parseFloat(document.getElementById('pickTopAdsCpt').value) || 250;
+  document.getElementById('pickTopAdsScrollList').innerHTML = '<div class="p-6 text-center text-slate-500">Scanning Top Ads...</div>';
+  try {
+    const d = await api(`/api/top-ads/list?product=${encodeURIComponent(as.product)}&offer=${encodeURIComponent(as.offer)}&lang=${encodeURIComponent(as.lang)}&maxCpt=${maxCpt}${forceRescan ? '&refresh=1' : ''}`);
+    ctx.ads = d.ads || [];
+    document.getElementById('pickTopAdsSub').textContent = `${ctx.ads.length} Top Ad(s) <= ₹${maxCpt} found for ${as.product}/${as.offer}/${as.lang}${d.window ? ` (${d.window.since} to ${d.window.until})` : ''}. Scroll & tick to pick.`;
+    renderPickTopAdsScrollList();
+  } catch (e) {
+    document.getElementById('pickTopAdsScrollList').innerHTML = `<div class="p-4 text-rose-600">${esc(e.message)}</div>`;
+  }
+}
+
+function renderPickTopAdsScrollList() {
+  const ctx = STATE.pickTopAdsCtx;
+  if (!ctx) return;
+  const wrap = document.getElementById('pickTopAdsScrollList');
+  if (!ctx.ads.length) {
+    wrap.innerHTML = '<div class="p-6 text-center text-slate-400">No Top Ads found for this Root & Language under the CPT limit. Click <strong>Rescan Live Top Ads</strong> to pull fresh data.</div>';
+    return;
+  }
+  wrap.innerHTML = ctx.ads.map(ad => `
+    <label class="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-slate-200 hover:bg-slate-50 cursor-pointer">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <input type="checkbox" ${ctx.selected.has(ad.uid) ? 'checked' : ''} onchange="STATE.pickTopAdsCtx.selected[this.checked ? 'add' : 'delete']('${esc(ad.uid)}')" class="rounded border-slate-300" />
+        <div class="min-w-0">
+          <p class="font-bold text-slate-900 truncate">${esc(ad.adName)}</p>
+          <p class="text-[11px] text-slate-500 truncate">${esc(ad.account)} · ${esc(ad.state)} · ${esc(ad.adsetName)}</p>
+        </div>
+      </div>
+      <div class="text-right shrink-0">
+        <span class="inline-block px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold">₹${ad.cpt} CPT</span>
+        <p class="text-[11px] text-slate-500 mt-0.5">${ad.sales} sales · ₹${ad.spend}</p>
+      </div>
+    </label>`).join('');
+}
+
+function togglePickTopAdsAll(checked) {
+  const ctx = STATE.pickTopAdsCtx;
+  if (!ctx) return;
+  if (checked) ctx.ads.slice(0, 50).forEach(a => ctx.selected.add(a.uid));
+  else ctx.selected.clear();
+  renderPickTopAdsScrollList();
+}
+
+function applyPickedTopAdsToRow() {
+  const ctx = STATE.pickTopAdsCtx;
+  if (!ctx) return;
+  const arr = ctx.targetKind === 'asl' ? STATE.aslAdSets : STATE.builderAdSets;
+  const as = arr[ctx.idx];
+  if (as) {
+    as.maxCpt = parseFloat(document.getElementById('pickTopAdsCpt').value) || 250;
+    as.topAdIds = Array.from(ctx.selected);
+    if (as.topAdIds.length) as.adsCount = Math.min(50, as.topAdIds.length);
+  }
+  closeModal('modalPickTopAds');
+  if (ctx.targetKind === 'asl') renderAslAdSets();
+  else { renderBuilderAdSets(); updateNamePreview(); }
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// MODE 1 SUBTAB B: AD SET LAUNCH INTO EXISTING CAMPAIGNS
+// ══════════════════════════════════════════════════════════════════════════════
+function setLaunchSubTab(tab) {
+  STATE.launchSubTab = tab === 'adset' ? 'adset' : 'camp';
+  const isCamp = STATE.launchSubTab === 'camp';
+  document.getElementById('launchSubBtn-camp').className = isCamp ? 'px-3.5 py-1.5 rounded-lg bg-white text-[#1877F2] shadow-sm' : 'px-3.5 py-1.5 rounded-lg text-slate-600';
+  document.getElementById('launchSubBtn-adset').className = !isCamp ? 'px-3.5 py-1.5 rounded-lg bg-white text-[#1877F2] shadow-sm' : 'px-3.5 py-1.5 rounded-lg text-slate-600';
+  document.getElementById('launchSubHeading').textContent = isCamp ? 'Campaign Launch Studio' : 'Ad Set Launch (Into Existing Campaigns)';
+  document.getElementById('launchSubSubtitle').textContent = isCamp
+    ? 'Build campaigns step-by-step, stage in Queue, validate creatives (Drive or Top Ads), and launch.'
+    : 'Build Ad Set templates (Drive Start # or Top Ads) and launch across multiple filtered existing campaigns at once.';
+  document.getElementById('launchSub-camp').classList.toggle('hidden', !isCamp);
+  document.getElementById('launchSub-adset').classList.toggle('hidden', isCamp);
+  document.getElementById('launchCampTopActions').classList.toggle('hidden', !isCamp);
+  document.getElementById('launchAdsetTopActions').classList.toggle('hidden', isCamp);
+  if (!isCamp && !STATE.aslAdSets.length) {
+    addAslAdSet();
+  }
+  lucide.createIcons();
+}
+
+function toggleAslInheritTargeting() {
+  const inherit = !!document.getElementById('aslInheritTargeting')?.checked;
+  document.getElementById('aslCustomTargetRow')?.classList.toggle('hidden', inherit);
+}
+
+async function onAslProductChange() {
+  const prod = document.getElementById('aslProduct').value || 'AT';
+  const offers = STATE.offersByProduct[prod] || [];
+  STATE.aslAdSets.forEach(as => {
+    as.product = prod;
+    as.offer = offers.includes(as.offer) ? as.offer : (offers[0] || '');
+    as.lang = '';
+    as.topAdIds = [];
+  });
+  renderAslAdSets();
+  try {
+    const d = await api(`/api/drive/offers?product=${encodeURIComponent(prod)}&refresh=1`);
+    if (d && Array.isArray(d.offers)) {
+      STATE.offersByProduct[prod] = d.offers;
+      const seen = new Set();
+      STATE.aslAdSets.forEach(as => {
+        if (!d.offers.includes(as.offer)) { as.offer = d.offers[0] || ''; as.lang = ''; }
+        if (as.offer) seen.add(as.offer);
+      });
+      renderAslAdSets();
+      seen.forEach(o => ensureLanguagesForOffer(prod, o, { forceRefresh: true }));
+    }
+  } catch {}
+}
+
+function addAslAdSet(preset = {}) {
+  const prod = preset.product || document.getElementById('aslProduct')?.value || 'AT';
+  const offers = STATE.offersByProduct[prod] || [];
+  const offer = preset.offer !== undefined ? preset.offer : (offers[0] || '');
+  const cached = STATE.langsByOfferCache[langsCacheKey(prod, offer)];
+  const lang = preset.lang !== undefined ? preset.lang : (Array.isArray(cached) ? (cached[0] || '') : '');
+  STATE.aslAdSets.push({
+    product: prod,
+    offer,
+    lang,
+    adsCount: preset.adsCount || 6,
+    driveStartNum: preset.driveStartNum || 1,
+    mediaSource: preset.mediaSource || 'drive',
+    localFiles: preset.localFiles || [],
+    topAdIds: [],
+    maxCpt: 250
+  });
+  renderAslAdSets();
+  if (offer) ensureLanguagesForOffer(prod, offer);
+}
+
+function removeAslAdSet(idx) {
+  if (STATE.aslAdSets.length <= 1) return;
+  STATE.aslAdSets.splice(idx, 1);
+  renderAslAdSets();
+}
+
+function updateAslAdSetField(idx, field, val) {
+  const as = STATE.aslAdSets[idx];
+  if (!as) return;
+  as[field] = val;
+  if (field === 'offer') {
+    as.topAdIds = [];
+    const cached = STATE.langsByOfferCache[langsCacheKey(as.product, val)];
+    if (Array.isArray(cached)) {
+      const m = cached.find(l => l.toLowerCase() === String(as.lang || '').toLowerCase());
+      as.lang = m || (cached[0] || '');
+    } else {
+      as.lang = '';
+      ensureLanguagesForOffer(as.product, val);
+    }
+    renderAslAdSets();
+  } else if (field === 'lang') {
+    as.topAdIds = [];
+  }
+}
+
+async function uploadAslLocalFiles(idx, fileList) {
+  if (!fileList || !fileList.length) return;
+  const files = [];
+  for (const f of fileList) {
+    const dataBase64 = await new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(r.result);
+      r.onerror = reject;
+      r.readAsDataURL(f);
+    });
+    files.push({ name: f.name, dataBase64 });
+  }
+  try {
+    const res = await api('/api/media/upload', { method: 'POST', body: JSON.stringify({ files }) });
+    STATE.aslAdSets[idx].mediaSource = 'local';
+    STATE.aslAdSets[idx].localFiles = res.files || [];
+    renderAslAdSets();
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+function renderAslAdSets() {
+  const wrap = document.getElementById('aslAdSetsContainer');
+  if (!wrap) return;
+  wrap.innerHTML = STATE.aslAdSets.map((as, idx) => {
+    const offers = (STATE.offersByProduct[as.product] || []).slice();
+    if (as.offer && !offers.includes(as.offer)) offers.unshift(as.offer);
+    const offerOpts = offers.length
+      ? offers.map(o => `<option value="${esc(o)}" ${o === as.offer ? 'selected' : ''}>${esc(o)}</option>`).join('')
+      : '<option value="">No Drive folders</option>';
+
+    const cachedLangs = STATE.langsByOfferCache[langsCacheKey(as.product, as.offer)];
+    let langOpts = '';
+    if (!as.offer) langOpts = '<option value="">Select Root</option>';
+    else if (cachedLangs === undefined) {
+      if (as.mediaSource !== 'local') ensureLanguagesForOffer(as.product, as.offer);
+      langOpts = as.lang ? `<option value="${esc(as.lang)}" selected>${esc(as.lang)}</option>` : '<option value="">Loading...</option>';
+    } else if (!cachedLangs.length) {
+      langOpts = '<option value="">No lang folders</option>';
+    } else {
+      langOpts = cachedLangs.map(l => `<option value="${esc(l)}" ${l === as.lang ? 'selected' : ''}>${esc(l)}</option>`).join('');
+    }
+    const src = as.mediaSource || 'drive';
+    const pickedCnt = Array.isArray(as.topAdIds) ? as.topAdIds.length : 0;
+    return `
+      <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-2 text-xs">
+        <div class="flex flex-wrap items-center justify-between gap-1.5">
+          <span class="font-bold text-slate-700">${esc(`${as.product} ${as.offer || 'Root'} ${as.lang || ''} Series 1`)}</span>
+          <div class="flex items-center gap-1 flex-wrap">
+            <select onchange="updateAslAdSetField(${idx}, 'mediaSource', this.value); renderAslAdSets();" class="rounded-md border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] font-semibold">
+              <option value="drive" ${src === 'drive' ? 'selected' : ''}>Drive Start #</option>
+              <option value="top_ads" ${src === 'top_ads' ? 'selected' : ''}>Top Ads (&le; ₹${as.maxCpt || 250})</option>
+              <option value="local" ${src === 'local' ? 'selected' : ''}>Local Files</option>
+            </select>
+            ${src === 'top_ads' ? `<button type="button" onclick="openPickTopAdsModal('asl', ${idx})" class="px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-[11px] font-semibold text-rose-700 hover:bg-rose-100">Pick Top Ads (${pickedCnt || 'Auto'})</button>` : ''}
+            <label class="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] font-semibold text-slate-600 cursor-pointer hover:bg-slate-100">
+              Upload<input type="file" multiple accept="image/*,video/*" class="hidden" onchange="uploadAslLocalFiles(${idx}, this.files)" />
+            </label>
+            ${STATE.aslAdSets.length > 1 ? `<button type="button" onclick="removeAslAdSet(${idx})" class="text-rose-500 hover:text-rose-700 font-bold px-1">✕</button>` : ''}
+          </div>
+        </div>
+        <div class="grid grid-cols-12 gap-1.5 items-center">
+          <select onchange="updateAslAdSetField(${idx}, 'offer', this.value)" class="col-span-4 rounded-lg border border-slate-300 bg-white px-2 py-1 font-medium">${offerOpts}</select>
+          <select onchange="updateAslAdSetField(${idx}, 'lang', this.value)" class="col-span-3 rounded-lg border border-slate-300 bg-white px-2 py-1 font-medium">${langOpts}</select>
+          <div class="col-span-3 flex items-center gap-1">
+            <input type="number" min="1" max="50" value="${as.adsCount}" onchange="updateAslAdSetField(${idx}, 'adsCount', Number(this.value))" title="Max Ads" class="w-full rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-center font-semibold" />
+            <button type="button" onclick="setRowMaxAds('asl', ${idx})" class="px-1.5 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-[10px] font-bold shrink-0">Max</button>
+          </div>
+          ${src === 'top_ads'
+            ? `<input type="number" min="10" step="10" value="${as.maxCpt || 250}" onchange="updateAslAdSetField(${idx}, 'maxCpt', Number(this.value)); renderAslAdSets();" title="Max CPT ₹" class="col-span-2 rounded-lg border border-rose-300 bg-white px-1.5 py-1 text-center font-semibold text-rose-700" />`
+            : `<input type="number" min="1" value="${as.driveStartNum}" onchange="updateAslAdSetField(${idx}, 'driveStartNum', Number(this.value))" title="Start file #" class="col-span-2 rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-center font-semibold" />`}
+        </div>
+        ${src === 'top_ads' ? `<p class="text-[11px] text-rose-700 font-semibold">${pickedCnt ? `${pickedCnt} specific Top Ad(s) picked` : `Auto top ${as.adsCount} winning ads (&le; ₹${as.maxCpt || 250})`}</p>` : ''}
+        ${src === 'local' && as.localFiles.length ? `<p class="text-[11px] text-emerald-700 font-semibold">Using ${as.localFiles.length} local file(s)</p>` : ''}
+      </div>`;
+  }).join('');
+}
+
+async function loadExistingCampaignsForAdsetLaunch() {
+  const acct = document.getElementById('aslAccountFilter').value || 'ALL';
+  const includePaused = !!document.getElementById('aslIncludePaused')?.checked;
+  await withBusyAction('asl_load', 'Loading Existing Campaigns...', `Fetching campaigns & targeting templates for ${acct === 'ALL' ? 'all 8 accounts' : acct}...`, 'btnAslLoadCamps', async () => {
+    try {
+      const d = await api('/api/campaigns/existing', { method: 'POST', body: JSON.stringify({ accounts: [acct], includePaused }) });
+      STATE.aslCampaigns = (d.campaigns || []).map(c => ({ ...c, resultMsg: '' }));
+      STATE.aslSelectedIds.clear();
+      const states = Array.from(new Set(STATE.aslCampaigns.map(c => c.state || 'Unmapped'))).sort();
+      const stEl = document.getElementById('aslStateFilter');
+      if (stEl) stEl.innerHTML = `<option value="ALL">All States (${STATE.aslCampaigns.length})</option>` + states.map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join('');
+      renderAslCampaignsTable();
+      if ((d.rateLimitedAccounts || []).length) showRateLimitPopup(d.rateLimitedAccounts, 'asl');
+      showToast(`Loaded ${STATE.aslCampaigns.length} existing campaign(s).`, 'success');
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+
+function getFilteredAslCampaigns() {
+  const acct = document.getElementById('aslAccountFilter')?.value || 'ALL';
+  const st = document.getElementById('aslStateFilter')?.value || 'ALL';
+  const q = document.getElementById('aslSearch')?.value || '';
+  return (STATE.aslCampaigns || []).filter(c => {
+    if (acct !== 'ALL' && c.account !== acct) return false;
+    if (st !== 'ALL' && (c.state || 'Unmapped') !== st) return false;
+    if (q && !matchesMultiSearch(q, [c.account, c.state, c.campaignName, c.campaignId, c.sampleAdsetName])) return false;
+    return true;
+  });
+}
+
+function renderAslCampaignsTable() {
+  const rows = getFilteredAslCampaigns();
+  const body = document.getElementById('aslCampaignsTableBody');
+  const cntEl = document.getElementById('aslMatchCount');
+  if (cntEl) cntEl.textContent = `${STATE.aslSelectedIds.size} selected (${rows.length} visible)`;
+  if (!rows.length) {
+    body.innerHTML = `<tr><td colspan="6" class="p-8 text-center text-slate-400">${STATE.aslCampaigns.length ? 'No campaigns match these filters / multi-name search.' : 'Click <strong>Load Existing Campaigns</strong> to pick target campaigns.'}</td></tr>`;
+    return;
+  }
+  body.innerHTML = rows.map(c => `
+    <tr onclick="if(event.target.type!=='checkbox') toggleAslCampaignSelect('${esc(c.campaignId)}')" class="hover:bg-slate-50 cursor-pointer">
+      <td class="p-2.5"><input type="checkbox" ${STATE.aslSelectedIds.has(c.campaignId) ? 'checked' : ''} onchange="toggleAslCampaignSelect('${esc(c.campaignId)}', this.checked)" /></td>
+      <td class="p-2.5">
+        <div class="font-bold text-slate-900">${esc(c.account)}</div>
+        <span class="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-bold">${esc(c.state)}</span>
+      </td>
+      <td class="p-2.5 max-w-[260px]">
+        <p class="font-semibold text-slate-900 truncate" title="${esc(c.campaignName)}">${esc(c.campaignName)}</p>
+        <p class="text-[10px] text-slate-400">${esc(c.campaignId)} · ${esc(c.status)}</p>
+      </td>
+      <td class="p-2.5 whitespace-nowrap font-semibold">${c.isCbo ? 'CBO' : 'ABO'} · ₹${c.budgetRs || '—'}</td>
+      <td class="p-2.5">${c.adsetCount}</td>
+      <td class="p-2.5 text-[11px] font-semibold">${esc(c.resultMsg || '')}</td>
+    </tr>`).join('');
+}
+
+function toggleAslCampaignSelect(campId, forceVal = null) {
+  const next = forceVal !== null ? !!forceVal : !STATE.aslSelectedIds.has(campId);
+  if (next) STATE.aslSelectedIds.add(campId);
+  else STATE.aslSelectedIds.delete(campId);
+  renderAslCampaignsTable();
+}
+
+function toggleAslSelectAll(checked) {
+  const rows = getFilteredAslCampaigns();
+  rows.forEach(c => {
+    if (checked) STATE.aslSelectedIds.add(c.campaignId);
+    else STATE.aslSelectedIds.delete(c.campaignId);
+  });
+  renderAslCampaignsTable();
+}
+
+async function launchAdSetsIntoSelectedCampaigns() {
+  const targets = (STATE.aslCampaigns || []).filter(c => STATE.aslSelectedIds.has(c.campaignId));
+  if (!targets.length) return showErrorBanner('Select at least one existing campaign on the right first.');
+  for (let i = 0; i < STATE.aslAdSets.length; i++) {
+    const as = STATE.aslAdSets[i];
+    if (as.mediaSource !== 'local' && (!as.offer || !as.lang)) {
+      return showErrorBanner(`Ad Set row ${i + 1}: Select a Root folder and Language.`);
+    }
+  }
+  const template = {
+    product: document.getElementById('aslProduct').value,
+    inheritTargeting: !!document.getElementById('aslInheritTargeting')?.checked,
+    state: document.getElementById('aslState')?.value || 'APTS',
+    ig: document.getElementById('aslIG')?.value || 'Broad (No IG)',
+    budget: parseFloat(document.getElementById('aslBudget').value) || 500,
+    bidStrategy: document.getElementById('aslBidStrategy').value,
+    bid: parseFloat(document.getElementById('aslBid').value) || 0,
+    placements: document.getElementById('aslPlacements').value,
+    partnership: document.getElementById('aslPartnership').value,
+    launchStatus: document.getElementById('aslLaunchStatus').value,
+    attribution: document.getElementById('aslAttribution').value,
+    destUrl: document.getElementById('aslDestUrl').value.trim()
+  };
+  await withBusyAction('asl_launch', `Launching Ad Sets into ${targets.length} Campaign(s)...`, 'Creating new Ad Sets across selected campaigns...', 'btnAslLaunch', async () => {
+    try {
+      const res = await api('/api/adsets/launch', { method: 'POST', body: JSON.stringify({ targets, adsets: STATE.aslAdSets, template }) });
+      STATE.activeAslJobId = res.jobId || null;
+      showLiveBanner(15, `Launching Ad Sets into ${targets.length} campaign(s)...`);
+      renderApplyBannerProgress('aslStatusBanner', `Launching ${STATE.aslAdSets.length} Ad Set template(s) into ${targets.length} selected campaign(s)...`);
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// MODE 4: TOP ADS (CPT <= ₹250, CUSTOM DATES, 3 LEVERS, ROOT + LANG)
+// ══════════════════════════════════════════════════════════════════════════════
+function initTopAdsDefaults() {
+  const fromEl = document.getElementById('topAdsDateFrom');
+  const toEl = document.getElementById('topAdsDateTo');
+  if (fromEl && !fromEl.value) setTopAdsQuickDays(7);
+  renderTopAdsCurrentLever();
+}
+
+function setTopAdsQuickDays(days) {
+  const fmt = d => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+  const now = new Date();
+  const from = new Date(Date.now() - Math.max(0, days - 1) * 86400000);
+  const fEl = document.getElementById('topAdsDateFrom');
+  const tEl = document.getElementById('topAdsDateTo');
+  if (fEl) fEl.value = fmt(from);
+  if (tEl) tEl.value = fmt(now);
+}
+
+function setTopAdsLever(lever) {
+  STATE.topAdsLever = lever;
+  ['adset', 'state', 'global'].forEach(l => {
+    const btn = document.getElementById(`topLeverBtn-${l}`);
+    const pnl = document.getElementById(`topLeverPanel-${l}`);
+    if (btn) btn.className = l === lever ? 'px-3 py-1.5 rounded-lg bg-white text-rose-700 shadow-sm' : 'px-3 py-1.5 rounded-lg text-slate-600';
+    if (pnl) pnl.classList.toggle('hidden', l !== lever);
+  });
+  renderTopAdsCurrentLever();
+}
+
+async function runTopAdsScan() {
+  const acct = document.getElementById('topAdsAccountFilter').value || 'ALL';
+  const maxCpt = parseFloat(document.getElementById('topAdsMaxCpt').value) || 250;
+  const dateFrom = document.getElementById('topAdsDateFrom').value || '';
+  const dateTo = document.getElementById('topAdsDateTo').value || '';
+  await withBusyAction('top_ads_scan', 'Scanning Top Ads...', `Checking ad-level spend, sales & CPT <= ₹${maxCpt} (${dateFrom || '7d'} to ${dateTo || 'today'})...`, 'btnTopAdsScan', async () => {
+    try {
+      const d = await api('/api/top-ads/scan', {
+        method: 'POST',
+        body: JSON.stringify({ accounts: [acct], dateFrom, dateTo, maxCpt })
+      });
+      STATE.topAdsData = d;
+      STATE.topAdsSelectedUids.clear();
+      populateTopAdsFilters();
+      renderTopAdsCurrentLever();
+      if ((d.rateLimitedAccounts || []).length) showRateLimitPopup(d.rateLimitedAccounts, 'topads');
+      showToast(`Found ${d.totalAds || 0} Top Ads <= ₹${d.maxCpt} across ${(d.groups || []).length} Root/Lang groups.`, 'success');
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+
+function populateTopAdsFilters() {
+  const data = STATE.topAdsData;
+  if (!data) return;
+  const prod = document.getElementById('topAdsProductFilter').value || 'ALL';
+  const ads = (data.ads || []).filter(a => prod === 'ALL' || a.product === prod);
+  const offers = Array.from(new Set(ads.map(a => a.offer))).sort();
+  const offerEl = document.getElementById('topAdsOfferFilter');
+  const prevOffer = offerEl.value;
+  offerEl.innerHTML = `<option value="ALL">All Roots (${offers.length})</option>` + offers.map(o => `<option value="${esc(o)}">${esc(o)}</option>`).join('');
+  if (prevOffer && offers.includes(prevOffer)) offerEl.value = prevOffer;
+
+  const chosenOffer = offerEl.value;
+  const langs = Array.from(new Set(ads.filter(a => chosenOffer === 'ALL' || a.offer === chosenOffer).map(a => a.lang))).sort();
+  const langEl = document.getElementById('topAdsLangFilter');
+  const prevLang = langEl.value;
+  langEl.innerHTML = `<option value="ALL">All Languages (${langs.length})</option>` + langs.map(l => `<option value="${esc(l)}">${esc(l)}</option>`).join('');
+  if (prevLang && langs.includes(prevLang)) langEl.value = prevLang;
+
+  const states = data.states || [];
+  const srcEl = document.getElementById('topAdsSrcState');
+  const tgtEl = document.getElementById('topAdsTgtState');
+  if (srcEl && tgtEl) {
+    const opts = states.map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join('');
+    const pSrc = srcEl.value;
+    const pTgt = tgtEl.value;
+    srcEl.innerHTML = opts || '<option value="">No states</option>';
+    tgtEl.innerHTML = opts || '<option value="">No states</option>';
+    if (pSrc && states.includes(pSrc)) srcEl.value = pSrc;
+    else if (states.length) srcEl.value = states[0];
+    if (pTgt && states.includes(pTgt)) tgtEl.value = pTgt;
+    else if (states.length > 1) tgtEl.value = states[1];
+  }
+}
+
+function onTopAdsFilterChange() {
+  populateTopAdsFilters();
+  renderTopAdsCurrentLever();
+}
+
+function getFilteredTopAds() {
+  const data = STATE.topAdsData;
+  if (!data) return [];
+  const prod = document.getElementById('topAdsProductFilter')?.value || 'ALL';
+  const offer = document.getElementById('topAdsOfferFilter')?.value || 'ALL';
+  const lang = document.getElementById('topAdsLangFilter')?.value || 'ALL';
+  const maxCpt = parseFloat(document.getElementById('topAdsMaxCpt')?.value) || 250;
+  const q = document.getElementById('topAdsSearch')?.value || '';
+  return (data.ads || []).filter(r => {
+    if (r.cpt > maxCpt) return false;
+    if (prod !== 'ALL' && r.product !== prod) return false;
+    if (offer !== 'ALL' && r.offer !== offer) return false;
+    if (lang !== 'ALL' && r.lang !== lang) return false;
+    if (q && !matchesMultiSearch(q, [r.account, r.state, r.product, r.offer, r.lang, r.adName, r.adsetName, r.campaignName, r.adId, r.adsetId])) return false;
+    return true;
+  });
+}
+
+function renderTopAdsCurrentLever() {
+  const data = STATE.topAdsData;
+  const pill = document.getElementById('topAdsSummaryPill');
+  if (!data) {
+    if (pill) pill.textContent = 'Not scanned yet';
+    return;
+  }
+  const filtered = getFilteredTopAds();
+  if (pill) {
+    pill.textContent = `${filtered.length} Top Ads <= ₹${document.getElementById('topAdsMaxCpt')?.value || data.maxCpt} (${data.window?.since || ''}..${data.window?.until || ''})`;
+  }
+  if (STATE.topAdsLever === 'adset') renderTopAdsLeverAdset(filtered);
+  else if (STATE.topAdsLever === 'state') renderTopAdsLeverState(filtered);
+  else renderTopAdsLeverGlobal(filtered);
+}
+
+function renderTopAdsLeverAdset(filtered) {
+  const wrap = document.getElementById('topAdsAdsetContainer');
+  if (!wrap) return;
+  const byAs = new Map();
+  for (const r of filtered) {
+    if (!byAs.has(r.adsetId)) {
+      byAs.set(r.adsetId, { account: r.account, adsetId: r.adsetId, adsetName: r.adsetName, campaignId: r.campaignId, campaignName: r.campaignName, state: r.state, product: r.product, offer: r.offer, lang: r.lang, ads: [] });
+    }
+    byAs.get(r.adsetId).ads.push(r);
+  }
+  const groups = Array.from(byAs.values()).sort((a, b) => b.ads.length - a.ads.length || a.ads[0].cpt - b.ads[0].cpt);
+  if (!groups.length) {
+    wrap.innerHTML = '<div class="p-8 text-center text-slate-400">No winning ads match these filters. Try raising Max CPT or widening the Date range.</div>';
+    return;
+  }
+  wrap.innerHTML = groups.map(g => `
+    <div class="p-4 space-y-2">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div class="flex items-center gap-1.5 flex-wrap">
+            <span class="px-2 py-0.5 rounded bg-slate-900 text-white text-[10px] font-bold">${esc(g.account)}</span>
+            <span class="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-bold">${esc(g.state)}</span>
+            <span class="px-2 py-0.5 rounded bg-rose-50 text-rose-700 text-[10px] font-bold">${esc(`${g.product} · ${g.offer} · ${g.lang}`)}</span>
+            <span class="font-bold text-slate-900">${esc(g.adsetName)}</span>
+          </div>
+          <p class="text-[11px] text-slate-500 mt-0.5">${esc(g.campaignName)} · Best CPT ₹${g.ads[0].cpt} · ${g.ads.length} top ad(s)</p>
+        </div>
+        <button type="button" onclick="openTopAdsDeployModalFromAdset('${esc(g.adsetId)}')" class="px-3 py-1.5 rounded-xl bg-rose-600 text-white text-[11px] font-semibold hover:bg-rose-700">Launch New Ad Set (${g.ads.length} Top Ads)</button>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+        ${g.ads.slice(0, 9).map(a => `
+          <div class="rounded-xl border border-slate-200 bg-slate-50 p-2 flex items-center justify-between gap-2">
+            <span class="font-semibold text-slate-800 truncate" title="${esc(a.adName)}">${esc(a.adName)}</span>
+            <span class="shrink-0 font-bold text-emerald-700">₹${a.cpt} · ${a.sales}s</span>
+          </div>`).join('')}
+      </div>
+    </div>`).join('');
+}
+
+function isAdAlreadyInIndexMeta(ad, tgtMeta) {
+  if (!tgtMeta || !ad) return false;
+  if (ad.creativeId && (tgtMeta.creativeIds || []).includes(ad.creativeId)) return true;
+  if (ad.videoId && (tgtMeta.videoIds || []).includes(ad.videoId)) return true;
+  if (ad.imageHash && (tgtMeta.imageHashes || []).includes(ad.imageHash)) return true;
+  if (ad.normName && (tgtMeta.names || []).includes(ad.normName)) return true;
+  const sameRL = tgtMeta.product === ad.product && tgtMeta.offer.toLowerCase() === ad.offer.toLowerCase() && tgtMeta.lang.toLowerCase() === ad.lang.toLowerCase();
+  if (sameRL && ad.num > 0 && (tgtMeta.nums || []).includes(ad.num)) return true;
+  return false;
+}
+
+function renderTopAdsLeverState(filteredPre) {
+  const data = STATE.topAdsData;
+  const lbEl = document.getElementById('topAdsStateLeaderboard');
+  const listEl = document.getElementById('topAdsCrossStateContainer');
+  const tgtSel = document.getElementById('topAdsTgtAdsetSelect');
+  if (!data || !lbEl || !listEl || !tgtSel) return;
+
+  const filtered = filteredPre || getFilteredTopAds();
+  const srcState = document.getElementById('topAdsSrcState')?.value || '';
+  const tgtState = document.getElementById('topAdsTgtState')?.value || '';
+
+  // Populate Target Ad Sets dropdown in tgtState
+  const idxMap = data.adsetCreativeIndex || {};
+  const prod = document.getElementById('topAdsProductFilter')?.value || 'ALL';
+  const offer = document.getElementById('topAdsOfferFilter')?.value || 'ALL';
+  const lang = document.getElementById('topAdsLangFilter')?.value || 'ALL';
+  const tgtAdsets = Object.values(idxMap).filter(m => {
+    if (tgtState && m.state !== tgtState) return false;
+    if (prod !== 'ALL' && m.product !== prod) return false;
+    if (offer !== 'ALL' && m.offer !== offer) return false;
+    if (lang !== 'ALL' && m.lang !== lang) return false;
+    return true;
+  }).sort((a, b) => a.account.localeCompare(b.account) || a.adsetName.localeCompare(b.adsetName));
+
+  const prevTgt = tgtSel.value;
+  tgtSel.innerHTML = tgtAdsets.length
+    ? tgtAdsets.map(m => `<option value="${esc(m.adsetId)}">${esc(`[${m.account}] ${m.adsetName}`)}</option>`).join('')
+    : '<option value="">No matching ad sets in Target State</option>';
+  if (prevTgt && tgtAdsets.some(m => m.adsetId === prevTgt)) tgtSel.value = prevTgt;
+
+  // State-wise best ad sets leaderboard
+  const byAs = new Map();
+  filtered.forEach(r => {
+    if (!byAs.has(r.adsetId)) byAs.set(r.adsetId, { ...r, count: 0, totalSales: 0, bestCpt: r.cpt });
+    const g = byAs.get(r.adsetId);
+    g.count++;
+    g.totalSales += r.sales;
+    if (r.cpt < g.bestCpt) g.bestCpt = r.cpt;
+  });
+  const lbRows = Array.from(byAs.values()).sort((a, b) => a.bestCpt - b.bestCpt || b.totalSales - a.totalSales);
+  lbEl.innerHTML = lbRows.map(g => `
+    <div class="p-2.5 space-y-0.5 hover:bg-slate-50">
+      <div class="flex items-center justify-between gap-2">
+        <span class="font-bold text-slate-900 truncate">${esc(g.state)} · ${esc(g.account)}</span>
+        <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold">₹${g.bestCpt} · ${g.count} ads</span>
+      </div>
+      <p class="text-[11px] text-slate-600 truncate">${esc(`${g.offer} / ${g.lang} — ${g.adsetName}`)}</p>
+    </div>`).join('') || '<div class="p-6 text-center text-slate-400">No state winners under current filters.</div>';
+
+  // Source State Top Ads NOT YET inside chosen Target Ad Set
+  const chosenTgtMeta = tgtSel.value ? idxMap[tgtSel.value] : null;
+  const srcAds = filtered.filter(a => (!srcState || a.state === srcState));
+  const dedupedSrc = [];
+  const seenKey = new Set();
+  for (const a of srcAds) {
+    const dk = a.creativeId || `${a.product}::${a.offer}::${a.lang}::${a.num || a.adName}`;
+    if (seenKey.has(dk)) continue;
+    seenKey.add(dk);
+    const already = chosenTgtMeta ? isAdAlreadyInIndexMeta(a, chosenTgtMeta) : false;
+    dedupedSrc.push({ ...a, already });
+  }
+  const missingOnly = dedupedSrc.filter(x => !x.already);
+  const alreadyCnt = dedupedSrc.length - missingOnly.length;
+
+  listEl.innerHTML = (alreadyCnt ? `<div class="px-3 py-1.5 bg-amber-50 text-amber-800 text-[11px] font-semibold">${alreadyCnt} Source State ad(s) hidden because they already exist in the selected Target Ad Set (never relaunched).</div>` : '') +
+    (missingOnly.map(a => `
+      <label class="p-2.5 flex items-center justify-between gap-2 hover:bg-slate-50 cursor-pointer">
+        <div class="flex items-center gap-2 min-w-0">
+          <input type="checkbox" ${STATE.topAdsSelectedUids.has(a.uid) ? 'checked' : ''} onchange="STATE.topAdsSelectedUids[this.checked ? 'add' : 'delete']('${esc(a.uid)}')" class="top-state-chk rounded border-slate-300" data-uid="${esc(a.uid)}" />
+          <div class="min-w-0">
+            <p class="font-bold text-slate-900 truncate">${esc(a.adName)}</p>
+            <p class="text-[11px] text-slate-500 truncate">${esc(`${a.account} · ${a.product} / ${a.offer} / ${a.lang}`)}</p>
+          </div>
+        </div>
+        <span class="shrink-0 font-bold text-emerald-700">₹${a.cpt} CPT · ${a.sales}s</span>
+      </label>`).join('') || '<div class="p-6 text-center text-slate-400">No missing Top Ads to push between these states &amp; filters.</div>');
+}
+
+function toggleSelectAllTopStateAds(checked) {
+  document.querySelectorAll('.top-state-chk').forEach(el => {
+    el.checked = checked;
+    const uid = el.getAttribute('data-uid');
+    if (uid) STATE.topAdsSelectedUids[checked ? 'add' : 'delete'](uid);
+  });
+}
+
+async function deploySelectedCrossStateTopAds(targetMode = 'existing_adset') {
+  const data = STATE.topAdsData;
+  if (!data) return;
+  const tgtAsId = document.getElementById('topAdsTgtAdsetSelect')?.value;
+  if (!tgtAsId) return showErrorBanner('Select a Target State Ad Set first.');
+  const tgtMeta = (data.adsetCreativeIndex || {})[tgtAsId];
+  if (!tgtMeta) return showErrorBanner('Target Ad Set metadata not found.');
+  const sourceAds = (data.ads || []).filter(a => STATE.topAdsSelectedUids.has(a.uid));
+  if (!sourceAds.length) return showErrorBanner('Tick at least one missing Top Ad first.');
+
+  await withBusyAction('top_ads_push', 'Deploying Cross-State Top Ads...', `Pushing ${sourceAds.length} Top Ad(s) to ${tgtMeta.adsetName} (skipping duplicates)...`, null, async () => {
+    try {
+      const res = await api('/api/top-ads/launch', {
+        method: 'POST',
+        body: JSON.stringify({
+          sourceAds,
+          targetMode,
+          targets: [{ account: tgtMeta.account, adsetId: tgtMeta.adsetId, adsetName: tgtMeta.adsetName, campaignId: tgtMeta.campaignId, campaignName: tgtMeta.campaignName }],
+          maxAds: 50
+        })
+      });
+      STATE.activeTopAdsJobId = res.jobId || null;
+      showLiveBanner(15, `Deploying ${sourceAds.length} Top Ads to ${tgtMeta.adsetName}...`);
+      renderApplyBannerProgress('topAdsStatusBanner', `Pushing ${sourceAds.length} missing Top Ad(s) into ${tgtMeta.adsetName}...`);
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+
+function renderTopAdsLeverGlobal(filtered) {
+  const wrap = document.getElementById('topAdsGlobalGroupsContainer');
+  if (!wrap) return;
+  const gMap = new Map();
+  for (const r of filtered) {
+    const k = `${r.product}::${r.offer}::${r.lang}`;
+    if (!gMap.has(k)) gMap.set(k, { product: r.product, offer: r.offer, lang: r.lang, ads: [] });
+    gMap.get(k).ads.push(r);
+  }
+  const groups = Array.from(gMap.values()).sort((a, b) => a.ads[0].cpt - b.ads[0].cpt);
+  if (!groups.length) {
+    wrap.innerHTML = '<div class="bg-white rounded-2xl border border-slate-200 p-8 text-center text-xs text-slate-400">No Top Ads match your filters.</div>';
+    return;
+  }
+  wrap.innerHTML = groups.map(g => `
+    <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+      <div class="px-4 py-2.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between text-xs">
+        <div class="flex items-center gap-2">
+          <span class="px-2 py-0.5 rounded bg-rose-600 text-white font-bold">${esc(g.product)}</span>
+          <span class="font-bold text-slate-900">${esc(g.offer)} — ${esc(g.lang)}</span>
+          <span class="text-slate-500">(${g.ads.length} ads · Best ₹${g.ads[0].cpt})</span>
+        </div>
+      </div>
+      <div class="divide-y divide-slate-100 text-xs">
+        ${g.ads.slice(0, 20).map(a => `
+          <label class="px-4 py-2 flex items-center justify-between gap-2 hover:bg-slate-50 cursor-pointer">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <input type="checkbox" ${STATE.topAdsSelectedUids.has(a.uid) ? 'checked' : ''} onchange="STATE.topAdsSelectedUids[this.checked ? 'add' : 'delete']('${esc(a.uid)}')" class="rounded border-slate-300" />
+              <div class="min-w-0">
+                <p class="font-bold text-slate-900 truncate">${esc(a.adName)} <span class="font-normal text-slate-500">(${esc(a.account)} · ${esc(a.state)})</span></p>
+                <p class="text-[11px] text-slate-500 truncate">${esc(a.campaignName)} -> ${esc(a.adsetName)}</p>
+              </div>
+            </div>
+            <div class="text-right shrink-0">
+              <span class="font-bold text-emerald-700">₹${a.cpt} CPT</span>
+              <span class="text-slate-500 ml-1.5">${a.sales}s · ₹${a.spend}</span>
+            </div>
+          </label>`).join('')}
+      </div>
+    </div>`).join('');
+}
+
+async function openTopAdsDeployModal(sourceAds, defaultMode = 'new_adset', preCheckedId = '') {
+  if (!sourceAds.length) return showErrorBanner('Select at least one Top Ad first.');
+  STATE.topDeployCtx = { sourceAds, selectedTargetIds: new Set(preCheckedId ? [preCheckedId] : []), campaigns: null };
+  document.getElementById('topDeployTitle').textContent = `Deploy ${sourceAds.length} Top Ad(s)`;
+  document.getElementById('topDeploySub').textContent = `${sourceAds[0].product} / ${sourceAds[0].offer} / ${sourceAds[0].lang} — duplicates inside target ad set are always skipped automatically.`;
+  document.getElementById('topDeployMode').value = defaultMode;
+  document.getElementById('modalTopAdsDeployTarget').classList.remove('hidden');
+  document.getElementById('topDeployTargetsList').innerHTML = '<div class="p-4 text-center text-slate-500">Loading targets...</div>';
+  try {
+    const campRes = await api('/api/campaigns/existing', { method: 'POST', body: JSON.stringify({ accounts: ['ALL'], includePaused: false }) });
+    STATE.topDeployCtx.campaigns = campRes.campaigns || [];
+    renderTopDeployTargetOptions();
+  } catch (e) {
+    document.getElementById('topDeployTargetsList').innerHTML = `<div class="p-4 text-rose-600">${esc(e.message)}</div>`;
+  }
+}
+
+function openTopAdsDeployModalFromAdset(adsetId) {
+  const data = STATE.topAdsData;
+  if (!data) return;
+  const ads = getFilteredTopAds().filter(a => a.adsetId === adsetId);
+  if (!ads.length) return;
+  openTopAdsDeployModal(ads, 'new_adset', ads[0].campaignId);
+}
+
+function openTopAdsDeployModalFromState() {
+  const data = STATE.topAdsData;
+  if (!data) return;
+  const sourceAds = (data.ads || []).filter(a => STATE.topAdsSelectedUids.has(a.uid));
+  openTopAdsDeployModal(sourceAds, 'new_adset', '');
+}
+
+function openTopAdsDeployModalGlobal() {
+  const data = STATE.topAdsData;
+  if (!data) return;
+  const sourceAds = (data.ads || []).filter(a => STATE.topAdsSelectedUids.has(a.uid));
+  openTopAdsDeployModal(sourceAds, 'new_adset', '');
+}
+
+function renderTopDeployTargetOptions() {
+  const ctx = STATE.topDeployCtx;
+  if (!ctx) return;
+  const mode = document.getElementById('topDeployMode').value;
+  const q = document.getElementById('topDeploySearch').value || '';
+  const wrap = document.getElementById('topDeployTargetsList');
+
+  if (mode === 'existing_adset') {
+    const adsets = Object.values((STATE.topAdsData && STATE.topAdsData.adsetCreativeIndex) || {})
+      .filter(m => !q || matchesMultiSearch(q, [m.account, m.state, m.adsetName, m.campaignName, m.adsetId]));
+    wrap.innerHTML = adsets.map(m => `
+      <label class="flex items-center justify-between gap-2 p-1.5 rounded hover:bg-white cursor-pointer">
+        <span class="flex items-center gap-2 min-w-0"><input type="checkbox" ${ctx.selectedTargetIds.has(m.adsetId) ? 'checked' : ''} onchange="STATE.topDeployCtx.selectedTargetIds[this.checked ? 'add' : 'delete']('${esc(m.adsetId)}')" /> <strong class="shrink-0">${esc(m.account)}</strong> <span class="text-indigo-700 font-semibold shrink-0">${esc(m.state)}</span> <span class="truncate">${esc(m.adsetName)}</span></span>
+        <span class="text-[10px] text-slate-400 shrink-0">${esc(m.offer)}</span>
+      </label>`).join('') || '<p class="p-4 text-center text-slate-400">No Ad Sets loaded.</p>';
+  } else {
+    const camps = (ctx.campaigns || []).filter(c => c.sampleAdsetId && (!q || matchesMultiSearch(q, [c.account, c.state, c.campaignName, c.campaignId])));
+    wrap.innerHTML = camps.map(c => `
+      <label class="flex items-center justify-between gap-2 p-1.5 rounded hover:bg-white cursor-pointer">
+        <span class="flex items-center gap-2 min-w-0"><input type="checkbox" ${ctx.selectedTargetIds.has(c.campaignId) ? 'checked' : ''} onchange="STATE.topDeployCtx.selectedTargetIds[this.checked ? 'add' : 'delete']('${esc(c.campaignId)}')" /> <strong class="shrink-0">${esc(c.account)}</strong> <span class="text-indigo-700 font-semibold shrink-0">${esc(c.state)}</span> <span class="truncate">${esc(c.campaignName)}</span></span>
+        <span class="text-[10px] text-slate-400 shrink-0">${c.isCbo ? 'CBO' : 'ABO'}</span>
+      </label>`).join('') || '<p class="p-4 text-center text-slate-400">No campaigns found.</p>';
+  }
+}
+
+async function confirmTopAdsDeployExecution() {
+  const ctx = STATE.topDeployCtx;
+  if (!ctx) return;
+  const mode = document.getElementById('topDeployMode').value;
+  const maxAds = parseInt(document.getElementById('topDeployMaxAds').value, 10) || 15;
+  const budgetRs = parseFloat(document.getElementById('topDeployBudget').value) || 500;
+  const customName = document.getElementById('topDeployNameInput').value.trim();
+
+  let targets = [];
+  if (mode === 'existing_adset') {
+    const idxMap = (STATE.topAdsData && STATE.topAdsData.adsetCreativeIndex) || {};
+    targets = Array.from(ctx.selectedTargetIds).map(id => idxMap[id]).filter(Boolean);
+  } else {
+    targets = (ctx.campaigns || [])
+      .filter(c => ctx.selectedTargetIds.has(c.campaignId))
+      .map(c => ({
+        account: c.account,
+        campaignId: c.campaignId,
+        campaignName: c.campaignName,
+        templateAdsetId: c.sampleAdsetId,
+        budgetRs: c.isCbo ? null : budgetRs,
+        newAdsetName: customName || `${ctx.sourceAds[0].product} ${ctx.sourceAds[0].offer} ${ctx.sourceAds[0].lang} TopAds`
+      }));
+  }
+  if (!targets.length) return showErrorBanner('Select at least one target first.');
+  closeModal('modalTopAdsDeployTarget');
+  try {
+    const res = await api('/api/top-ads/launch', {
+      method: 'POST',
+      body: JSON.stringify({ sourceAds: ctx.sourceAds, targetMode: mode, targets, maxAds })
+    });
+    STATE.activeTopAdsJobId = res.jobId || null;
+    showLiveBanner(15, `Launching Top Ads to ${targets.length} target(s)...`);
+    renderApplyBannerProgress('topAdsStatusBanner', `Deploying up to ${maxAds} Top Ads to ${targets.length} target(s) (auto-skipping existing ads)...`);
+  } catch (e) { showErrorBanner(e.message); }
 }

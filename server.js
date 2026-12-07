@@ -116,6 +116,15 @@ const {
   pushTopUpAds,
   runAutoPusherCycle
 } = require('./lib/analyzer_pusher');
+const {
+  getLastTopAdsScan,
+  scanTopAds,
+  queryCachedTopAds,
+  deployTopAdsIntoAdSet,
+  launchTopAdsIntoTargets,
+  fetchExistingCampaigns,
+  launchAdSetsIntoCampaigns
+} = require('./lib/top_ads');
 
 const PORT = process.env.PORT || 3000;
 const HOST = process.env.HOST || undefined;
@@ -254,6 +263,14 @@ async function handleValidateQueue(items, session) {
       let reason = 'OK';
       if (as.mediaSource === 'local' && as.localFiles && as.localFiles.length) {
         found = groupLocalFiles(as.localFiles).slice(0, adsCount);
+      } else if (as.mediaSource === 'top_ads') {
+        const last = getLastTopAdsScan();
+        const wantIds = Array.isArray(as.topAdIds) ? new Set(as.topAdIds.map(String)) : null;
+        const pool = (wantIds && wantIds.size)
+          ? (last.ads || []).filter(x => wantIds.has(String(x.uid)) || wantIds.has(String(x.adId)))
+          : queryCachedTopAds({ product: prod, offer, lang, maxCpt: as.maxCpt || 250 });
+        found = pool.slice(0, adsCount);
+        reason = found.length ? 'OK' : `No Top Ads available for ${prod} / ${offer} / ${lang} (Scan Top Ads first)`;
       } else if (!offer || !lang) {
         reason = !offer ? 'Missing Drive Root folder' : `No Language subfolder selected under "${offer}"`;
       } else {
@@ -441,13 +458,24 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job) {
                 driveStartNum: parseInt(as.driveStartNum, 10) || 1,
                 mediaSource: as.mediaSource || 'drive',
                 localFiles: as.localFiles || [],
+                topAdIds: Array.isArray(as.topAdIds) ? as.topAdIds : [],
+                maxCpt: parseFloat(as.maxCpt) || 250,
                 asName: String(as.asName || computeAdsetName(as.product || campSpec.product, as.offer, as.lang, aIdx + 1))
               };
               try {
+                if (subSpec.mediaSource === 'top_ads') {
+                  const last = getLastTopAdsScan();
+                  const wantIds = new Set(subSpec.topAdIds.map(String));
+                  const pool = wantIds.size
+                    ? (last.ads || []).filter(x => wantIds.has(String(x.uid)) || wantIds.has(String(x.adId)))
+                    : queryCachedTopAds({ product: subSpec.product, offer: subSpec.offer, lang: subSpec.lang, maxCpt: subSpec.maxCpt });
+                  const chosen = pool.slice(0, subSpec.adsCount || 6);
+                  return { aIdx, raw: as, subSpec, topAdsList: chosen, groups: chosen, reason: chosen.length ? 'OK' : `No Top Ads cached for ${subSpec.product} / ${subSpec.offer} / ${subSpec.lang}` };
+                }
                 const mediaRes = await resolveAdSetMediaGroups(subSpec);
-                return { aIdx, raw: as, subSpec, groups: mediaRes.groups || [], reason: mediaRes.reason || 'OK' };
+                return { aIdx, raw: as, subSpec, topAdsList: null, groups: mediaRes.groups || [], reason: mediaRes.reason || 'OK' };
               } catch (e) {
-                return { aIdx, raw: as, subSpec, groups: [], reason: e.message || 'Drive lookup failed' };
+                return { aIdx, raw: as, subSpec, topAdsList: null, groups: [], reason: e.message || 'Drive lookup failed' };
               }
             }));
 
@@ -505,14 +533,36 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job) {
                   adsetId = await createAdSet(acct, subSpec, targetCampId);
                   broadcast('log', { jobId, owner: session.username, type: 'success', msg: `✅ AdSet Created! "${subSpec.asName}" (ID: ${adsetId})` });
 
-                  const adIds = await createAdsForAdSet(
-                    acct,
-                    subSpec,
-                    adsetId,
-                    msg => broadcast('log', { jobId, owner: session.username, type: 'info', msg: `   [${subSpec.asName}] ${msg}` }),
-                    shouldStop,
-                    uploadCache
-                  );
+                  let adIds = [];
+                  if (subSpec.mediaSource === 'top_ads') {
+                    const out = await deployTopAdsIntoAdSet({
+                      tgtAcct: acct,
+                      targetAdsetId: adsetId,
+                      sourceAds: entry.topAdsList || [],
+                      allAccountsMap: st.accounts,
+                      partnershipMode: subSpec.partnership,
+                      launchStatus: subSpec.launchStatus,
+                      maxAds: subSpec.adsCount,
+                      uploadCache,
+                      shouldStop,
+                      onAdDone: (adNm, cnt, tot) => broadcast('log', { jobId, owner: session.username, type: 'info', msg: `   [${subSpec.asName}] Published Top Ad ${cnt}/${tot}: ${adNm}` })
+                    });
+                    if (out.created > 0) {
+                      adIds = Array.from({ length: out.created }, (_, k) => `top_${k + 1}`);
+                    }
+                    if (!out.created && out.errors && out.errors.length) {
+                      throw new Error(out.errors[0]);
+                    }
+                  } else {
+                    adIds = await createAdsForAdSet(
+                      acct,
+                      subSpec,
+                      adsetId,
+                      msg => broadcast('log', { jobId, owner: session.username, type: 'info', msg: `   [${subSpec.asName}] ${msg}` }),
+                      shouldStop,
+                      uploadCache
+                    );
+                  }
 
                   if (!adIds.length) {
                     await rollbackEmptyAdSet(acct, adsetId);
@@ -1225,6 +1275,110 @@ const server = http.createServer(async (req, res) => {
         stallDays: body.stallDays
       });
       return sendJson(res, 200, data);
+    }
+
+    // ── EXISTING CAMPAIGNS & AD SET LAUNCH ROUTES ──
+    if (req.method === 'POST' && pathname === '/api/campaigns/existing') {
+      const body = await readJsonBody(req);
+      const data = await fetchExistingCampaigns({
+        accounts: body.accounts || ['ALL'],
+        includePaused: !!body.includePaused
+      });
+      return sendJson(res, 200, data);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/adsets/launch') {
+      const body = await readJsonBody(req);
+      const targets = Array.isArray(body.targets) ? body.targets : [];
+      const adsets = Array.isArray(body.adsets) ? body.adsets : [];
+      const template = body.template || {};
+      if (!targets.length) return sendJson(res, 400, { ok: false, error: 'Select at least one target campaign.' });
+      if (!adsets.length) return sendJson(res, 400, { ok: false, error: 'Configure at least one Ad Set row.' });
+
+      const accts = Array.from(new Set(targets.map(t => String(t.account || t.accountName || '').toUpperCase()).filter(Boolean)));
+      const preflight = preFlightCheckAccounts(accts, targets.length * adsets.length * 6);
+      if (!preflight.ok) return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
+
+      const job = registerJob({ owner: session.username, task: 'Ad Set Launch', accounts: accts });
+      sendJson(res, 202, { ok: true, started: true, jobId: job.jobId });
+      launchAdSetsIntoCampaigns({
+        targets,
+        adsets,
+        template,
+        userName: session.displayName,
+        jobId: job.jobId,
+        onProgress: msg => {
+          broadcast('log', { jobId: job.jobId, owner: session.username, type: 'info', msg });
+          broadcast('adset_launch_progress', { jobId: job.jobId, owner: session.username, msg });
+        }
+      })
+        .then(resData => broadcast('adset_launch_done', { ...resData, jobId: job.jobId, owner: session.username }))
+        .catch(err => broadcast('adset_launch_done', { ok: false, jobId: job.jobId, owner: session.username, error: err.message }))
+        .finally(() => finishJob(job.jobId));
+      return;
+    }
+
+    // ── TOP ADS ROUTES ──
+    if (req.method === 'GET' && pathname === '/api/top-ads/list') {
+      const prod = reqUrl.searchParams.get('product') || 'ALL';
+      const offer = reqUrl.searchParams.get('offer') || 'ALL';
+      const lang = reqUrl.searchParams.get('lang') || 'ALL';
+      const maxCpt = parseFloat(reqUrl.searchParams.get('maxCpt') || '250') || 250;
+      const force = reqUrl.searchParams.get('refresh') === '1';
+      let last = getLastTopAdsScan();
+      if (force || !last.scannedAt) {
+        await scanTopAds({ accounts: ['ALL'], maxCpt }).catch(() => {});
+        last = getLastTopAdsScan();
+      }
+      const ads = queryCachedTopAds({ product: prod, offer, lang, maxCpt });
+      return sendJson(res, 200, { ok: true, scannedAt: last.scannedAt, window: last.window, ads });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/top-ads/scan') {
+      const body = await readJsonBody(req);
+      const data = await scanTopAds({
+        accounts: body.accounts || ['ALL'],
+        dateFrom: body.dateFrom || '',
+        dateTo: body.dateTo || '',
+        maxCpt: body.maxCpt || 250,
+        productFilter: body.product || 'ALL',
+        offerFilter: body.offer || 'ALL',
+        langFilter: body.lang || 'ALL'
+      });
+      return sendJson(res, 200, data);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/top-ads/launch') {
+      const body = await readJsonBody(req);
+      const sourceAds = Array.isArray(body.sourceAds) ? body.sourceAds : [];
+      const targets = Array.isArray(body.targets) ? body.targets : [];
+      if (!sourceAds.length) return sendJson(res, 400, { ok: false, error: 'Select at least one Top Ad.' });
+      if (!targets.length) return sendJson(res, 400, { ok: false, error: 'Select at least one target ad set or campaign.' });
+
+      const accts = Array.from(new Set(targets.map(t => String(t.account || '').toUpperCase()).filter(Boolean)));
+      const preflight = preFlightCheckAccounts(accts, targets.length * sourceAds.length * 2);
+      if (!preflight.ok) return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
+
+      const job = registerJob({ owner: session.username, task: 'Top Ads Launch', accounts: accts });
+      sendJson(res, 202, { ok: true, started: true, jobId: job.jobId });
+      launchTopAdsIntoTargets({
+        sourceAds,
+        targetMode: body.targetMode === 'new_adset' ? 'new_adset' : 'existing_adset',
+        targets,
+        maxAds: body.maxAds || 20,
+        launchStatus: body.launchStatus === 'PAUSED' ? 'PAUSED' : 'ACTIVE',
+        partnershipMode: body.partnershipMode || 'Auto',
+        userName: session.displayName,
+        jobId: job.jobId,
+        onProgress: msg => {
+          broadcast('log', { jobId: job.jobId, owner: session.username, type: 'info', msg });
+          broadcast('top_ads_progress', { jobId: job.jobId, owner: session.username, msg });
+        }
+      })
+        .then(resData => broadcast('top_ads_done', { ...resData, jobId: job.jobId, owner: session.username }))
+        .catch(err => broadcast('top_ads_done', { ok: false, jobId: job.jobId, owner: session.username, error: err.message }))
+        .finally(() => finishJob(job.jobId));
+      return;
     }
 
     if (req.method === 'POST' && pathname === '/api/analyzer/apply') {

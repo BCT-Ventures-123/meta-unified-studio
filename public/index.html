@@ -100,6 +100,10 @@
               <i data-lucide="bar-chart-3" class="w-3.5 h-3.5 text-emerald-600"></i>
               <span>Analyzer &amp; Pusher</span>
             </button>
+            <button onclick="switchMode('topads')" id="modeBtn-topads" class="mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition">
+              <i data-lucide="trophy" class="w-3.5 h-3.5 text-rose-600"></i>
+              <span>Top Ads</span>
+            </button>
             <button onclick="switchMode('rules')" id="modeBtn-rules" class="mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition">
               <i data-lucide="shield-alert" class="w-3.5 h-3.5 text-amber-600"></i>
               <span>Rules &amp; Auto-Pilot</span>
@@ -203,11 +207,17 @@
            ══════════════════════════════════════════════════════════════════════ -->
       <section id="view-launch" class="space-y-5">
         <div class="flex flex-wrap items-center justify-between gap-3 bg-white rounded-2xl border border-slate-200 px-5 py-3.5 shadow-sm">
-          <div>
-            <h2 class="text-sm sm:text-base font-bold text-slate-900">Campaign Launch Studio</h2>
-            <p class="text-xs text-slate-500">Build campaigns step-by-step, stage in Queue, validate creatives, and launch across accounts.</p>
+          <div class="flex items-center gap-3 flex-wrap">
+            <div class="inline-flex rounded-xl bg-slate-100 p-1 border border-slate-200 text-xs font-semibold">
+              <button onclick="setLaunchSubTab('camp')" id="launchSubBtn-camp" class="px-3.5 py-1.5 rounded-lg bg-white text-[#1877F2] shadow-sm">Camp Launch</button>
+              <button onclick="setLaunchSubTab('adset')" id="launchSubBtn-adset" class="px-3.5 py-1.5 rounded-lg text-slate-600">Ad Set Launch</button>
+            </div>
+            <div>
+              <h2 id="launchSubHeading" class="text-sm sm:text-base font-bold text-slate-900">Campaign Launch Studio</h2>
+              <p id="launchSubSubtitle" class="text-xs text-slate-500">Build campaigns step-by-step, stage in Queue, validate creatives (Drive or Top Ads), and launch.</p>
+            </div>
           </div>
-          <div class="flex items-center gap-2 flex-wrap">
+          <div id="launchCampTopActions" class="flex items-center gap-2 flex-wrap">
             <button onclick="handleValidateAll()" id="btnValidate" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white text-slate-700 border border-slate-300 hover:bg-slate-50 transition shadow-sm">
               <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-600"></i>
               <span>Validate Selected</span>
@@ -217,9 +227,19 @@
               <span>Launch Selected</span>
             </button>
           </div>
+          <div id="launchAdsetTopActions" class="hidden flex items-center gap-2 flex-wrap">
+            <button onclick="loadExistingCampaignsForAdsetLaunch()" id="btnAslLoadCamps" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 transition shadow-sm">
+              <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+              <span>Load Existing Campaigns</span>
+            </button>
+            <button onclick="launchAdSetsIntoSelectedCampaigns()" id="btnAslLaunch" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-[#1877F2] text-white hover:bg-[#166FE5] transition shadow-sm">
+              <i data-lucide="layers" class="w-4 h-4"></i>
+              <span>Launch Ad Sets in Selected</span>
+            </button>
+          </div>
         </div>
 
-        <div class="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+        <div id="launchSub-camp" class="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
           <!-- LEFT: GUIDED BUILDER -->
           <div class="xl:col-span-5 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
             <div class="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
@@ -287,10 +307,13 @@
               </div>
 
               <div>
-                <label class="flex items-center justify-between text-xs font-semibold text-slate-700 mb-1">
+                <div class="flex items-center justify-between text-xs font-semibold text-slate-700 mb-1">
                   <span>IG Detailed Targeting Preset</span>
-                  <span id="fIgKeywordCount" class="text-[11px] font-normal text-slate-500"></span>
-                </label>
+                  <div class="flex items-center gap-2">
+                    <span id="fIgKeywordCount" class="text-[11px] font-normal text-slate-500"></span>
+                    <button type="button" onclick="openSettingsModal('library')" class="text-[11px] font-semibold text-[#1877F2] hover:underline">View / Edit Old IGs</button>
+                  </div>
+                </div>
                 <select id="fIG" onchange="onBuilderIGChange()" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-[#1877F2]"></select>
                 <p id="fIgKeywordsPreview" class="mt-1 text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 line-clamp-2"></p>
               </div>
@@ -449,6 +472,153 @@
             <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-2.5">
               <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500">Recent Launches</h3>
               <div id="launchHistoryContainer" class="space-y-2 max-h-52 overflow-y-auto thin-scroll"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- SUBTAB B: AD SET LAUNCH INTO EXISTING CAMPAIGNS -->
+        <div id="launchSub-adset" class="hidden space-y-4">
+          <div id="aslStatusBanner" class="hidden rounded-2xl border p-4 text-xs shadow-sm space-y-2"></div>
+          <div class="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+            <!-- LEFT: AD SET TEMPLATE BUILDER -->
+            <div class="xl:col-span-5 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+              <div class="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
+                <h3 class="text-sm font-bold text-slate-900">Ad Set Template Builder</h3>
+                <div class="flex items-center gap-2">
+                  <select id="aslProduct" onchange="onAslProductChange()" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold">
+                    <option value="AT">AT (Arjuna Tea)</option>
+                    <option value="MT">MT (Milk Tea)</option>
+                  </select>
+                  <button type="button" onclick="addAslAdSet()" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-blue-50 text-[#1877F2] hover:bg-blue-100">+ Row</button>
+                </div>
+              </div>
+              <div class="p-4 space-y-3.5 text-xs">
+                <div>
+                  <div class="flex items-center justify-between mb-1.5">
+                    <span class="font-bold uppercase tracking-wider text-slate-600 text-[11px]">Ad Set Rows (Drive Start # / Top Ads / Local)</span>
+                  </div>
+                  <div id="aslAdSetsContainer" class="space-y-2.5"></div>
+                </div>
+
+                <div class="pt-2 border-t border-slate-200 space-y-2.5">
+                  <label class="flex items-center gap-2 p-2.5 rounded-xl bg-blue-50/70 border border-blue-200 cursor-pointer font-semibold text-blue-950">
+                    <input type="checkbox" id="aslInheritTargeting" checked onchange="toggleAslInheritTargeting()" class="rounded border-blue-300" />
+                    <span>Inherit Location &amp; IG Targeting from each Campaign's existing Ad Set (Recommended)</span>
+                  </label>
+                  <div id="aslCustomTargetRow" class="hidden grid grid-cols-2 gap-2">
+                    <div>
+                      <label class="block font-semibold text-slate-700 mb-1">Fallback State</label>
+                      <select id="aslState" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5"></select>
+                    </div>
+                    <div>
+                      <label class="block font-semibold text-slate-700 mb-1">Fallback IG Preset</label>
+                      <select id="aslIG" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5"></select>
+                    </div>
+                  </div>
+                  <div class="grid grid-cols-3 gap-2">
+                    <div>
+                      <label class="block font-semibold text-slate-700 mb-1">ABO Budget (₹)</label>
+                      <input type="number" id="aslBudget" value="500" min="100" step="50" class="w-full rounded-xl border border-slate-300 px-2.5 py-1.5" title="Used for ABO campaigns; CBO campaigns inherit campaign budget" />
+                    </div>
+                    <div>
+                      <label class="block font-semibold text-slate-700 mb-1">Bid Strategy</label>
+                      <select id="aslBidStrategy" onchange="document.getElementById('aslBid').disabled = (this.value === 'Highest Volume')" class="w-full rounded-xl border border-slate-300 bg-white px-2 py-1.5">
+                        <option value="Cost Cap">Cost Cap</option>
+                        <option value="Highest Volume">Highest Vol</option>
+                        <option value="Bid Cap">Bid Cap</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label class="block font-semibold text-slate-700 mb-1">Bid (₹)</label>
+                      <input type="number" id="aslBid" value="120" min="0" step="5" class="w-full rounded-xl border border-slate-300 px-2.5 py-1.5" />
+                    </div>
+                  </div>
+                  <div class="grid grid-cols-3 gap-2">
+                    <div>
+                      <label class="block font-semibold text-slate-700 mb-1">Placements</label>
+                      <select id="aslPlacements" class="w-full rounded-xl border border-slate-300 bg-white px-2 py-1.5">
+                        <option value="Inherit">Inherit Campaign</option>
+                        <option value="Feed + Story + Reels (Dominant)">Feed + Story + Reels</option>
+                        <option value="Feed + Reels">Feed + Reels</option>
+                        <option value="Feed Only">Feed Only</option>
+                        <option value="Automatic (Advantage+)">Advantage+</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label class="block font-semibold text-slate-700 mb-1">Partnership</label>
+                      <select id="aslPartnership" class="w-full rounded-xl border border-slate-300 bg-white px-2 py-1.5">
+                        <option value="Auto">Auto (Policy)</option>
+                        <option value="ON">ON (Sponsor)</option>
+                        <option value="OFF">OFF (Own Page)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label class="block font-semibold text-slate-700 mb-1">Launch Status</label>
+                      <select id="aslLaunchStatus" class="w-full rounded-xl border border-slate-300 bg-white px-2 py-1.5">
+                        <option value="ACTIVE">ACTIVE</option>
+                        <option value="PAUSED">PAUSED</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="grid grid-cols-2 gap-2">
+                    <div>
+                      <label class="block font-semibold text-slate-700 mb-1">Attribution</label>
+                      <select id="aslAttribution" class="w-full rounded-xl border border-slate-300 bg-white px-2 py-1.5">
+                        <option value="7-1-1">7-1-1</option>
+                        <option value="1-1-1">1-1-1</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label class="block font-semibold text-slate-700 mb-1">Destination URL (optional)</label>
+                      <input type="url" id="aslDestUrl" placeholder="Blank = each Account's default URL" class="w-full rounded-xl border border-slate-300 px-2.5 py-1.5" />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- RIGHT: TARGET EXISTING CAMPAIGNS PICKER -->
+            <div class="xl:col-span-7 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+              <div class="px-4 py-3 border-b border-slate-200 bg-slate-50/70 space-y-2.5">
+                <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div class="flex items-center gap-2 flex-wrap">
+                    <select id="aslAccountFilter" onchange="renderAslCampaignsTable()" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-semibold"></select>
+                    <select id="aslStateFilter" onchange="renderAslCampaignsTable()" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-semibold">
+                      <option value="ALL">All States</option>
+                    </select>
+                    <label class="inline-flex items-center gap-1 font-medium text-slate-700 cursor-pointer">
+                      <input type="checkbox" id="aslIncludePaused" class="rounded border-slate-300" />
+                      <span>Include Paused</span>
+                    </label>
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <span id="aslMatchCount" class="text-[11px] font-semibold text-slate-500">0 selected</span>
+                    <button type="button" onclick="toggleAslSelectAll(true)" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Select Visible</button>
+                    <button type="button" onclick="toggleAslSelectAll(false)" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Clear</button>
+                  </div>
+                </div>
+                <div class="relative flex items-center">
+                  <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-3 pointer-events-none"></i>
+                  <input id="aslSearch" type="text" oninput="renderAslCampaignsTable()" placeholder="Multi-search campaigns by comma-separated names or IDs (e.g. APTS, MH, Delhi)..." class="w-full rounded-xl border border-slate-300 bg-white pl-8 pr-3 py-1.5 text-xs outline-none focus:border-[#1877F2]" />
+                </div>
+              </div>
+              <div class="overflow-x-auto max-h-[560px] overflow-y-auto thin-scroll">
+                <table class="w-full text-left text-xs">
+                  <thead class="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase text-[11px] sticky top-0">
+                    <tr>
+                      <th class="p-2.5 w-8"><input type="checkbox" onchange="toggleAslSelectAll(this.checked)" /></th>
+                      <th class="p-2.5">Acct / State</th>
+                      <th class="p-2.5">Existing Campaign</th>
+                      <th class="p-2.5">Type / Budget</th>
+                      <th class="p-2.5">Ad Sets</th>
+                      <th class="p-2.5">Result</th>
+                    </tr>
+                  </thead>
+                  <tbody id="aslCampaignsTableBody" class="divide-y divide-slate-100">
+                    <tr><td colspan="6" class="p-8 text-center text-slate-400">Click <strong>Load Existing Campaigns</strong> to pick target campaigns.</td></tr>
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         </div>
@@ -831,6 +1001,151 @@
 
       <!-- ══════════════════════════════════════════════════════════════════════
            MODE 4: RULES & AUTO-PILOT (SIMPLIFIED)
+           ══════════════════════════════════════════════════════════════════════ -->
+      <!-- ══════════════════════════════════════════════════════════════════════
+           MODE 4: TOP ADS (CPT <= ₹250, CUSTOM DATES, 3 LEVERS, ROOT + LANG)
+           ══════════════════════════════════════════════════════════════════════ -->
+      <section id="view-topads" class="hidden space-y-4">
+        <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="text-sm sm:text-base font-bold text-slate-900">Top Ads Intelligence &amp; Cross-State Launcher</h2>
+              <p class="text-xs text-slate-500">Winners below CPT threshold across custom dates — differentiated by Root &amp; Language, skipping ads already inside target ad sets.</p>
+            </div>
+            <div class="flex items-center gap-2 flex-wrap text-xs">
+              <div class="inline-flex rounded-xl bg-slate-100 p-1 border border-slate-200 font-semibold">
+                <button onclick="setTopAdsLever('adset')" id="topLeverBtn-adset" class="px-3 py-1.5 rounded-lg bg-white text-rose-700 shadow-sm">1. Existing Ad Set</button>
+                <button onclick="setTopAdsLever('state')" id="topLeverBtn-state" class="px-3 py-1.5 rounded-lg text-slate-600">2. Cross-State Unused</button>
+                <button onclick="setTopAdsLever('global')" id="topLeverBtn-global" class="px-3 py-1.5 rounded-lg text-slate-600">3. All-Over Root/Lang</button>
+              </div>
+              <button onclick="runTopAdsScan()" id="btnTopAdsScan" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-rose-600 text-white hover:bg-rose-700 shadow-sm">
+                <i data-lucide="trophy" class="w-3.5 h-3.5"></i>
+                <span>Scan Top Ads</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 text-xs items-end">
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 mb-0.5">Account</label>
+              <select id="topAdsAccountFilter" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-semibold"></select>
+            </div>
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 mb-0.5">Max CPT (₹)</label>
+              <input id="topAdsMaxCpt" type="number" value="250" min="10" step="10" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-bold text-rose-700" />
+            </div>
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 mb-0.5">From Date</label>
+              <input id="topAdsDateFrom" type="date" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5" />
+            </div>
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 mb-0.5">To Date</label>
+              <input id="topAdsDateTo" type="date" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5" />
+            </div>
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 mb-0.5">Product</label>
+              <select id="topAdsProductFilter" onchange="onTopAdsFilterChange()" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-semibold">
+                <option value="ALL">All (AT &amp; MT)</option>
+                <option value="AT">AT</option>
+                <option value="MT">MT</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 mb-0.5">Root</label>
+              <select id="topAdsOfferFilter" onchange="onTopAdsFilterChange()" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-semibold">
+                <option value="ALL">All Roots</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 mb-0.5">Language</label>
+              <select id="topAdsLangFilter" onchange="renderTopAdsCurrentLever()" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-semibold">
+                <option value="ALL">All Languages</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 mb-0.5">Quick Range</label>
+              <div class="flex gap-1">
+                <button type="button" onclick="setTopAdsQuickDays(1)" class="flex-1 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">1d</button>
+                <button type="button" onclick="setTopAdsQuickDays(7)" class="flex-1 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">7d</button>
+                <button type="button" onclick="setTopAdsQuickDays(14)" class="flex-1 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">14d</button>
+                <button type="button" onclick="setTopAdsQuickDays(30)" class="flex-1 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">30d</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="relative flex-1 min-w-[260px]">
+              <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5 pointer-events-none"></i>
+              <input id="topAdsSearch" type="text" oninput="renderTopAdsCurrentLever()" placeholder="Multi-search names/states/IDs with comma (e.g. APTS, MH, Cycle)..." class="w-full rounded-xl border border-slate-300 bg-white pl-8 pr-3 py-1.5 text-xs outline-none focus:border-rose-500" />
+            </div>
+            <div id="topAdsSummaryPill" class="text-[11px] font-semibold text-slate-600 px-3 py-1 rounded-full bg-slate-100">Not scanned yet</div>
+          </div>
+        </div>
+
+        <div id="topAdsStatusBanner" class="hidden rounded-2xl border p-4 text-xs shadow-sm space-y-2"></div>
+
+        <!-- LEVER 1: EXISTING AD SET TOP ADS -->
+        <div id="topLeverPanel-adset" class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+          <div class="px-4 py-3 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span class="font-bold text-slate-800">Lever 1: Existing Ad Sets &amp; Their Winning Ads (Create New Ad Set with Top Ads)</span>
+            <span class="text-[11px] text-slate-500">Each Ad Set shows only ads below Max CPT. Launches new Ad Set in target campaign without duplicates.</span>
+          </div>
+          <div id="topAdsAdsetContainer" class="divide-y divide-slate-100 text-xs">
+            <div class="p-8 text-center text-slate-400">Click <strong>Scan Top Ads</strong> to see winning ads grouped per Ad Set.</div>
+          </div>
+        </div>
+
+        <!-- LEVER 2: CROSS-STATE UNUSED TOP ADS -->
+        <div id="topLeverPanel-state" class="hidden space-y-3">
+          <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-end justify-between gap-3 text-xs">
+            <div class="flex flex-wrap items-end gap-3">
+              <div>
+                <label class="block font-semibold text-slate-700 mb-1">Source State (Has Top Ads)</label>
+                <select id="topAdsSrcState" onchange="renderTopAdsLeverState()" class="rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-semibold"></select>
+              </div>
+              <div>
+                <label class="block font-semibold text-slate-700 mb-1">Target State (Missing These Ads)</label>
+                <select id="topAdsTgtState" onchange="renderTopAdsLeverState()" class="rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-semibold"></select>
+              </div>
+              <div>
+                <label class="block font-semibold text-slate-700 mb-1">Target Ad Set in Target State (to check unused &amp; push)</label>
+                <select id="topAdsTgtAdsetSelect" onchange="renderTopAdsLeverState()" class="rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-semibold max-w-[320px]"></select>
+              </div>
+            </div>
+            <div class="flex items-center gap-2">
+              <button type="button" onclick="deploySelectedCrossStateTopAds('existing_adset')" class="px-3.5 py-2 rounded-xl bg-rose-600 text-white font-semibold hover:bg-rose-700">Push Missing to Selected Ad Set</button>
+              <button type="button" onclick="openTopAdsDeployModalFromState()" class="px-3.5 py-2 rounded-xl bg-slate-900 text-white font-semibold hover:bg-slate-800">Launch New Ad Set in Target Campaign...</button>
+            </div>
+          </div>
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <div class="lg:col-span-5 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+              <div class="px-4 py-2.5 border-b border-slate-200 bg-slate-50 font-bold text-xs text-slate-800">State-Wise Best Ad Sets (Root &amp; Language)</div>
+              <div id="topAdsStateLeaderboard" class="divide-y divide-slate-100 max-h-[460px] overflow-y-auto thin-scroll text-xs"></div>
+            </div>
+            <div class="lg:col-span-7 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+              <div class="px-4 py-2.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between text-xs">
+                <span class="font-bold text-slate-800">Source State Top Ads NOT Yet in Target Ad Set</span>
+                <label class="inline-flex items-center gap-1 font-semibold text-slate-600 cursor-pointer"><input type="checkbox" onchange="toggleSelectAllTopStateAds(this.checked)" /> Select All Missing</label>
+              </div>
+              <div id="topAdsCrossStateContainer" class="divide-y divide-slate-100 max-h-[460px] overflow-y-auto thin-scroll text-xs"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- LEVER 3: ALL-OVER TOP ADS (STRICTLY ROOT x LANGUAGE) -->
+        <div id="topLeverPanel-global" class="hidden space-y-3">
+          <div class="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span class="font-bold text-slate-800">Lever 3: Global Top Ads Differentiated by Root &amp; Language</span>
+            <button type="button" onclick="openTopAdsDeployModalGlobal()" class="px-3.5 py-1.5 rounded-xl bg-rose-600 text-white font-semibold hover:bg-rose-700">Launch Checked Top Ads to Target...</button>
+          </div>
+          <div id="topAdsGlobalGroupsContainer" class="space-y-4">
+            <div class="bg-white rounded-2xl border border-slate-200 p-8 text-center text-xs text-slate-400">Click <strong>Scan Top Ads</strong> to rank winning ads separately by Root Name and Language.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ══════════════════════════════════════════════════════════════════════
+           MODE 5: RULES ENGINE (AUTO-PILOT)
            ══════════════════════════════════════════════════════════════════════ -->
       <section id="view-rules" class="hidden space-y-5">
         <!-- Top Action & Auto-Pilot Bar -->
@@ -1239,11 +1554,12 @@
         <!-- SETTINGS 3: IGs & AD COPIES -->
         <div id="setView-library" class="hidden grid grid-cols-1 lg:grid-cols-2 gap-5">
           <div class="space-y-3">
-            <div class="flex items-center justify-between">
-              <h4 class="text-xs font-bold uppercase text-slate-600">IG Presets (<span id="libIgCount">0</span>)</h4>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h4 class="text-xs font-bold uppercase text-slate-600">Existing &amp; New IG Presets (<span id="libIgCount">0</span>)</h4>
               <button onclick="openAddIgModal()" class="px-2.5 py-1 rounded-lg bg-[#1877F2] text-white text-xs font-semibold">+ Add IG</button>
             </div>
-            <div id="libraryIgContainer" class="space-y-2 max-h-[420px] overflow-y-auto thin-scroll"></div>
+            <input id="libIgSearch" type="text" oninput="renderLibraryView()" placeholder="Search existing/old IGs by name, notes, or interest keyword..." class="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs outline-none focus:border-[#1877F2]" />
+            <div id="libraryIgContainer" class="space-y-2 max-h-[380px] overflow-y-auto thin-scroll"></div>
           </div>
           <div class="space-y-3">
             <h4 class="text-xs font-bold uppercase text-slate-600">Language Ad Copies (<span id="libCopyCount">0</span>)</h4>
@@ -1358,11 +1674,19 @@
   </div>
 
   <div id="modalAddIg" class="hidden fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-    <div class="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 p-6 space-y-3 text-xs">
-      <h3 class="text-base font-bold text-slate-900">Add IG Preset</h3>
+    <div class="w-full max-w-lg bg-white rounded-2xl shadow-2xl border border-slate-200 p-6 space-y-3 text-xs">
+      <div class="flex items-center justify-between">
+        <h3 id="modalIgTitle" class="text-base font-bold text-slate-900">Add / Edit IG Preset</h3>
+        <button onclick="closeModal('modalAddIg')" class="p-1 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+      <input type="hidden" id="igEditIdx" value="-1" />
       <input id="igNewName" type="text" placeholder="Preset Name (e.g. IG 10)" class="w-full rounded-xl border border-slate-300 px-3 py-2" />
       <input id="igNewNotes" type="text" placeholder="Notes" class="w-full rounded-xl border border-slate-300 px-3 py-2" />
       <textarea id="igNewKeywords" rows="3" placeholder="Comma-separated interests" class="w-full rounded-xl border border-slate-300 px-3 py-2"></textarea>
+      <div class="pt-1 border-t border-slate-200 space-y-1.5">
+        <p class="font-bold text-[11px] uppercase text-slate-500">Existing / Old IGs (Click any to edit)</p>
+        <div id="modalIgExistingList" class="max-h-36 overflow-y-auto thin-scroll space-y-1"></div>
+      </div>
       <div class="flex justify-end gap-2">
         <button onclick="closeModal('modalAddIg')" class="px-4 py-2 rounded-xl font-semibold bg-slate-100">Cancel</button>
         <button onclick="saveNewIgPreset()" class="px-4 py-2 rounded-xl font-semibold bg-[#1877F2] text-white">Save Preset</button>
@@ -1428,6 +1752,72 @@
       <div class="flex justify-end gap-2 pt-2">
         <button onclick="closeModal('modalMultiClone')" class="px-4 py-2 rounded-xl font-semibold bg-slate-100">Cancel</button>
         <button onclick="confirmMultiClone()" class="px-4 py-2 rounded-xl font-semibold bg-indigo-600 text-white hover:bg-indigo-700">Stage Clones</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- PICK TOP ADS SCROLL MODAL FOR CAMPAIGN LAUNCH / AD SET LAUNCH -->
+  <div id="modalPickTopAds" class="hidden fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+    <div class="w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-slate-200 p-5 space-y-3 text-xs">
+      <div class="flex items-center justify-between gap-2">
+        <div>
+          <h3 id="pickTopAdsTitle" class="text-sm font-bold text-slate-900">Pick Winning Top Ads (CPT &le; ₹250)</h3>
+          <p id="pickTopAdsSub" class="text-[11px] text-slate-500"></p>
+        </div>
+        <button onclick="closeModal('modalPickTopAds')" class="p-1 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+      <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-50 rounded-xl p-2 border border-slate-200">
+        <div class="flex items-center gap-2">
+          <label class="font-semibold">Max CPT ₹</label>
+          <input id="pickTopAdsCpt" type="number" value="250" min="10" class="w-16 rounded-lg border border-slate-300 bg-white px-2 py-1 font-bold" />
+          <button type="button" onclick="refreshPickTopAdsList(true)" class="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-semibold hover:bg-rose-700">Rescan Live Top Ads</button>
+        </div>
+        <div class="flex items-center gap-2">
+          <button type="button" onclick="togglePickTopAdsAll(true)" class="px-2 py-1 rounded-lg bg-white border border-slate-300 font-semibold">Select Max All</button>
+          <button type="button" onclick="togglePickTopAdsAll(false)" class="px-2 py-1 rounded-lg bg-white border border-slate-300 font-semibold">Clear</button>
+        </div>
+      </div>
+      <div id="pickTopAdsScrollList" class="space-y-1.5 max-h-80 overflow-y-auto thin-scroll pr-1"></div>
+      <div class="flex justify-end gap-2 pt-1">
+        <button onclick="closeModal('modalPickTopAds')" class="px-4 py-2 rounded-xl font-semibold bg-slate-100">Cancel</button>
+        <button onclick="applyPickedTopAdsToRow()" class="px-4 py-2 rounded-xl font-semibold bg-rose-600 text-white hover:bg-rose-700">Apply Selected Top Ads</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- DEPLOY TOP ADS TO TARGET AD SETS / CAMPAIGNS MODAL -->
+  <div id="modalTopAdsDeployTarget" class="hidden fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+    <div class="w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-slate-200 p-5 space-y-3 text-xs">
+      <div class="flex items-center justify-between">
+        <h3 id="topDeployTitle" class="text-sm font-bold text-slate-900">Launch Top Ads into Target</h3>
+        <button onclick="closeModal('modalTopAdsDeployTarget')" class="p-1 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+      <p id="topDeploySub" class="text-[11px] text-slate-600"></p>
+      <div class="grid grid-cols-3 gap-2">
+        <div>
+          <label class="block font-semibold mb-1">Mode</label>
+          <select id="topDeployMode" onchange="renderTopDeployTargetOptions()" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-semibold">
+            <option value="new_adset">Create New Ad Set in Campaign</option>
+            <option value="existing_adset">Push Missing into Existing Ad Set</option>
+          </select>
+        </div>
+        <div>
+          <label class="block font-semibold mb-1">Max Ads to Push</label>
+          <input id="topDeployMaxAds" type="number" value="15" min="1" max="50" class="w-full rounded-lg border border-slate-300 px-2 py-1.5 font-bold" />
+        </div>
+        <div>
+          <label class="block font-semibold mb-1">New Ad Set Budget (₹, ABO)</label>
+          <input id="topDeployBudget" type="number" value="500" min="100" step="50" class="w-full rounded-lg border border-slate-300 px-2 py-1.5 font-bold" />
+        </div>
+      </div>
+      <div class="grid grid-cols-2 gap-2">
+        <input id="topDeployNameInput" type="text" placeholder="New Ad Set Name (blank = auto)" class="rounded-lg border border-slate-300 px-2.5 py-1.5" />
+        <input id="topDeploySearch" type="text" oninput="renderTopDeployTargetOptions()" placeholder="Multi-search targets (e.g. APTS, MH)..." class="rounded-lg border border-slate-300 px-2.5 py-1.5" />
+      </div>
+      <div id="topDeployTargetsList" class="space-y-1 max-h-60 overflow-y-auto thin-scroll border border-slate-200 rounded-xl p-2 bg-slate-50"></div>
+      <div class="flex justify-end gap-2 pt-1">
+        <button onclick="closeModal('modalTopAdsDeployTarget')" class="px-4 py-2 rounded-xl font-semibold bg-slate-100">Cancel</button>
+        <button onclick="confirmTopAdsDeployExecution()" class="px-4 py-2 rounded-xl font-semibold bg-rose-600 text-white hover:bg-rose-700">Launch Now (Skip Duplicates)</button>
       </div>
     </div>
   </div>
