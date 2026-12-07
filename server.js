@@ -973,6 +973,14 @@ const server = http.createServer(async (req, res) => {
       if (/^MA[12]$/i.test(name)) partnerPolicy = 'always_on';
       else if (/^FA/i.test(name)) partnerPolicy = false;
 
+      let resolvedPartner = existing.partner !== undefined ? existing.partner : partnerPolicy;
+      if (body.partner !== undefined) {
+        const pv = String(body.partner).trim().toLowerCase();
+        if (body.partner === true || pv === 'on' || pv === 'always_on' || pv === 'true') resolvedPartner = 'always_on';
+        else if (body.partner === false || pv === 'off' || pv === 'false') resolvedPartner = false;
+        else if (pv === 'auto') resolvedPartner = 'auto';
+      }
+
       st.accounts[name] = {
         name,
         id: actId,
@@ -982,8 +990,8 @@ const server = http.createServer(async (req, res) => {
         pixel: extractNumericId(body.pixel) || existing.pixel || '',
         destUrl: String(body.destUrl || '').trim() || existing.destUrl || DEFAULT_LINK,
         realConv: String(body.realConv || '').trim() || existing.realConv || 'real purchase',
-        partnerSponsor: extractNumericId(body.sponsor) || existing.partnerSponsor || DEFAULT_SPONSOR_PAGE,
-        partner: existing.partner !== undefined ? existing.partner : partnerPolicy
+        partnerSponsor: extractNumericId(body.sponsor || body.partnerSponsor) || existing.partnerSponsor || DEFAULT_SPONSOR_PAGE,
+        partner: resolvedPartner
       };
       saveStore(st);
 
@@ -1001,6 +1009,22 @@ const server = http.createServer(async (req, res) => {
         summary: health.ok ? `Saved & verified (${health.metaName || name})` : `Saved, verify failed: ${health.message}`
       });
       return sendJson(res, 200, { ok: true, account: acct, health });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/accounts/partner') {
+      if (!requireAdmin()) return;
+      const body = await readJsonBody(req);
+      const st = loadStore();
+      const name = String(body.name || '').trim().toUpperCase();
+      if (!name || !st.accounts[name]) return sendJson(res, 404, { ok: false, error: `Account "${name}" not found.` });
+      const pv = String(body.partner ?? '').trim().toLowerCase();
+      if (body.partner === true || pv === 'on' || pv === 'always_on' || pv === 'true') st.accounts[name].partner = 'always_on';
+      else if (body.partner === false || pv === 'off' || pv === 'false') st.accounts[name].partner = false;
+      else st.accounts[name].partner = 'auto';
+      saveStore(st);
+      const acct = getAccountPublicList().find(a => a.name === name);
+      appendTeamActivity({ user: session.displayName, module: 'Accounts', account: name, summary: `Set Partnership -> ${st.accounts[name].partner === 'always_on' ? 'ON (Partner+Own)' : (st.accounts[name].partner === false ? 'OFF (Own Only)' : 'Auto')}` });
+      return sendJson(res, 200, { ok: true, account: acct, accounts: getAccountPublicList() });
     }
 
     if (req.method === 'POST' && pathname === '/api/accounts/verify') {
@@ -1319,6 +1343,11 @@ const server = http.createServer(async (req, res) => {
     }
 
     // ── TOP ADS ROUTES ──
+    if (req.method === 'GET' && pathname === '/api/top-ads/cache') {
+      const last = getLastTopAdsScan();
+      return sendJson(res, 200, { ...last, ok: true });
+    }
+
     if (req.method === 'GET' && pathname === '/api/top-ads/list') {
       const prod = reqUrl.searchParams.get('product') || 'ALL';
       const offer = reqUrl.searchParams.get('offer') || 'ALL';
@@ -1326,7 +1355,7 @@ const server = http.createServer(async (req, res) => {
       const maxCpt = parseFloat(reqUrl.searchParams.get('maxCpt') || '250') || 250;
       const force = reqUrl.searchParams.get('refresh') === '1';
       let last = getLastTopAdsScan();
-      if (force || !last.scannedAt) {
+      if (force) {
         await scanTopAds({ accounts: ['ALL'], maxCpt }).catch(() => {});
         last = getLastTopAdsScan();
       }
@@ -1426,7 +1455,8 @@ const server = http.createServer(async (req, res) => {
       if (!preflight.ok) return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
 
       const job = registerJob({ owner: session.username, task: 'Ad Pusher', accounts: accts });
-      const partnershipMode = body.partnershipMode === 'template' ? 'template' : 'block';
+      const rawPm = String(body.partnershipMode || 'config').trim().toLowerCase();
+      const partnershipMode = ['template', 'block', 'config'].includes(rawPm) ? rawPm : 'config';
       sendJson(res, 202, { ok: true, started: true, jobId: job.jobId, partnershipMode });
       pushTopUpAds({
         items,
@@ -1450,7 +1480,8 @@ const server = http.createServer(async (req, res) => {
       const curSched = rs.schedules.pusherAuto || {};
       const accounts = body.accounts || curSched.accounts || 'ALL';
       const targetLiveAds = body.targetLiveAds || curSched.targetLiveAds || 6;
-      const partnershipMode = (body.partnershipMode || curSched.partnershipMode || 'block') === 'template' ? 'template' : 'block';
+      const rawPm = String(body.partnershipMode || curSched.partnershipMode || 'config').trim().toLowerCase();
+      const partnershipMode = ['template', 'block', 'config'].includes(rawPm) ? rawPm : 'config';
       const job = registerJob({ owner: session.username, task: 'Auto-Push Run', accounts: Array.isArray(accounts) ? accounts : [accounts] });
       sendJson(res, 202, { ok: true, started: true, jobId: job.jobId });
       runAutoPusherCycle({
@@ -1573,7 +1604,8 @@ const server = http.createServer(async (req, res) => {
         const intervalMin = Math.max(15, parseInt(inc.intervalMin || prev.intervalMin || 180, 10) || 180);
         const targetLiveAds = Math.max(1, Math.min(20, parseInt(inc.targetLiveAds || prev.targetLiveAds || 6, 10) || 6));
         const accounts = inc.accounts !== undefined ? String(inc.accounts || 'ALL').trim() : (prev.accounts || 'ALL');
-        const partnershipMode = inc.partnershipMode === 'template' ? 'template' : (inc.partnershipMode === 'block' ? 'block' : (prev.partnershipMode || 'block'));
+        const rawPm = String(inc.partnershipMode || prev.partnershipMode || 'config').trim().toLowerCase();
+        const partnershipMode = ['template', 'block', 'config'].includes(rawPm) ? rawPm : 'config';
         rs.schedules.pusherAuto = {
           ...prev,
           enabled,

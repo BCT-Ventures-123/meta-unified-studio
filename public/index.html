@@ -337,6 +337,9 @@
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <span class="text-xs font-bold uppercase tracking-wider text-slate-600">Ad Sets &amp; Drive Creatives</span>
                   <div id="builderAdsetCountControls" class="flex items-center gap-2">
+                    <button type="button" onclick="applyBestToAllBuilderRows()" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100" title="Pull Best Top Ads from saved 7-day cache for all rows">
+                      <span>⭐ Best (All)</span>
+                    </button>
                     <button type="button" onclick="rescanDriveQuick()" id="btnQuickRescanDrive" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200" title="Refresh Drive folders">
                       <i data-lucide="refresh-cw" class="w-3 h-3"></i>
                       <span>Drive</span>
@@ -844,11 +847,12 @@
                 <span>Target Live Ads</span>
                 <input id="pusherTargetAds" type="number" value="6" min="1" max="15" class="w-14 rounded-lg border border-slate-300 px-2 py-1 text-xs font-semibold" />
               </label>
-              <label class="inline-flex items-center gap-1 text-xs text-slate-600" title="Partnership ads are blocked by default during top-up pushes">
+              <label class="inline-flex items-center gap-1 text-xs text-slate-600" title="Follows each Account's Partnership config (ON = Partnership + Own Page, OFF = Own Page Only)">
                 <span>Push Identity</span>
                 <select id="pusherPartnershipMode" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-semibold">
-                  <option value="block" selected>Own Page Only (Block Partnership)</option>
-                  <option value="template">Allow Partnership (Template Only)</option>
+                  <option value="config" selected>Account Config (ON = Partner+Own, OFF = Own)</option>
+                  <option value="block">Force Own Page Only (Block)</option>
+                  <option value="template">Template Only</option>
                 </select>
               </label>
               <button onclick="runPusherScan()" id="btnPusherScan" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 transition">
@@ -1018,9 +1022,9 @@
                 <button onclick="setTopAdsLever('state')" id="topLeverBtn-state" class="px-3 py-1.5 rounded-lg text-slate-600">2. Cross-State Unused</button>
                 <button onclick="setTopAdsLever('global')" id="topLeverBtn-global" class="px-3 py-1.5 rounded-lg text-slate-600">3. All-Over Root/Lang</button>
               </div>
-              <button onclick="runTopAdsScan()" id="btnTopAdsScan" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-rose-600 text-white hover:bg-rose-700 shadow-sm">
-                <i data-lucide="trophy" class="w-3.5 h-3.5"></i>
-                <span>Scan Top Ads</span>
+              <button onclick="runTopAdsScan()" id="btnTopAdsScan" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-rose-600 text-white hover:bg-rose-700 shadow-sm" title="Fetch fresh live Top Ads from Meta and save 7-day cache">
+                <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+                <span>Refresh Top Ads</span>
               </button>
             </div>
           </div>
@@ -1668,6 +1672,15 @@
         <div><label class="block font-semibold mb-1">IG ID</label><input id="accIg" type="text" class="w-full rounded-xl border border-slate-300 px-3 py-2" /></div>
         <div><label class="block font-semibold mb-1">Pixel ID</label><input id="accPixel" type="text" class="w-full rounded-xl border border-slate-300 px-3 py-2" /></div>
         <div><label class="block font-semibold mb-1">Real Conv Term</label><input id="accRealConv" type="text" value="real purchase" class="w-full rounded-xl border border-slate-300 px-3 py-2" /></div>
+        <div>
+          <label class="block font-semibold mb-1">Partnership Config (Relaunch &amp; Pusher)</label>
+          <select id="accPartner" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-semibold">
+            <option value="always_on">ON — Launch Partnership + Own Account</option>
+            <option value="off">OFF — Own FB / IG Account Only</option>
+            <option value="auto">Auto (Match Existing Template)</option>
+          </select>
+        </div>
+        <div><label class="block font-semibold mb-1">Partner Sponsor Page ID</label><input id="accSponsor" type="text" placeholder="Optional sponsor page ID" class="w-full rounded-xl border border-slate-300 px-3 py-2" /></div>
       </div>
       <div class="text-xs"><label class="block font-semibold mb-1">Destination URL</label><input id="accDestUrl" type="url" class="w-full rounded-xl border border-slate-300 px-3 py-2" /></div>
       <div class="text-xs"><label class="block font-semibold mb-1">Graph API Token (leave blank to keep existing)</label><textarea id="accToken" rows="2" class="w-full rounded-xl border border-slate-300 px-3 py-2"></textarea></div>

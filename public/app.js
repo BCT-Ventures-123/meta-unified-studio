@@ -1114,6 +1114,7 @@ function renderBuilderAdSets() {
               <option value="local" ${src === 'local' ? 'selected' : ''}>Local Files</option>
             </select>` : ''}
             ${src === 'drive' ? `<button type="button" onclick="previewAdSetDrive(${idx})" class="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] font-semibold text-[#1877F2] hover:bg-blue-50">Preview</button>` : ''}
+            ${!locked ? `<button type="button" onclick="useBestAdsForRow('camp', ${idx})" class="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-[11px] font-bold text-amber-800 hover:bg-amber-100" title="Fetch best winning ads from cached 7-day Top Ads">⭐ Best</button>` : ''}
             ${src === 'top_ads' ? `<button type="button" onclick="openPickTopAdsModal('camp', ${idx})" class="px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-[11px] font-semibold text-rose-700 hover:bg-rose-100">Pick Top Ads (${pickedCnt || 'Auto'})</button>` : ''}
             ${!locked ? `<label class="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] font-semibold text-slate-600 cursor-pointer hover:bg-slate-100">
               Upload<input type="file" multiple accept="image/*,video/*" class="hidden" onchange="uploadLocalAdSetFiles(${idx}, this.files)" />
@@ -2975,14 +2976,17 @@ function updatePusherSelect(uid, checked) {
 async function applyPusherSelected() {
   const items = STATE.pusherRows.filter(r => r.selected && r.canPush);
   if (!items.length) return showErrorBanner('Select at least one ready ad set to top up.');
-  const partnershipMode = document.getElementById('pusherPartnershipMode')?.value || 'block';
-  await withBusyAction('pusher_apply', `Starting Ad Pusher (${items.length} Ad Sets)...`, `Uploading unused Drive creatives (${partnershipMode === 'block' ? 'Own Page Only — Partnership Blocked' : 'Template Mode'}).`, 'btnPusherApply', async () => {
+  const partnershipMode = document.getElementById('pusherPartnershipMode')?.value || 'config';
+  const modeLabel = partnershipMode === 'config'
+    ? 'Account Config (ON = Partner+Own, OFF = Own)'
+    : (partnershipMode === 'block' ? 'Own Page Only — Partnership Blocked' : 'Template Mode');
+  await withBusyAction('pusher_apply', `Starting Ad Pusher (${items.length} Ad Sets)...`, `Uploading unused Drive creatives (${modeLabel}).`, 'btnPusherApply', async () => {
     try {
       const res = await api('/api/pusher/apply', { method: 'POST', body: JSON.stringify({ items, partnershipMode }) });
       STATE.activePusherJobId = (res && res.jobId) || null;
-      appendLog(`Started Ad Pusher top-up for ${items.length} ad set(s) [${partnershipMode === 'block' ? 'Own Page Only' : 'Template'}]...`, 'info');
+      appendLog(`Started Ad Pusher top-up for ${items.length} ad set(s) [${modeLabel}]...`, 'info');
       showLiveBanner(15, `Pushing top-up ads to ${items.length} ad set(s)...`);
-      renderApplyBannerProgress('pusherApplyStatusBanner', `Pushing top-up creatives to ${items.length} ad set(s) (${partnershipMode === 'block' ? 'Own Page Only' : 'Template'}) — please wait...`);
+      renderApplyBannerProgress('pusherApplyStatusBanner', `Pushing top-up creatives to ${items.length} ad set(s) (${modeLabel}) — please wait...`);
     } catch (e) { showErrorBanner(e.message); }
   });
 }
@@ -3030,6 +3034,8 @@ function renderRulesAll() {
     document.getElementById('pusherSchedIntervalMin').value = pSched.intervalMin || 180;
     document.getElementById('pusherSchedAccounts').value = pSched.accounts || 'ALL';
     document.getElementById('pusherSchedTargetAds').value = pSched.targetLiveAds || 6;
+    const pmEl = document.getElementById('pusherPartnershipMode');
+    if (pmEl) pmEl.value = pSched.partnershipMode || 'config';
     onPusherSchedModeChange();
     const lastTxt = pSched.lastRunAt ? `Last: ${new Date(pSched.lastRunAt).toLocaleString()}` : 'Last: Never';
     const nextTxt = (pusherOn && pSched.nextRunAt) ? `Next: ${new Date(pSched.nextRunAt).toLocaleTimeString()}` : (pusherOn ? 'Scheduled' : 'Timer OFF');
@@ -3037,9 +3043,10 @@ function renderRulesAll() {
     document.getElementById('pusherSchedStatus').textContent = `${lastTxt} · ${nextTxt}${sumTxt}`;
     const metaEl = document.getElementById('pusherAutoRulesMeta');
     if (metaEl) {
+      const pLbl = (pSched.partnershipMode || 'config') === 'config' ? 'Account Config' : (pSched.partnershipMode === 'block' ? 'Own Page' : 'Template');
       metaEl.textContent = pSched.mode === 'interval'
-        ? `Every ${pSched.intervalMin || 180}m · Own Page`
-        : `${Array.isArray(pSched.hours) ? pSched.hours.join(',') : '0,9,14'} IST · Own Page`;
+        ? `Every ${pSched.intervalMin || 180}m · ${pLbl}`
+        : `${Array.isArray(pSched.hours) ? pSched.hours.join(',') : '0,9,14'} IST · ${pLbl}`;
     }
   }
 
@@ -3626,7 +3633,7 @@ function buildPusherSchedulePayload(enabledOverride = null) {
     intervalMin: Number(document.getElementById('pusherSchedIntervalMin')?.value) || 180,
     accounts: document.getElementById('pusherSchedAccounts')?.value || 'ALL',
     targetLiveAds: Number(document.getElementById('pusherSchedTargetAds')?.value) || 6,
-    partnershipMode: document.getElementById('pusherPartnershipMode')?.value || 'block'
+    partnershipMode: document.getElementById('pusherPartnershipMode')?.value || 'config'
   };
 }
 
@@ -3635,7 +3642,7 @@ async function togglePusherAutoSchedule() {
     const cur = !!(STATE.rulesState && STATE.rulesState.schedules && STATE.rulesState.schedules.pusherAuto && STATE.rulesState.schedules.pusherAuto.enabled);
     await api('/api/rules/schedules', { method: 'PUT', body: JSON.stringify({ pusherAuto: buildPusherSchedulePayload(!cur) }) });
     await loadRulesState();
-    showToast(`Auto Ad Pusher Timer turned ${!cur ? 'ON' : 'OFF'} (Own Page Only).`, !cur ? 'success' : 'info');
+    showToast(`Auto Ad Pusher Timer turned ${!cur ? 'ON' : 'OFF'}.`, !cur ? 'success' : 'info');
   } catch (e) { showErrorBanner(e.message); }
 }
 
@@ -3649,13 +3656,16 @@ async function savePusherSchedule() {
 
 async function runAutoPusherManual() {
   const cfg = buildPusherSchedulePayload(null);
-  await withBusyAction('pusher_auto_manual', 'Running Auto Ad Pusher...', `Scanning ${cfg.accounts} & pushing Own-Page creatives.`, null, async () => {
+  const modeLabel = cfg.partnershipMode === 'config'
+    ? 'Account Config'
+    : (cfg.partnershipMode === 'block' ? 'Own Page Only' : 'Template Mode');
+  await withBusyAction('pusher_auto_manual', 'Running Auto Ad Pusher...', `Scanning ${cfg.accounts} & pushing creatives (${modeLabel}).`, null, async () => {
     try {
       const res = await api('/api/pusher/auto-run', { method: 'POST', body: JSON.stringify(cfg) });
       STATE.activePusherJobId = (res && res.jobId) || null;
-      appendLog('Manual Auto-Push cycle started (Partnership Blocked / Own Page Only)...', 'info');
+      appendLog(`Manual Auto-Push cycle started (${modeLabel})...`, 'info');
       showLiveBanner(15, `Running Auto Ad Pusher (${cfg.accounts})...`);
-      renderApplyBannerProgress('pusherApplyStatusBanner', `Auto-Push scanning ${cfg.accounts} (Target ${cfg.targetLiveAds} live ads, Own Page Only)...`);
+      renderApplyBannerProgress('pusherApplyStatusBanner', `Auto-Push scanning ${cfg.accounts} (Target ${cfg.targetLiveAds} live ads, ${modeLabel})...`);
     } catch (e) { showErrorBanner(e.message); }
   });
 }
@@ -3762,6 +3772,11 @@ function renderAccountsGrid() {
       ? 'bg-emerald-100 text-emerald-700'
       : (h ? 'bg-rose-100 text-rose-700' : 'bg-slate-100 text-slate-600');
     const badgeTxt = h ? (h.ok ? (h.accountStatus || 'ACTIVE') : (h.status || 'ERROR')) : 'Unchecked';
+    const partnerState = (a.partner === 'always_on' || a.partner === true) ? 'always_on' : (a.partner === false ? 'off' : 'auto');
+    const pBadgeCls = partnerState === 'always_on'
+      ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
+      : (partnerState === 'off' ? 'bg-slate-100 border-slate-300 text-slate-700' : 'bg-indigo-50 border-indigo-200 text-indigo-700');
+    const pBadgeTxt = partnerState === 'always_on' ? 'Partnership ON (Partner+Own)' : (partnerState === 'off' ? 'Partnership OFF (Own Only)' : 'Partnership Auto');
     return `
       <div class="rounded-2xl border border-slate-200 p-4 space-y-2 text-xs">
         <div class="flex items-center justify-between">
@@ -3771,6 +3786,14 @@ function renderAccountsGrid() {
         <p class="text-slate-500">ID: ${esc(a.id)} · Pixel: ${esc(a.pixel || 'Auto')}</p>
         <p class="text-slate-500 truncate">Page: ${esc(a.page)} · IG: ${esc(a.ig || 'None')}</p>
         <p class="text-[11px] text-slate-400 truncate">Token: ${esc(a.tokenPreview || 'Missing')}</p>
+        <div class="flex items-center justify-between gap-2 pt-0.5">
+          <span class="px-2 py-0.5 rounded-md border text-[10px] font-bold ${pBadgeCls}">${esc(pBadgeTxt)}</span>
+          <select onchange="toggleAccountPartner('${esc(a.name)}', this.value)" class="rounded-md border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold admin-lockable" title="Partnership Setting for Relaunch & Pusher">
+            <option value="always_on" ${partnerState === 'always_on' ? 'selected' : ''}>ON (Partner+Own)</option>
+            <option value="off" ${partnerState === 'off' ? 'selected' : ''}>OFF (Own Only)</option>
+            <option value="auto" ${partnerState === 'auto' ? 'selected' : ''}>Auto</option>
+          </select>
+        </div>
         ${h && !h.ok && h.message ? `<p class="text-[11px] text-rose-600 font-medium break-words">${esc(h.message)}</p>` : ''}
         <div class="flex gap-2 pt-1">
           <button onclick="verifyOneAccount('${esc(a.name)}')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Verify</button>
@@ -3779,6 +3802,22 @@ function renderAccountsGrid() {
       </div>`;
   }).join('');
   renderUserAdminBadge();
+}
+
+async function toggleAccountPartner(name, partner) {
+  try {
+    const res = await api('/api/accounts/partner', { method: 'POST', body: JSON.stringify({ name, partner }) });
+    if (res && Array.isArray(res.accounts)) {
+      STATE.accounts = res.accounts;
+      STATE.accountMap = Object.fromEntries(res.accounts.map(a => [a.name, a]));
+      renderAccountsGrid();
+    } else {
+      await refreshBootstrapQuiet();
+      renderAccountsGrid();
+    }
+    const lbl = partner === 'always_on' ? 'ON (Partnership + Own Account)' : (partner === 'off' ? 'OFF (Own FB/IG Only)' : 'Auto');
+    showToast(`${name} Partnership set to ${lbl}.`, 'success');
+  } catch (e) { showErrorBanner(e.message); }
 }
 
 async function verifyOneAccount(name) {
@@ -3835,6 +3874,8 @@ function openAddAccountModal() {
   document.getElementById('accIg').value = '';
   document.getElementById('accPixel').value = '';
   document.getElementById('accRealConv').value = 'real purchase';
+  document.getElementById('accPartner').value = 'always_on';
+  document.getElementById('accSponsor').value = '';
   document.getElementById('accDestUrl').value = '';
   document.getElementById('accToken').value = '';
   document.getElementById('modalAddAccount').classList.remove('hidden');
@@ -3850,6 +3891,8 @@ function openEditAccountModal(name) {
   document.getElementById('accIg').value = a.ig;
   document.getElementById('accPixel').value = a.pixel;
   document.getElementById('accRealConv').value = a.realConv || 'real purchase';
+  document.getElementById('accPartner').value = (a.partner === 'always_on' || a.partner === true) ? 'always_on' : (a.partner === false ? 'off' : 'auto');
+  document.getElementById('accSponsor').value = a.partnerSponsor || '';
   document.getElementById('accDestUrl').value = a.destUrl || '';
   document.getElementById('accToken').value = '';
   document.getElementById('modalAddAccount').classList.remove('hidden');
@@ -3869,6 +3912,8 @@ async function saveNewAccountFromModal() {
           ig: document.getElementById('accIg').value,
           pixel: document.getElementById('accPixel').value,
           realConv: document.getElementById('accRealConv').value,
+          partner: document.getElementById('accPartner')?.value || 'auto',
+          partnerSponsor: document.getElementById('accSponsor')?.value || '',
           destUrl: document.getElementById('accDestUrl').value,
           token: document.getElementById('accToken').value
         })
@@ -4330,6 +4375,57 @@ function applyPickedTopAdsToRow() {
   else { renderBuilderAdSets(); updateNamePreview(); }
 }
 
+async function useBestAdsForRow(targetKind, idx) {
+  const arr = targetKind === 'asl' ? STATE.aslAdSets : STATE.builderAdSets;
+  const as = arr[idx];
+  if (!as) return;
+  if (!as.offer || !as.lang) return showErrorBanner('Select a Root folder and Language first before fetching Best ads.');
+  const maxCpt = as.maxCpt || 250;
+  const limit = Math.min(50, Math.max(1, Number(as.adsCount) || 6));
+  try {
+    const d = await api(`/api/top-ads/list?product=${encodeURIComponent(as.product)}&offer=${encodeURIComponent(as.offer)}&lang=${encodeURIComponent(as.lang)}&maxCpt=${maxCpt}`);
+    const ads = d.ads || [];
+    if (!ads.length) {
+      return showErrorBanner(d.scannedAt
+        ? `No cached Top Ads (<= ₹${maxCpt}) found for ${as.product} / ${as.offer} / ${as.lang}. Click Refresh Top Ads in the Top Ads tab if needed.`
+        : 'No 7-day Top Ads cache saved yet. Open Top Ads and click Refresh Top Ads once.');
+    }
+    const picked = ads.slice(0, limit).map(a => a.uid);
+    as.mediaSource = 'top_ads';
+    as.maxCpt = maxCpt;
+    as.topAdIds = picked;
+    if (targetKind === 'asl') renderAslAdSets();
+    else { renderBuilderAdSets(); updateNamePreview(); }
+    showToast(`Loaded ${picked.length} Best ad(s) for ${as.offer} / ${as.lang} from cached 7-day data (best CPT ₹${ads[0].cpt}).`, 'success');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+async function applyBestToAllBuilderRows() {
+  if (!STATE.builderAdSets.length) return;
+  let updated = 0;
+  let missing = 0;
+  for (let i = 0; i < STATE.builderAdSets.length; i++) {
+    const as = STATE.builderAdSets[i];
+    if (!as.offer || !as.lang) { missing++; continue; }
+    const maxCpt = as.maxCpt || 250;
+    const limit = Math.min(50, Math.max(1, Number(as.adsCount) || 6));
+    try {
+      const d = await api(`/api/top-ads/list?product=${encodeURIComponent(as.product)}&offer=${encodeURIComponent(as.offer)}&lang=${encodeURIComponent(as.lang)}&maxCpt=${maxCpt}`);
+      const ads = d.ads || [];
+      if (ads.length) {
+        as.mediaSource = 'top_ads';
+        as.maxCpt = maxCpt;
+        as.topAdIds = ads.slice(0, limit).map(a => a.uid);
+        updated++;
+      } else missing++;
+    } catch { missing++; }
+  }
+  renderBuilderAdSets();
+  updateNamePreview();
+  if (updated) showToast(`Applied cached Best Top Ads to ${updated} ad set row(s)${missing ? ` (${missing} had no cached winners)` : ''}.`, 'success');
+  else showErrorBanner('No matching cached Top Ads found. Open the Top Ads tab and run Refresh Top Ads once.');
+}
+
 // ══════════════════════════════════════════════════════════════════════════════
 // MODE 1 SUBTAB B: AD SET LAUNCH INTO EXISTING CAMPAIGNS
 // ══════════════════════════════════════════════════════════════════════════════
@@ -4482,6 +4578,7 @@ function renderAslAdSets() {
               <option value="top_ads" ${src === 'top_ads' ? 'selected' : ''}>Top Ads (&le; ₹${as.maxCpt || 250})</option>
               <option value="local" ${src === 'local' ? 'selected' : ''}>Local Files</option>
             </select>
+            <button type="button" onclick="useBestAdsForRow('asl', ${idx})" class="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-[11px] font-bold text-amber-800 hover:bg-amber-100" title="Fetch best winning ads from cached 7-day Top Ads">⭐ Best</button>
             ${src === 'top_ads' ? `<button type="button" onclick="openPickTopAdsModal('asl', ${idx})" class="px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-[11px] font-semibold text-rose-700 hover:bg-rose-100">Pick Top Ads (${pickedCnt || 'Auto'})</button>` : ''}
             <label class="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] font-semibold text-slate-600 cursor-pointer hover:bg-slate-100">
               Upload<input type="file" multiple accept="image/*,video/*" class="hidden" onchange="uploadAslLocalFiles(${idx}, this.files)" />
@@ -4614,10 +4711,23 @@ async function launchAdSetsIntoSelectedCampaigns() {
 // ══════════════════════════════════════════════════════════════════════════════
 // MODE 4: TOP ADS (CPT <= ₹250, CUSTOM DATES, 3 LEVERS, ROOT + LANG)
 // ══════════════════════════════════════════════════════════════════════════════
-function initTopAdsDefaults() {
+async function initTopAdsDefaults() {
   const fromEl = document.getElementById('topAdsDateFrom');
   const toEl = document.getElementById('topAdsDateTo');
   if (fromEl && !fromEl.value) setTopAdsQuickDays(7);
+  if (!STATE.topAdsData) {
+    try {
+      const d = await api('/api/top-ads/cache');
+      if (d && d.scannedAt) {
+        STATE.topAdsData = d;
+        if (d.window) {
+          if (fromEl && d.window.since) fromEl.value = d.window.since;
+          if (toEl && d.window.until) toEl.value = d.window.until;
+        }
+        populateTopAdsFilters();
+      }
+    } catch {}
+  }
   renderTopAdsCurrentLever();
 }
 
@@ -4723,13 +4833,14 @@ function getFilteredTopAds() {
 function renderTopAdsCurrentLever() {
   const data = STATE.topAdsData;
   const pill = document.getElementById('topAdsSummaryPill');
-  if (!data) {
-    if (pill) pill.textContent = 'Not scanned yet';
+  if (!data || !data.scannedAt) {
+    if (pill) pill.textContent = 'Not scanned yet — click Refresh Top Ads';
     return;
   }
   const filtered = getFilteredTopAds();
   if (pill) {
-    pill.textContent = `${filtered.length} Top Ads <= ₹${document.getElementById('topAdsMaxCpt')?.value || data.maxCpt} (${data.window?.since || ''}..${data.window?.until || ''})`;
+    const scanDate = String(data.scannedAt || '').slice(0, 16).replace('T', ' ');
+    pill.textContent = `Cached ${filtered.length} Top Ads <= ₹${document.getElementById('topAdsMaxCpt')?.value || data.maxCpt} (${data.window?.since || ''}..${data.window?.until || ''} · ${scanDate})`;
   }
   if (STATE.topAdsLever === 'adset') renderTopAdsLeverAdset(filtered);
   else if (STATE.topAdsLever === 'state') renderTopAdsLeverState(filtered);
