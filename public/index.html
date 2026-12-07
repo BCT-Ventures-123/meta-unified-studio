@@ -1084,18 +1084,24 @@
 
         <div id="topAdsStatusBanner" class="hidden rounded-2xl border p-4 text-xs shadow-sm space-y-2"></div>
 
-        <!-- LEVER 1: EXISTING AD SET TOP ADS -->
+        <!-- LEVER 1: EXISTING AD SET TOP ADS & PAUSED RELAUNCH -->
         <div id="topLeverPanel-adset" class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
           <div class="px-4 py-3 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span class="font-bold text-slate-800">Lever 1: Existing Ad Sets &amp; Their Winning Ads (Create New Ad Set with Top Ads)</span>
-            <span class="text-[11px] text-slate-500">Each Ad Set shows only ads below Max CPT. Launches new Ad Set in target campaign without duplicates.</span>
+            <div class="flex items-center gap-3 flex-wrap">
+              <span class="font-bold text-slate-800">Lever 1: Existing Ad Set Top Ads — Reactivate / Relaunch Paused Winners or Push to Same Root &amp; Lang Ad Sets</span>
+              <label class="inline-flex items-center gap-1.5 font-semibold text-amber-800 bg-amber-50 px-2.5 py-1 rounded-lg border border-amber-200 cursor-pointer">
+                <input type="checkbox" id="topAdsPausedOnly" onchange="renderTopAdsCurrentLever()" class="rounded border-amber-300" />
+                <span>Show Only Paused Top Ads</span>
+              </label>
+            </div>
+            <span class="text-[11px] text-slate-500">Reactivate or create fresh copies of paused Top Ads inside the same ad set, or push into matching existing ad sets.</span>
           </div>
           <div id="topAdsAdsetContainer" class="divide-y divide-slate-100 text-xs">
             <div class="p-8 text-center text-slate-400">Click <strong>Scan Top Ads</strong> to see winning ads grouped per Ad Set.</div>
           </div>
         </div>
 
-        <!-- LEVER 2: CROSS-STATE UNUSED TOP ADS -->
+        <!-- LEVER 2: STATE-LEVEL EXISTING AD SETS (SAME ROOT & LANGUAGE) -->
         <div id="topLeverPanel-state" class="hidden space-y-3">
           <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-end justify-between gap-3 text-xs">
             <div class="flex flex-wrap items-end gap-3">
@@ -1104,17 +1110,17 @@
                 <select id="topAdsSrcState" onchange="renderTopAdsLeverState()" class="rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-semibold"></select>
               </div>
               <div>
-                <label class="block font-semibold text-slate-700 mb-1">Target State (Missing These Ads)</label>
+                <label class="block font-semibold text-slate-700 mb-1">Target States (Existing Ad Sets of Same Root &amp; Lang)</label>
                 <select id="topAdsTgtState" onchange="renderTopAdsLeverState()" class="rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-semibold"></select>
               </div>
               <div>
-                <label class="block font-semibold text-slate-700 mb-1">Target Ad Set in Target State (to check unused &amp; push)</label>
-                <select id="topAdsTgtAdsetSelect" onchange="renderTopAdsLeverState()" class="rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-semibold max-w-[320px]"></select>
+                <label class="block font-semibold text-slate-700 mb-1">Focus Target Ad Set (optional preview)</label>
+                <select id="topAdsTgtAdsetSelect" onchange="renderTopAdsLeverState()" class="rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-semibold max-w-[300px]"></select>
               </div>
             </div>
-            <div class="flex items-center gap-2">
-              <button type="button" onclick="deploySelectedCrossStateTopAds('existing_adset')" class="px-3.5 py-2 rounded-xl bg-rose-600 text-white font-semibold hover:bg-rose-700">Push Missing to Selected Ad Set</button>
-              <button type="button" onclick="openTopAdsDeployModalFromState()" class="px-3.5 py-2 rounded-xl bg-slate-900 text-white font-semibold hover:bg-slate-800">Launch New Ad Set in Target Campaign...</button>
+            <div class="flex items-center gap-2 flex-wrap">
+              <button type="button" onclick="deploySelectedCrossStateToAllMatching()" class="px-3.5 py-2 rounded-xl bg-rose-600 text-white font-semibold hover:bg-rose-700">Push Missing to All Matching Target Ad Sets</button>
+              <button type="button" onclick="openTopAdsDeployModalFromState()" class="px-3.5 py-2 rounded-xl bg-slate-900 text-white font-semibold hover:bg-slate-800">Pick Specific Existing Ad Sets...</button>
             </div>
           </div>
           <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -1124,7 +1130,7 @@
             </div>
             <div class="lg:col-span-7 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
               <div class="px-4 py-2.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between text-xs">
-                <span class="font-bold text-slate-800">Source State Top Ads NOT Yet in Target Ad Set</span>
+                <span class="font-bold text-slate-800">Source State Top Ads NOT Yet in Target Existing Ad Set(s)</span>
                 <label class="inline-flex items-center gap-1 font-semibold text-slate-600 cursor-pointer"><input type="checkbox" onchange="toggleSelectAllTopStateAds(this.checked)" /> Select All Missing</label>
               </div>
               <div id="topAdsCrossStateContainer" class="divide-y divide-slate-100 max-h-[460px] overflow-y-auto thin-scroll text-xs"></div>
@@ -1132,11 +1138,11 @@
           </div>
         </div>
 
-        <!-- LEVER 3: ALL-OVER TOP ADS (STRICTLY ROOT x LANGUAGE) -->
+        <!-- LEVER 3: ALL-OVER TOP ADS -> EXISTING AD SETS BY ROOT & LANGUAGE -->
         <div id="topLeverPanel-global" class="hidden space-y-3">
           <div class="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span class="font-bold text-slate-800">Lever 3: Global Top Ads Differentiated by Root &amp; Language</span>
-            <button type="button" onclick="openTopAdsDeployModalGlobal()" class="px-3.5 py-1.5 rounded-xl bg-rose-600 text-white font-semibold hover:bg-rose-700">Launch Checked Top Ads to Target...</button>
+            <span class="font-bold text-slate-800">Lever 3: Global Top Ads Differentiated by Root &amp; Language — Push into Existing Ad Sets</span>
+            <button type="button" onclick="openTopAdsDeployModalGlobal()" class="px-3.5 py-1.5 rounded-xl bg-rose-600 text-white font-semibold hover:bg-rose-700">Push Checked to Existing Ad Sets...</button>
           </div>
           <div id="topAdsGlobalGroupsContainer" class="space-y-4">
             <div class="bg-white rounded-2xl border border-slate-200 p-8 text-center text-xs text-slate-400">Click <strong>Scan Top Ads</strong> to rank winning ads separately by Root Name and Language.</div>
@@ -1797,23 +1803,28 @@
         <div>
           <label class="block font-semibold mb-1">Mode</label>
           <select id="topDeployMode" onchange="renderTopDeployTargetOptions()" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-semibold">
-            <option value="new_adset">Create New Ad Set in Campaign</option>
-            <option value="existing_adset">Push Missing into Existing Ad Set</option>
+            <option value="existing_adset">Push Missing into Existing Ad Set(s)</option>
+            <option value="new_adset">Optional: Create New Ad Set</option>
           </select>
         </div>
         <div>
           <label class="block font-semibold mb-1">Max Ads to Push</label>
-          <input id="topDeployMaxAds" type="number" value="15" min="1" max="50" class="w-full rounded-lg border border-slate-300 px-2 py-1.5 font-bold" />
+          <input id="topDeployMaxAds" type="number" value="20" min="1" max="50" class="w-full rounded-lg border border-slate-300 px-2 py-1.5 font-bold" />
         </div>
         <div>
           <label class="block font-semibold mb-1">New Ad Set Budget (₹, ABO)</label>
           <input id="topDeployBudget" type="number" value="500" min="100" step="50" class="w-full rounded-lg border border-slate-300 px-2 py-1.5 font-bold" />
         </div>
       </div>
-      <div class="grid grid-cols-2 gap-2">
-        <input id="topDeployNameInput" type="text" placeholder="New Ad Set Name (blank = auto)" class="rounded-lg border border-slate-300 px-2.5 py-1.5" />
-        <input id="topDeploySearch" type="text" oninput="renderTopDeployTargetOptions()" placeholder="Multi-search targets (e.g. APTS, MH)..." class="rounded-lg border border-slate-300 px-2.5 py-1.5" />
+      <div class="grid grid-cols-12 gap-2 items-center">
+        <label class="col-span-5 inline-flex items-center gap-1.5 font-semibold text-slate-700 cursor-pointer">
+          <input type="checkbox" id="topDeployMatchSameRL" checked onchange="renderTopDeployTargetOptions()" class="rounded border-slate-300" />
+          <span>Match Same Root &amp; Lang Only</span>
+        </label>
+        <input id="topDeploySearch" type="text" oninput="renderTopDeployTargetOptions()" placeholder="Multi-search targets (e.g. APTS, MH)..." class="col-span-5 rounded-lg border border-slate-300 px-2.5 py-1.5" />
+        <button type="button" onclick="toggleTopDeployAllVisible()" class="col-span-2 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Select All</button>
       </div>
+      <input id="topDeployNameInput" type="text" placeholder="Optional New Ad Set Name (only for Create New Ad Set mode)" class="hidden w-full rounded-lg border border-slate-300 px-2.5 py-1.5" />
       <div id="topDeployTargetsList" class="space-y-1 max-h-60 overflow-y-auto thin-scroll border border-slate-200 rounded-xl p-2 bg-slate-50"></div>
       <div class="flex justify-end gap-2 pt-1">
         <button onclick="closeModal('modalTopAdsDeployTarget')" class="px-4 py-2 rounded-xl font-semibold bg-slate-100">Cancel</button>

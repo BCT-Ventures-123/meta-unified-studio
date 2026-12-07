@@ -1361,9 +1361,11 @@ const server = http.createServer(async (req, res) => {
 
       const job = registerJob({ owner: session.username, task: 'Top Ads Launch', accounts: accts });
       sendJson(res, 202, { ok: true, started: true, jobId: job.jobId });
+      const validModes = ['existing_adset', 'new_adset', 'relaunch_in_same_adset'];
       launchTopAdsIntoTargets({
         sourceAds,
-        targetMode: body.targetMode === 'new_adset' ? 'new_adset' : 'existing_adset',
+        targetMode: validModes.includes(body.targetMode) ? body.targetMode : 'existing_adset',
+        relaunchStyle: body.relaunchStyle === 'fresh_copy' ? 'fresh_copy' : 'unpause',
         targets,
         maxAds: body.maxAds || 20,
         launchStatus: body.launchStatus === 'PAUSED' ? 'PAUSED' : 'ACTIVE',
