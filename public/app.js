@@ -360,8 +360,10 @@ function connectSSE() {
   es.addEventListener('analyzer_progress', e => {
     const d = JSON.parse(e.data || '{}');
     if (STATE.activeAnalyzerJobId && d.jobId && d.jobId !== STATE.activeAnalyzerJobId) return;
+    if (d.lanes) renderAnalyzerParallelLanes(d.lanes, d.done, d.total);
     if (d.msg) {
-      showLiveBanner(55, d.msg);
+      const pct = (d.total > 0) ? Math.max(12, Math.min(95, Math.round((d.done / d.total) * 100))) : 55;
+      showLiveBanner(pct, d.msg);
       renderApplyBannerProgress('anaApplyStatusBanner', d.msg);
     }
   });
@@ -369,6 +371,7 @@ function connectSSE() {
   es.addEventListener('analyzer_done', e => {
     const d = JSON.parse(e.data || '{}');
     STATE.activeAnalyzerJobId = null;
+    hideAnalyzerParallelLanes();
     if (!d.ok && d.error) showErrorBanner(d.error);
     const list = Array.isArray(d.results) ? d.results : [];
     list.forEach(r => {
@@ -2475,9 +2478,53 @@ function setAnalyzerTab(tab, moduleFilter = null) {
   }
 }
 
+function renderAnalyzerParallelLanes(lanes, done = 0, total = 0, modeLabel = '3-Column Parallel Apply') {
+  const wrap = document.getElementById('anaParallelLanes');
+  if (!wrap || !lanes) return;
+  wrap.className = 'grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs';
+  wrap.innerHTML = [1, 2, 3].map(n => {
+    const lane = lanes[n] || { status: 'idle', label: 'Standby', done: 0 };
+    const st = String(lane.status || 'idle');
+    const borderCls = st === 'working' ? 'border-blue-300 bg-blue-50/70'
+      : st === 'throttled' ? 'border-amber-300 bg-amber-50/70'
+      : st === 'done' ? 'border-emerald-300 bg-emerald-50/70'
+      : 'border-slate-200 bg-white';
+    const badgeCls = st === 'working' ? 'bg-blue-600 text-white'
+      : st === 'throttled' ? 'bg-amber-600 text-white'
+      : st === 'done' ? 'bg-emerald-600 text-white'
+      : 'bg-slate-200 text-slate-700';
+    const badgeTxt = st === 'working' ? 'Running'
+      : st === 'throttled' ? 'Yielding'
+      : st === 'done' ? 'Done'
+      : 'Standby';
+    return `
+      <div class="rounded-xl border ${borderCls} p-3 shadow-sm space-y-1">
+        <div class="flex items-center justify-between gap-2">
+          <span class="font-bold text-slate-800">Column ${n} · ${esc(modeLabel.split(' ')[0])}</span>
+          <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${badgeCls}">${badgeTxt}${lane.done ? ` (${lane.done})` : ''}</span>
+        </div>
+        <p class="text-[11px] text-slate-700 font-medium truncate" title="${esc(lane.label || '')}">${esc(lane.label || 'Standby')}</p>
+        ${total > 0 ? `<p class="text-[10px] text-slate-400">Overall: ${done}/${total}</p>` : ''}
+      </div>`;
+  }).join('');
+}
+
+function hideAnalyzerParallelLanes() {
+  const wrap = document.getElementById('anaParallelLanes');
+  if (wrap) {
+    wrap.classList.add('hidden');
+    wrap.innerHTML = '';
+  }
+}
+
 async function runAnalyzerScan(mergeExisting = false) {
   const acct = document.getElementById('anaAccountFilter').value;
-  await withBusyAction('ana_scan', 'Analyzing Active Ad Sets...', `Scanning ${acct === 'ALL' ? 'all available accounts' : acct} day-wise performance.`, 'btnAnaScan', async () => {
+  renderAnalyzerParallelLanes({
+    1: { status: 'working', label: `${acct}: Fetching Active Ad Sets...`, done: 0 },
+    2: { status: 'working', label: `${acct}: Pulling Daily Insights...`, done: 0 },
+    3: { status: 'working', label: `${acct}: Conversions & Drive Roots...`, done: 0 }
+  }, 0, 0, 'Scan Parallel');
+  await withBusyAction('ana_scan', 'Analyzing Active Ad Sets...', `Scanning ${acct === 'ALL' ? 'all available accounts' : acct} day-wise performance in parallel.`, 'btnAnaScan', async () => {
     try {
       const res = await api('/api/analyzer/scan', {
         method: 'POST',
@@ -2513,7 +2560,9 @@ async function runAnalyzerScan(mergeExisting = false) {
       renderAnalyzerFilterChips();
       renderAnalyzerTable();
       refreshTeamStatusQuiet();
-    } catch (e) { showErrorBanner(e.message); }
+    } catch (e) { showErrorBanner(e.message); } finally {
+      hideAnalyzerParallelLanes();
+    }
   });
 }
 
@@ -2728,14 +2777,19 @@ async function applyAnalyzerSelected() {
       }
     }
   }
-  await withBusyAction('ana_apply', `Applying ${items.length} Analyzer Action(s)...`, 'Submitting Relaunch / New Root / Stop job.', 'btnAnaApply', async () => {
+  await withBusyAction('ana_apply', `Applying ${items.length} Analyzer Action(s)...`, 'Running up to 3 parallel worker columns simultaneously.', 'btnAnaApply', async () => {
     try {
       const res = await api('/api/analyzer/apply', { method: 'POST', body: JSON.stringify({ items }) });
       STATE.activeAnalyzerJobId = (res && res.jobId) || null;
-      appendLog(`Started applying ${items.length} Analyzer action(s)...`, 'info');
-      showLiveBanner(15, `Applying ${items.length} Analyzer action(s) on Meta...`);
-      renderApplyBannerProgress('anaApplyStatusBanner', `Applying ${items.length} Analyzer action(s) (${items.map(x => `${x.action}: ${x.adsetName}`).slice(0, 3).join(', ')}${items.length > 3 ? '...' : ''}) — please wait...`);
-    } catch (e) { showErrorBanner(e.message); }
+      appendLog(`Started 3-column parallel apply for ${items.length} Analyzer action(s)...`, 'info');
+      showLiveBanner(15, `Applying ${items.length} Analyzer action(s) across 3 columns...`);
+      renderAnalyzerParallelLanes({
+        1: { status: items[0] ? 'working' : 'idle', label: items[0] ? `${items[0].account} · ${items[0].action}: ${items[0].adsetName}` : 'Standby', done: 0 },
+        2: { status: items[1] ? 'working' : 'idle', label: items[1] ? `${items[1].account} · ${items[1].action}: ${items[1].adsetName}` : 'Standby', done: 0 },
+        3: { status: items[2] ? 'working' : 'idle', label: items[2] ? `${items[2].account} · ${items[2].action}: ${items[2].adsetName}` : 'Standby', done: 0 }
+      }, 0, items.length, 'Apply Parallel');
+      renderApplyBannerProgress('anaApplyStatusBanner', `Applying ${items.length} Analyzer action(s) across 3 parallel columns — please wait...`);
+    } catch (e) { showErrorBanner(e.message); hideAnalyzerParallelLanes(); }
   });
 }
 

@@ -1241,9 +1241,9 @@ const server = http.createServer(async (req, res) => {
         items,
         userName: session.displayName,
         jobId: job.jobId,
-        onProgress: msg => {
+        onProgress: (msg, meta) => {
           broadcast('log', { jobId: job.jobId, owner: session.username, type: 'info', msg });
-          broadcast('analyzer_progress', { jobId: job.jobId, owner: session.username, msg });
+          broadcast('analyzer_progress', { jobId: job.jobId, owner: session.username, msg, ...(meta || {}) });
         }
       })
         .then(resData => broadcast('analyzer_done', { ...resData, jobId: job.jobId, owner: session.username }))
