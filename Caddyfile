@@ -1,0 +1,7 @@
+# Replace studio.yourdomain.com with your domain pointed to your GCP VM external IP
+# Caddy automatically provisions free Let's Encrypt HTTPS certificates.
+studio.yourdomain.com {
+    reverse_proxy 127.0.0.1:3000 {
+        flush_interval -1
+    }
+}

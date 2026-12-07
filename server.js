@@ -1,0 +1,1542 @@
+'use strict';
+
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const { URL } = require('url');
+
+const { loadDotEnv } = require('./lib/env');
+loadDotEnv();
+
+const {
+  LOCATION_PRESETS,
+  DEFAULT_LINK,
+  DEFAULT_SPONSOR_PAGE,
+  makeLocationSlug,
+  computeCampName,
+  computeAdsetName,
+  extractNumericId
+} = require('./lib/presets');
+const {
+  loadStore,
+  saveStore,
+  upsertQueueItem,
+  deleteQueueItem,
+  clearCompletedQueueItems,
+  appendTeamActivity,
+  getAccountPublicList,
+  UPLOADS_DIR
+} = require('./lib/store');
+const {
+  getRootsForProduct,
+  getLanguagesForOffer,
+  listFilesInDriveFolder,
+  groupLocalFiles,
+  clearFolderCache
+} = require('./lib/drive');
+const {
+  verifyAccountHealth,
+  searchLocationsInMeta,
+  resolveGeo,
+  resolveIGTargeting,
+  resolveAccountPageId,
+  resolveAdSetMediaGroups,
+  runBoundedPool,
+  freeAccountQuota,
+  rollbackEmptyCampaign,
+  rollbackEmptyAdSet,
+  createCampaignShell,
+  createAdSet,
+  createAdsForAdSet,
+  auditCatalogAdSets
+} = require('./lib/meta');
+const {
+  DEFAULT_RULES_CONFIG,
+  loadRulesStore,
+  saveRulesStore,
+  getRulesStatePayload,
+  runRulesDryRun,
+  runRulesApplyNow,
+  applySelectedSuggestions,
+  runBudgetJob,
+  runNightlyBudgetJob,
+  refreshStateDashboard,
+  listCustomConversions,
+  resetStoredRulesState,
+  clearAutomationLogs,
+  requestRulesStop,
+  startRulesScheduler,
+  setPusherAutoRunner,
+  computeNextPusherRunIso,
+  runPusherAutoScheduleNow
+} = require('./lib/rules');
+const {
+  setGatewayBroadcaster,
+  getApiLimitsConfig,
+  updateApiLimitsConfig,
+  resetAccountCooldown,
+  getTeamStatusPayload,
+  preFlightCheckAccounts,
+  acquireAccountLock,
+  updateAccountLock,
+  releaseAccountLock,
+  forceUnlockAccount,
+  registerJob,
+  cancelJob,
+  cancelJobsForOwner,
+  finishJob,
+  isJobStopped,
+  mapAccountsBounded
+} = require('./lib/gateway');
+const {
+  authenticateLogin,
+  getSessionFromRequest,
+  issueSessionCookie,
+  clearSessionCookies,
+  verifyAndIssueAdminCookie,
+  clearAdminCookie,
+  getPublicUsersList,
+  upsertTeamUser,
+  deleteTeamUser,
+  updateAdminPin,
+  loadUsersStore
+} = require('./lib/auth');
+const {
+  fetchPanelCampaigns,
+  fetchPanelAdSets,
+  fetchPanelAds,
+  lookupPanelById,
+  pushPanelUpdates,
+  duplicatePanelEntity
+} = require('./lib/panel');
+const {
+  analyzeAdSets,
+  applyAnalyzerActions,
+  scanAdPusher,
+  pushTopUpAds,
+  runAutoPusherCycle
+} = require('./lib/analyzer_pusher');
+
+const PORT = process.env.PORT || 3000;
+const HOST = process.env.HOST || undefined;
+const PUBLIC_DIR = path.join(__dirname, 'public');
+
+// Initialize default users file on startup
+loadUsersStore();
+
+// Global SSE broadcast state
+const sseClients = new Set();
+
+function broadcast(eventName, payload) {
+  const frame = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+  for (const res of sseClients) {
+    try { res.write(frame); } catch { sseClients.delete(res); }
+  }
+}
+
+setGatewayBroadcaster(broadcast);
+
+function sendJson(res, statusCode, data, extraHeaders = {}) {
+  const body = JSON.stringify(data);
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    ...extraHeaders
+  });
+  res.end(body);
+}
+
+function readJsonBody(req, maxBytes = 60 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', chunk => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(new Error('Request payload too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      try {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch {
+        reject(new Error('Invalid JSON body'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+async function buildBootstrapPayload(session) {
+  const st = loadStore();
+  const [atOffers, mtOffers] = await Promise.all([
+    getRootsForProduct('AT', true).catch(() => []),
+    getRootsForProduct('MT', true).catch(() => [])
+  ]);
+  return {
+    ok: true,
+    user: {
+      username: session.username,
+      displayName: session.displayName,
+      role: session.role,
+      adminUnlocked: session.adminUnlocked
+    },
+    teamStatus: getTeamStatusPayload(),
+    accounts: getAccountPublicList(),
+    products: ['AT', 'MT'],
+    offersByProduct: { AT: atOffers, MT: mtOffers },
+    states: (st.locations && st.locations.length ? st.locations.map(l => l.name) : LOCATION_PRESETS),
+    locations: st.locations || [],
+    languages: ['Hindi', 'Telugu', 'English', 'Kannada', 'Tamil', 'Marathi', 'Bengali', 'Gujarati', 'Malayalam', 'Punjabi', 'Odia', 'Bhojpuri'],
+    igPresets: st.igPresets,
+    adCopies: st.adCopies,
+    attributions: ['7-1-1', '1-1-1'],
+    placements: ['Feed + Story + Reels (Dominant)', 'Feed + Reels', 'Feed Only', 'Automatic (Advantage+)'],
+    partnerships: ['Auto', 'ON', 'OFF'],
+    stagedQueue: st.stagedQueue || [],
+    launchHistory: (st.launchHistory || []).slice(-25).reverse(),
+    teamActivity: (st.teamActivity || []).slice(0, 40)
+  };
+}
+
+async function handleValidateQueue(items, session) {
+  const st = loadStore();
+  const list = Array.isArray(items) ? items : [];
+  const results = [];
+
+  for (let i = 0; i < list.length; i++) {
+    const item = list[i];
+    const acctName = String(item.accountName || '').trim().toUpperCase();
+    const acct = st.accounts[acctName];
+    const errors = [];
+    const warnings = [];
+
+    const pct = Math.round(((i + 0.4) / Math.max(1, list.length)) * 100);
+    broadcast('progress', { owner: session.username, pct, label: `Validating "${item.campName}" (${i + 1}/${list.length})...` });
+
+    if (!acct || !acct.token || !acct.id) {
+      errors.push(`Account "${acctName}" is missing credentials.`);
+    } else {
+      if (!acct.pixel) warnings.push('No Pixel ID configured yet (auto-discovers at launch).');
+      if (!acct.page) warnings.push('No Facebook Page ID configured yet (auto-discovers at launch).');
+    }
+
+    const destUrl = String(item.destUrl || (acct && acct.destUrl) || '').trim();
+    if (!/^https?:\/\/.+\..+/i.test(destUrl)) {
+      errors.push('Destination URL is missing or invalid.');
+    }
+
+    const budget = parseFloat(item.budget);
+    if (isNaN(budget) || budget <= 0) {
+      errors.push('Daily budget must be greater than ₹0.');
+    }
+
+    const adsets = item.adsets || [];
+    if (!adsets.length) errors.push('At least one Ad Set is required.');
+
+    let totalCreatives = 0;
+    let pairedCreatives = 0;
+    let videoCreatives = 0;
+
+    // Validate ad sets concurrently within the campaign for speed
+    await Promise.all(adsets.map(async (as, aIdx) => {
+      const prod = String(as.product || item.product || 'AT').toUpperCase();
+      const offer = String(as.offer || '').trim();
+      const lang = String(as.lang || '').trim();
+      const startNum = parseInt(as.driveStartNum, 10) || 1;
+      const adsCount = parseInt(as.adsCount || item.adsCount, 10) || 6;
+
+      let found = [];
+      let reason = 'OK';
+      if (as.mediaSource === 'local' && as.localFiles && as.localFiles.length) {
+        found = groupLocalFiles(as.localFiles).slice(0, adsCount);
+      } else {
+        const driveRes = await listFilesInDriveFolder(prod, offer, lang, startNum);
+        found = (driveRes.files || []).slice(0, adsCount);
+        reason = driveRes.reason;
+      }
+
+      if (!found.length) {
+        warnings.push(`Ad Set ${aIdx + 1} (${prod} / ${offer} / ${lang}): will be skipped/removed (no files — ${reason}).`);
+      } else {
+        if (found.length < adsCount) {
+          warnings.push(`Ad Set ${aIdx + 1}: Requested ${adsCount} ads, found ${found.length}.`);
+        }
+        found.forEach(g => {
+          totalCreatives++;
+          if (g.isPair) pairedCreatives++;
+          else if (g.type === 'video') videoCreatives++;
+        });
+      }
+    }));
+
+    if (totalCreatives === 0 && adsets.length > 0) {
+      errors.push('No creatives found in Drive or local uploads for any Ad Set in this campaign.');
+    }
+    if (acct && acct.partner === false && String(item.partnership || '').toUpperCase() === 'ON') {
+      warnings.push(`${acctName} has no partnership permission — Partnership will publish OFF (Own Page).`);
+    }
+
+    const valRes = {
+      uid: item.uid,
+      ok: errors.length === 0,
+      errors,
+      warnings,
+      totalCreatives,
+      pairedCreatives,
+      videoCreatives
+    };
+    results.push(valRes);
+
+    const qIdx = st.stagedQueue.findIndex(q => q.uid === item.uid);
+    if (qIdx >= 0) {
+      st.stagedQueue[qIdx].validation = valRes;
+      st.stagedQueue[qIdx].status = valRes.ok ? (warnings.length ? 'warning' : 'validated') : 'error';
+      st.stagedQueue[qIdx].statusText = valRes.ok ? (warnings.length ? 'Valid (With Warnings)' : 'Validated Ready') : 'Validation Failed';
+    }
+    broadcast('log', {
+      owner: session.username,
+      type: valRes.ok ? 'success' : 'error',
+      msg: valRes.ok
+        ? `✓ "${item.campName}": Verified ${totalCreatives} creative(s) ready (${pairedCreatives} paired, ${videoCreatives} video).`
+        : `✗ "${item.campName}": ${errors.join(' | ')}`
+    });
+  }
+
+  saveStore(st);
+  broadcast('progress', { owner: session.username, pct: 100, label: 'Validation complete.' });
+  return { ok: results.every(r => r.ok), results };
+}
+
+async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job) {
+  const st = loadStore();
+  const list = Array.isArray(items) ? items : [];
+  const launchResults = [];
+  const uploadCache = new Map();
+  const jobId = job.jobId;
+  const shouldStop = () => isJobStopped(jobId);
+
+  // Group items by account so independent accounts launch in parallel while holding per-account locks
+  const byAcct = new Map();
+  for (const item of list) {
+    const acctName = String(item.accountName || '').trim().toUpperCase();
+    if (!byAcct.has(acctName)) byAcct.set(acctName, []);
+    byAcct.get(acctName).push(item);
+  }
+
+  const targetAccts = Array.from(byAcct.keys()).map(name => ({ name, ...(st.accounts[name] || {}) }));
+  let completedCamps = 0;
+
+  try {
+    broadcast('progress', { jobId, owner: session.username, pct: 4, label: `Starting launch for ${list.length} campaign(s) [${launchStatus}]...` });
+
+    await mapAccountsBounded(targetAccts, async acctWrap => {
+      const acctName = acctWrap.name;
+      const acctItems = byAcct.get(acctName) || [];
+      const acct = st.accounts[acctName];
+
+      const lk = acquireAccountLock(acctName, {
+        holder: session.displayName,
+        task: 'Launching',
+        detail: `${acctItems.length} campaign(s)`,
+        jobId
+      });
+
+      if (!lk.ok) {
+        for (const item of acctItems) {
+          const patch = {
+            status: 'warning',
+            statusText: `Locked by ${lk.lock.holder}`,
+            validation: { ok: false, errors: [lk.error], warnings: [] }
+          };
+          const idx = st.stagedQueue.findIndex(q => q.uid === item.uid);
+          if (idx >= 0) {
+            st.stagedQueue[idx] = { ...st.stagedQueue[idx], ...patch };
+            saveStore(st);
+          }
+          broadcast('item_update', { uid: item.uid, ...patch });
+          broadcast('log', { jobId, owner: session.username, type: 'error', msg: `🔒 ${lk.error}` });
+          launchResults.push({ ok: false, uid: item.uid, error: lk.error });
+        }
+        return;
+      }
+
+      try {
+        if (!acct || !acct.token || !acct.id) {
+          throw new Error(`Account "${acctName}" missing credentials.`);
+        }
+        if (!acct.pixel || !acct.page) {
+          broadcast('log', { jobId, owner: session.username, type: 'info', msg: `⚡ Auto-discovering Pixel & Page ID for ${acctName}...` });
+          await verifyAccountHealth(acctName);
+        }
+        await resolveAccountPageId(acct, shouldStop);
+
+        // Run up to 3 campaigns concurrently per account (each with up to 4 parallel ad set slots & shared uploadCache)
+        await runBoundedPool(acctItems, 3, async (item, i) => {
+          if (shouldStop()) {
+            broadcast('log', { jobId, owner: session.username, type: 'error', msg: `🛑 Job stopped — skipped campaign ${item.campName} on ${acctName}.` });
+            return;
+          }
+
+          let targetCampId = null;
+          const createdAdsets = [];
+          const skippedAdsets = [];
+          const updateItemState = (patch) => {
+            const idx = st.stagedQueue.findIndex(q => q.uid === item.uid);
+            if (idx >= 0) {
+              st.stagedQueue[idx] = { ...st.stagedQueue[idx], ...patch };
+              saveStore(st);
+            }
+            broadcast('item_update', { uid: item.uid, ...patch });
+          };
+
+          updateItemState({ status: 'launching', statusText: `Launching (${session.displayName})...` });
+          updateAccountLock(acctName, `Launching ${acctItems.length} camp(s) · ${item.campName}`);
+
+          try {
+            const campSpec = {
+              accountName: acctName,
+              product: String(item.product || 'AT').toUpperCase(),
+              state: String(item.state || 'APTS'),
+              budgetMode: String(item.budgetMode || 'ABO').toUpperCase(),
+              ig: String(item.ig || 'IG 1'),
+              campName: String(item.campName || computeCampName(item.product, item.state, item.ig, item.budgetMode, item.campNum || 'Camp 1')),
+              budget: parseFloat(item.budget) || 500,
+              bidStrategy: String(item.bidStrategy || 'Cost Cap'),
+              bid: parseFloat(item.bid) || 0,
+              advAudience: String(item.advAudience || 'OFF (Recommended)'),
+              ageMin: parseInt(item.ageMin, 10) || 24,
+              ageMax: parseInt(item.ageMax, 10) || 64,
+              gender: String(item.gender || 'ALL').toUpperCase(),
+              placements: String(item.placements || 'Feed + Story + Reels (Dominant)'),
+              partnership: String(item.partnership || 'Auto'),
+              valueRule: String(item.valueRule || 'None'),
+              attribution: String(item.attribution || '7-1-1'),
+              destUrl: String(item.destUrl || acct.destUrl || DEFAULT_LINK),
+              launchStatus: launchStatus === 'PAUSED' ? 'PAUSED' : 'ACTIVE'
+            };
+
+            const rawAdsets = item.adsets || [];
+            if (!rawAdsets.length) {
+              throw new Error('No Ad Sets configured in campaign.');
+            }
+
+            // Pre-check Drive/local creatives for all ad sets in parallel BEFORE creating any campaign/adset on Meta
+            const preparedAdsets = await Promise.all(rawAdsets.map(async (as, aIdx) => {
+              const subSpec = {
+                ...campSpec,
+                product: String(as.product || campSpec.product).toUpperCase(),
+                offer: String(as.offer || 'Cycle'),
+                lang: String(as.lang || 'Hindi'),
+                budget: parseFloat(as.budget || campSpec.budget) || 500,
+                bidStrategy: String(as.bidStrategy || campSpec.bidStrategy),
+                bid: parseFloat(as.bid !== undefined && as.bid !== '' ? as.bid : campSpec.bid) || 0,
+                adsCount: parseInt(as.adsCount || item.adsCount, 10) || 6,
+                driveStartNum: parseInt(as.driveStartNum, 10) || 1,
+                mediaSource: as.mediaSource || 'drive',
+                localFiles: as.localFiles || [],
+                asName: String(as.asName || computeAdsetName(as.product || campSpec.product, as.offer, as.lang, aIdx + 1))
+              };
+              try {
+                const mediaRes = await resolveAdSetMediaGroups(subSpec);
+                return { aIdx, raw: as, subSpec, groups: mediaRes.groups || [], reason: mediaRes.reason || 'OK' };
+              } catch (e) {
+                return { aIdx, raw: as, subSpec, groups: [], reason: e.message || 'Drive lookup failed' };
+              }
+            }));
+
+            const validEntries = [];
+            for (const entry of preparedAdsets) {
+              if (!entry.groups.length) {
+                skippedAdsets.push({ name: entry.subSpec.asName, reason: entry.reason });
+                broadcast('log', { jobId, owner: session.username, type: 'error', msg: `⚠️ Removed/Skipped AdSet "${entry.subSpec.asName}" (not created): ${entry.reason}` });
+              } else {
+                validEntries.push(entry);
+              }
+            }
+
+            if (!validEntries.length) {
+              throw new Error(`All ${rawAdsets.length} Ad Set(s) had no Drive/local creatives (${skippedAdsets.map(s => `${s.name}: ${s.reason}`).join('; ')}).`);
+            }
+
+            // Pre-resolve geo & IG targeting once per campaign so parallel ad sets share them
+            const [preGeo, preIG] = await Promise.all([
+              resolveGeo(campSpec.state, acct.token),
+              campSpec.ig && !/broad/i.test(campSpec.ig) ? resolveIGTargeting(campSpec.ig, acct.token, acct.id) : Promise.resolve(null)
+            ]);
+
+            broadcast('log', { jobId, owner: session.username, type: 'info', msg: `⏳ [1/3] Creating Campaign "${campSpec.campName}" (${validEntries.length}/${rawAdsets.length} valid AdSets) on ${acctName}...` });
+            targetCampId = await createCampaignShell(acct, campSpec);
+            broadcast('log', { jobId, owner: session.username, type: 'success', msg: `✅ Campaign Created! ID: ${targetCampId}` });
+
+            // Launch valid Ad Sets in bounded parallel slots (4 at a time)
+            const ADSET_CONCURRENCY = 4;
+            let nextEntryIdx = 0;
+            let totalAds = 0;
+
+            const runAdSetWorker = async () => {
+              while (true) {
+                const slot = nextEntryIdx++;
+                if (slot >= validEntries.length) break;
+                if (shouldStop()) {
+                  broadcast('log', { jobId, owner: session.username, type: 'error', msg: `🛑 Stop triggered before remaining Ad Sets.` });
+                  break;
+                }
+
+                const entry = validEntries[slot];
+                const subSpec = {
+                  ...entry.subSpec,
+                  _preResolvedGeo: preGeo,
+                  _preResolvedIG: preIG,
+                  _preResolvedGroups: entry.groups
+                };
+
+                updateAccountLock(acctName, `${campSpec.campName} · ${createdAdsets.length + 1}/${validEntries.length}`);
+                broadcast('log', { jobId, owner: session.username, type: 'info', msg: `⚡ [Slot ${slot + 1}/${validEntries.length}] Creating AdSet "${subSpec.asName}" (${entry.groups.length} file groups)...` });
+
+                let adsetId = null;
+                try {
+                  adsetId = await createAdSet(acct, subSpec, targetCampId);
+                  broadcast('log', { jobId, owner: session.username, type: 'success', msg: `✅ AdSet Created! "${subSpec.asName}" (ID: ${adsetId})` });
+
+                  const adIds = await createAdsForAdSet(
+                    acct,
+                    subSpec,
+                    adsetId,
+                    msg => broadcast('log', { jobId, owner: session.username, type: 'info', msg: `   [${subSpec.asName}] ${msg}` }),
+                    shouldStop,
+                    uploadCache
+                  );
+
+                  if (!adIds.length) {
+                    await rollbackEmptyAdSet(acct, adsetId);
+                    skippedAdsets.push({ name: subSpec.asName, reason: '0 ads published — empty ad set removed' });
+                    broadcast('log', { jobId, owner: session.username, type: 'error', msg: `⚠️ Removed empty AdSet "${subSpec.asName}" (0 ads created); continuing others.` });
+                  } else {
+                    totalAds += adIds.length;
+                    createdAdsets.push({ name: subSpec.asName, id: adsetId, adIds, _raw: entry.raw });
+                    broadcast('log', { jobId, owner: session.username, type: 'success', msg: `✅ Published ${adIds.length} Ad(s) in "${subSpec.asName}".` });
+                  }
+                } catch (asErr) {
+                  if (/Emergency Stop|STOPPED/i.test(asErr.message || '')) throw asErr;
+                  if (adsetId) {
+                    await rollbackEmptyAdSet(acct, adsetId);
+                  }
+                  const errText = asErr.message || String(asErr);
+                  skippedAdsets.push({ name: subSpec.asName, reason: errText });
+                  broadcast('log', { jobId, owner: session.username, type: 'error', msg: `⚠️ Skipped AdSet "${subSpec.asName}" (${adsetId ? 'cleaned up empty ad set' : 'not created'}): ${errText}. Continuing remaining Ad Sets.` });
+                }
+              }
+            };
+
+            const workers = Array.from({ length: Math.min(ADSET_CONCURRENCY, validEntries.length) }, () => runAdSetWorker());
+            await Promise.all(workers);
+
+            if (!createdAdsets.length) {
+              throw new Error(`0 Ad Sets succeeded (${skippedAdsets.map(s => `${s.name}: ${s.reason}`).join('; ') || 'stopped'}).`);
+            }
+
+            const actNum = String(acct.id || '').replace(/^act_/i, '');
+            const adsManagerUrl = `https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=${actNum}&selected_campaign_ids=${targetCampId}`;
+            const resultAdsets = createdAdsets.map(({ _raw, ...rest }) => rest);
+            const resultObj = {
+              ok: true,
+              campaignId: targetCampId,
+              campaignName: campSpec.campName,
+              launchStatus: campSpec.launchStatus,
+              adsets: resultAdsets,
+              skippedAdsets,
+              totalAds,
+              adsManagerUrl
+            };
+
+            const skipNotes = skippedAdsets.map(s => `Skipped "${s.name}": ${s.reason}`);
+            if (skippedAdsets.length) {
+              broadcast('log', { jobId, owner: session.username, type: 'error', msg: `📋 Skipped/Removed Summary for "${campSpec.campName}": ${skippedAdsets.map(s => `${s.name} (${s.reason})`).join(' | ')}` });
+            }
+
+            updateItemState({
+              status: shouldStop() && createdAdsets.length < validEntries.length ? 'stopped' : (skippedAdsets.length ? 'warning' : 'published'),
+              statusText: skippedAdsets.length
+                ? `Published (${totalAds} ads • ${skippedAdsets.length} set(s) skipped)`
+                : `Published (${totalAds} ads • ${campSpec.launchStatus})`,
+              adsets: createdAdsets.map(a => a._raw),
+              selected: false,
+              validation: { ok: true, errors: [], warnings: skipNotes },
+              result: resultObj
+            });
+
+            st.launchHistory.push({
+              ...resultObj,
+              accountName: acctName,
+              launchedBy: session.displayName,
+              launchedAt: new Date().toISOString()
+            });
+            saveStore(st);
+            appendTeamActivity({
+              user: session.displayName,
+              module: 'Launch',
+              account: acctName,
+              summary: `Published "${campSpec.campName}" (${createdAdsets.length} ad sets, ${totalAds} ads${skippedAdsets.length ? `, ${skippedAdsets.length} skipped` : ''})`
+            });
+            launchResults.push(resultObj);
+          } catch (err) {
+            let msg = err.message || String(err);
+            if (targetCampId && createdAdsets.length === 0) {
+              await rollbackEmptyCampaign(acct, targetCampId);
+              msg += ` (Cleaned up empty campaign ${targetCampId})`;
+              broadcast('log', { jobId, owner: session.username, type: 'info', msg: `🧹 Auto-rolled back empty campaign ${targetCampId}.` });
+            }
+            updateItemState({
+              status: shouldStop() ? 'stopped' : 'error',
+              statusText: shouldStop() ? 'Stopped' : 'Launch Failed',
+              validation: { ok: false, errors: [msg], warnings: skippedAdsets.map(s => `${s.name}: ${s.reason}`) }
+            });
+            broadcast('log', { jobId, owner: session.username, type: 'error', msg: `❌ Launch failed for "${item.campName}": ${msg}` });
+            launchResults.push({ ok: false, uid: item.uid, error: msg, skippedAdsets });
+          } finally {
+            completedCamps++;
+            const pct = Math.min(98, Math.round((completedCamps / Math.max(1, list.length)) * 100));
+            broadcast('progress', { jobId, owner: session.username, pct, label: `Processed ${completedCamps}/${list.length} campaign(s)...` });
+          }
+        });
+      } catch (acctErr) {
+        const errMsg = acctErr.message || String(acctErr);
+        for (const item of acctItems) {
+          const patch = {
+            status: 'error',
+            statusText: 'Launch Failed',
+            validation: { ok: false, errors: [errMsg], warnings: [] }
+          };
+          const idx = st.stagedQueue.findIndex(q => q.uid === item.uid);
+          if (idx >= 0) {
+            st.stagedQueue[idx] = { ...st.stagedQueue[idx], ...patch };
+            saveStore(st);
+          }
+          broadcast('item_update', { uid: item.uid, ...patch });
+          broadcast('log', { jobId, owner: session.username, type: 'error', msg: `❌ Launch failed for "${item.campName}": ${errMsg}` });
+          launchResults.push({ ok: false, uid: item.uid, error: errMsg });
+        }
+      } finally {
+        releaseAccountLock(acctName, jobId);
+      }
+    }, 4);
+
+    const stopped = shouldStop();
+    broadcast('progress', { jobId, owner: session.username, pct: 100, label: stopped ? 'Launch stopped.' : 'Launch completed.' });
+    return { ok: true, jobId, owner: session.username, stopped, results: launchResults };
+  } finally {
+    finishJob(jobId);
+  }
+}
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg'
+};
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const reqUrl = new URL(req.url, `http://localhost:${PORT}`);
+    const pathname = reqUrl.pathname;
+
+    // ── GCP HEALTH CHECK ──
+    if (req.method === 'GET' && pathname === '/api/health') {
+      return sendJson(res, 200, { ok: true, status: 'healthy', tz: process.env.TZ || 'Asia/Kolkata' });
+    }
+
+    // ── AUTHENTICATION ROUTES (PUBLIC) ──
+    if (req.method === 'GET' && pathname === '/api/auth/me') {
+      const session = getSessionFromRequest(req);
+      const usersMeta = getPublicUsersList();
+      return sendJson(res, 200, {
+        ok: true,
+        authenticated: session.authenticated,
+        user: session.authenticated ? session : null,
+        isDefaultSetup: usersMeta.isDefaultSetup
+      });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/auth/login') {
+      const body = await readJsonBody(req);
+      const user = authenticateLogin(body.username, body.password);
+      if (!user) {
+        return sendJson(res, 401, { ok: false, error: 'Invalid username or password.' });
+      }
+      const cookie = issueSessionCookie(req, user);
+      return sendJson(res, 200, { ok: true, user: { ...user, authenticated: true, adminUnlocked: user.role === 'admin' } }, { 'Set-Cookie': cookie });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/auth/logout') {
+      return sendJson(res, 200, { ok: true }, { 'Set-Cookie': clearSessionCookies(req) });
+    }
+
+    // ── STATIC FILES (ALWAYS SERVED SO LOGIN SCREEN RENDERS) ──
+    if (req.method === 'GET' && !pathname.startsWith('/api/')) {
+      let filePath = pathname === '/' ? '/index.html' : pathname;
+      const safePath = path.normalize(filePath).replace(/^(\.\.[/\\])+/, '');
+      const fullPath = path.join(PUBLIC_DIR, safePath);
+      if (fullPath.startsWith(PUBLIC_DIR) && fs.existsSync(fullPath) && fs.statSync(fullPath).isFile()) {
+        const ext = path.extname(fullPath).toLowerCase();
+        res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+        fs.createReadStream(fullPath).pipe(res);
+        return;
+      }
+    }
+
+    // ── AUTH GUARD FOR ALL REMAINING /api/* ROUTES ──
+    const session = getSessionFromRequest(req);
+    if (!session.authenticated) {
+      return sendJson(res, 401, { ok: false, error: 'Authentication required. Please sign in.' });
+    }
+
+    const requireAdmin = () => {
+      if (!session.adminUnlocked) {
+        sendJson(res, 403, { ok: false, error: 'Admin Lock active. Enter Admin PIN or sign in as Admin to modify this setting.' });
+        return false;
+      }
+      return true;
+    };
+
+    // ── ADMIN UNLOCK / TEAM USERS MANAGEMENT ──
+    if (req.method === 'POST' && pathname === '/api/auth/unlock-admin') {
+      const body = await readJsonBody(req);
+      if (body.lock) {
+        return sendJson(res, 200, { ok: true, adminUnlocked: session.role === 'admin' }, { 'Set-Cookie': clearAdminCookie(req) });
+      }
+      const cookie = verifyAndIssueAdminCookie(req, session, body.pin);
+      if (!cookie) return sendJson(res, 403, { ok: false, error: 'Incorrect Admin PIN.' });
+      return sendJson(res, 200, { ok: true, adminUnlocked: true }, { 'Set-Cookie': cookie });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/auth/users') {
+      if (!requireAdmin()) return;
+      return sendJson(res, 200, { ok: true, ...getPublicUsersList() });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/auth/users') {
+      if (!requireAdmin()) return;
+      const body = await readJsonBody(req);
+      const data = upsertTeamUser(body);
+      return sendJson(res, 200, { ok: true, ...data });
+    }
+
+    if (req.method === 'DELETE' && pathname === '/api/auth/users') {
+      if (!requireAdmin()) return;
+      const body = await readJsonBody(req);
+      const data = deleteTeamUser(body.username, session.username);
+      return sendJson(res, 200, { ok: true, ...data });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/auth/admin-pin') {
+      if (!requireAdmin()) return;
+      const body = await readJsonBody(req);
+      updateAdminPin(body.pin);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // ── SSE STREAM ──
+    if (req.method === 'GET' && pathname === '/api/events') {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache',
+        Connection: 'keep-alive'
+      });
+      res.write(`event: connected\ndata: ${JSON.stringify({ ok: true, user: session.username })}\n\n`);
+      res.write(`event: team_status\ndata: ${JSON.stringify(getTeamStatusPayload())}\n\n`);
+      sseClients.add(res);
+      req.on('close', () => sseClients.delete(res));
+      return;
+    }
+
+    // ── TEAM STATUS, API COUNTER & LOCKS ──
+    if (req.method === 'GET' && pathname === '/api/team/status') {
+      const st = loadStore();
+      return sendJson(res, 200, {
+        ok: true,
+        ...getTeamStatusPayload(),
+        teamActivity: (st.teamActivity || []).slice(0, 40)
+      });
+    }
+
+    if (req.method === 'PUT' && pathname === '/api/api-limits') {
+      if (!requireAdmin()) return;
+      const body = await readJsonBody(req);
+      const limits = updateApiLimitsConfig(body);
+      appendTeamActivity({ user: session.displayName, module: 'API Limits', account: 'ALL', summary: `Cap ${limits.hourlyCallCap}/hr · Stop ${limits.hardStopPct}% (${limits.cooldownMode})` });
+      return sendJson(res, 200, { ok: true, limits });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/api-limits/reset') {
+      if (!requireAdmin()) return;
+      const body = await readJsonBody(req);
+      const acct = resetAccountCooldown(body.account, !!body.clearCounter);
+      return sendJson(res, 200, { ok: true, account: acct });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/locks/force-unlock') {
+      if (!requireAdmin()) return;
+      const body = await readJsonBody(req);
+      forceUnlockAccount(body.account);
+      appendTeamActivity({ user: session.displayName, module: 'Locks', account: body.account, summary: 'Admin force-unlocked account' });
+      return sendJson(res, 200, { ok: true, teamStatus: getTeamStatusPayload() });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/preflight') {
+      const body = await readJsonBody(req);
+      const resData = preFlightCheckAccounts(body.accounts || [], body.estimatedCalls || 5);
+      return sendJson(res, 200, { ok: true, ...resData });
+    }
+
+    // ── BOOTSTRAP ──
+    if (req.method === 'GET' && pathname === '/api/bootstrap') {
+      return sendJson(res, 200, await buildBootstrapPayload(session));
+    }
+
+    // ── GOOGLE DRIVE API ROUTES ──
+    if (req.method === 'GET' && pathname === '/api/drive/offers') {
+      const prod = reqUrl.searchParams.get('product') || 'AT';
+      const offers = await getRootsForProduct(prod, reqUrl.searchParams.get('refresh') === '1');
+      return sendJson(res, 200, { ok: true, product: prod, offers });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/drive/languages') {
+      const prod = reqUrl.searchParams.get('product') || 'AT';
+      const offer = reqUrl.searchParams.get('offer') || '';
+      const languages = await getLanguagesForOffer(prod, offer);
+      return sendJson(res, 200, { ok: true, languages });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/drive/preview') {
+      const prod = reqUrl.searchParams.get('product') || 'AT';
+      const offer = reqUrl.searchParams.get('offer') || '';
+      const lang = reqUrl.searchParams.get('lang') || 'Hindi';
+      const start = parseInt(reqUrl.searchParams.get('start') || '1', 10) || 1;
+      const count = parseInt(reqUrl.searchParams.get('count') || '6', 10) || 6;
+
+      const driveRes = await listFilesInDriveFolder(prod, offer, lang, start);
+      const slice = (driveRes.files || []).slice(0, count);
+      let pairedCount = 0;
+      let videoCount = 0;
+      let singleCount = 0;
+      const items = slice.map(g => {
+        if (g.isPair) pairedCount++;
+        else if (g.type === 'video') videoCount++;
+        else singleCount++;
+        return { num: g.num, name: g.name, type: g.isPair ? 'pair' : g.type, isPair: g.isPair };
+      });
+      return sendJson(res, 200, {
+        ok: true,
+        reason: driveRes.reason,
+        totalAvailable: (driveRes.files || []).length,
+        selectedCount: items.length,
+        pairedCount,
+        videoCount,
+        singleCount,
+        items
+      });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/drive/rescan') {
+      clearFolderCache();
+      const [at, mt] = await Promise.all([getRootsForProduct('AT', true), getRootsForProduct('MT', true)]);
+      return sendJson(res, 200, { ok: true, offersByProduct: { AT: at, MT: mt } });
+    }
+
+    // ── LOCAL MEDIA UPLOAD ──
+    if (req.method === 'POST' && pathname === '/api/media/upload') {
+      const body = await readJsonBody(req, 120 * 1024 * 1024);
+      const files = Array.isArray(body.files) ? body.files : [];
+      const saved = [];
+      for (const f of files) {
+        const cleanName = path.basename(String(f.name || 'upload.bin')).replace(/[^a-zA-Z0-9._-]/g, '_');
+        const storedName = `${Date.now()}_${Math.floor(Math.random() * 10000)}_${cleanName}`;
+        const rawB64 = String(f.dataBase64 || '').replace(/^data:[^;]+;base64,/, '');
+        fs.writeFileSync(path.join(UPLOADS_DIR, storedName), Buffer.from(rawB64, 'base64'));
+        saved.push({ originalName: f.name, storedName });
+      }
+      return sendJson(res, 200, { ok: true, files: saved, grouped: groupLocalFiles(saved).map(g => ({ num: g.num, name: g.name, type: g.isPair ? 'pair' : g.type, isPair: g.isPair })) });
+    }
+
+    // ── URL VERIFICATION ──
+    if (req.method === 'POST' && pathname === '/api/url/check') {
+      const body = await readJsonBody(req);
+      const target = String(body.url || '').trim();
+      if (!/^https?:\/\/.+\..+/i.test(target)) {
+        return sendJson(res, 200, { ok: false, message: 'Invalid URL format (must start with https:// or http://)' });
+      }
+      try {
+        const resp = await fetch(target, { method: 'GET', redirect: 'follow' });
+        return sendJson(res, 200, {
+          ok: resp.status >= 200 && resp.status < 400,
+          statusCode: resp.status,
+          message: resp.status >= 200 && resp.status < 400
+            ? `Reachable (HTTP ${resp.status})`
+            : `Returned HTTP ${resp.status} — verify product link`
+        });
+      } catch (e) {
+        return sendJson(res, 200, { ok: false, message: `Could not reach URL: ${e.message}` });
+      }
+    }
+
+    // ── ACCOUNTS & PIXELS ──
+    if (req.method === 'POST' && pathname === '/api/accounts') {
+      if (!requireAdmin()) return;
+      const body = await readJsonBody(req);
+      const st = loadStore();
+      const name = String(body.name || '').trim().toUpperCase();
+      const idRaw = String(body.id || '').trim();
+      if (!name || !idRaw) return sendJson(res, 400, { ok: false, error: 'Account Name and Ad Account ID are required.' });
+
+      const actNum = idRaw.replace(/^act_/i, '').trim();
+      const actId = `act_${actNum}`;
+      const existing = st.accounts[name] || {};
+      const token = String(body.token || '').trim() || existing.token || '';
+      if (!token) return sendJson(res, 400, { ok: false, error: 'Access Token is required for a new account.' });
+
+      let partnerPolicy = 'auto';
+      if (/^MA[12]$/i.test(name)) partnerPolicy = 'always_on';
+      else if (/^FA/i.test(name)) partnerPolicy = false;
+
+      st.accounts[name] = {
+        name,
+        id: actId,
+        token,
+        page: extractNumericId(body.page) || existing.page || '',
+        ig: extractNumericId(body.ig) || existing.ig || '',
+        pixel: extractNumericId(body.pixel) || existing.pixel || '',
+        destUrl: String(body.destUrl || '').trim() || existing.destUrl || DEFAULT_LINK,
+        realConv: String(body.realConv || '').trim() || existing.realConv || 'real purchase',
+        partnerSponsor: extractNumericId(body.sponsor) || existing.partnerSponsor || DEFAULT_SPONSOR_PAGE,
+        partner: existing.partner !== undefined ? existing.partner : partnerPolicy
+      };
+      saveStore(st);
+
+      // If a new token was supplied, clear any stale rate-limit cooldown from the previous token
+      if (String(body.token || '').trim()) {
+        resetAccountCooldown(name, true);
+      }
+
+      const health = await verifyAccountHealth(name);
+      const acct = getAccountPublicList().find(a => a.name === name);
+      appendTeamActivity({
+        user: session.displayName,
+        module: 'Accounts',
+        account: name,
+        summary: health.ok ? `Saved & verified (${health.metaName || name})` : `Saved, verify failed: ${health.message}`
+      });
+      return sendJson(res, 200, { ok: true, account: acct, health });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/accounts/verify') {
+      const body = await readJsonBody(req);
+      const name = body.name ? String(body.name).toUpperCase() : null;
+      if (name) {
+        const health = await verifyAccountHealth(name);
+        return sendJson(res, 200, { ok: true, accounts: getAccountPublicList(), health });
+      }
+      const st = loadStore();
+      const accts = Object.values(st.accounts).filter(a => a && a.id && a.token);
+      const results = await mapAccountsBounded(accts, a => verifyAccountHealth(a.name), 3);
+      return sendJson(res, 200, { ok: true, accounts: getAccountPublicList(), results });
+    }
+
+    // ── MULTI-USER ATOMIC STAGING QUEUE ──
+    if (req.method === 'POST' && pathname === '/api/queue/item') {
+      const body = await readJsonBody(req);
+      if (!body.item || !body.item.uid) return sendJson(res, 400, { ok: false, error: 'Queue item with uid is required.' });
+      const saved = upsertQueueItem(body.item, session.displayName);
+      const st = loadStore();
+      broadcast('queue_changed', { stagedQueue: st.stagedQueue, by: session.displayName });
+      return sendJson(res, 200, { ok: true, item: saved, stagedQueue: st.stagedQueue });
+    }
+
+    if (req.method === 'DELETE' && pathname === '/api/queue/item') {
+      const body = await readJsonBody(req);
+      const queue = deleteQueueItem(body.uid);
+      broadcast('queue_changed', { stagedQueue: queue, by: session.displayName });
+      return sendJson(res, 200, { ok: true, stagedQueue: queue });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/queue/clear-launched') {
+      const body = await readJsonBody(req);
+      const queue = clearCompletedQueueItems(body.onlyMine ? session.displayName : null);
+      broadcast('queue_changed', { stagedQueue: queue, by: session.displayName });
+      return sendJson(res, 200, { ok: true, stagedQueue: queue });
+    }
+
+    if (req.method === 'PUT' && pathname === '/api/queue') {
+      const body = await readJsonBody(req);
+      const st = loadStore();
+      st.stagedQueue = Array.isArray(body.queue) ? body.queue : [];
+      saveStore(st);
+      broadcast('queue_changed', { stagedQueue: st.stagedQueue, by: session.displayName });
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // ── IG PRESETS, LOCATIONS & AD COPIES ──
+    if (req.method === 'GET' && pathname === '/api/locations') {
+      const st = loadStore();
+      return sendJson(res, 200, { ok: true, locations: st.locations || [], states: (st.locations || []).map(l => l.name) });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/locations/search') {
+      const q = reqUrl.searchParams.get('q') || '';
+      const account = reqUrl.searchParams.get('account') || '';
+      const country = reqUrl.searchParams.get('country') || 'IN';
+      const results = await searchLocationsInMeta(q, account, country);
+      return sendJson(res, 200, { ok: true, results });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/locations') {
+      const body = await readJsonBody(req);
+      const st = loadStore();
+      const name = String(body.name || '').trim();
+      if (!name) return sendJson(res, 400, { ok: false, error: 'Location name is required.' });
+
+      const geoItems = Array.isArray(body.geoItems) ? body.geoItems : [];
+      const placesText = String(body.placesText || '').trim()
+        || (geoItems.length ? geoItems.map(g => g.name).join(', ') : name);
+      const radiusKm = Math.max(17, Math.min(80, parseInt(body.radiusKm, 10) || 40));
+      const kind = String(body.kind || (geoItems.length === 1 && geoItems[0].type === 'city' ? 'city' : 'cluster'));
+
+      st.locations = Array.isArray(st.locations) ? st.locations : [];
+      const editId = body.id ? String(body.id) : '';
+      const idx = st.locations.findIndex(l =>
+        (editId && l.id === editId) || l.name.toLowerCase() === name.toLowerCase()
+      );
+
+      const entry = {
+        id: idx >= 0 ? st.locations[idx].id : `${makeLocationSlug(name)}_${Date.now().toString(36)}`,
+        name,
+        kind,
+        placesText,
+        radiusKm,
+        geoItems,
+        builtIn: idx >= 0 ? !!st.locations[idx].builtIn : false,
+        updatedAt: new Date().toISOString()
+      };
+
+      if (idx >= 0) st.locations[idx] = entry;
+      else st.locations.unshift(entry);
+      saveStore(st);
+      return sendJson(res, 200, { ok: true, location: entry, locations: st.locations, states: st.locations.map(l => l.name) });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/locations/delete') {
+      const body = await readJsonBody(req);
+      const st = loadStore();
+      const id = String(body.id || '').trim();
+      const name = String(body.name || '').trim().toLowerCase();
+      st.locations = (st.locations || []).filter(l => {
+        if (id && l.id === id) return false;
+        if (name && l.name.toLowerCase() === name) return false;
+        return true;
+      });
+      saveStore(st);
+      return sendJson(res, 200, { ok: true, locations: st.locations, states: st.locations.map(l => l.name) });
+    }
+
+    if (req.method === 'PUT' && pathname === '/api/ig-presets') {
+      const body = await readJsonBody(req);
+      const st = loadStore();
+      if (Array.isArray(body.igPresets)) {
+        st.igPresets = body.igPresets;
+        st.igTargetingCache = {};
+        saveStore(st);
+      }
+      return sendJson(res, 200, { ok: true, igPresets: st.igPresets });
+    }
+
+    if (req.method === 'PUT' && pathname === '/api/ad-copies') {
+      const body = await readJsonBody(req);
+      const st = loadStore();
+      if (body.adCopies && typeof body.adCopies === 'object') {
+        st.adCopies = body.adCopies;
+        saveStore(st);
+      }
+      return sendJson(res, 200, { ok: true, adCopies: st.adCopies });
+    }
+
+    // ── VALIDATE / LAUNCH / PER-JOB STOP ──
+    if (req.method === 'POST' && pathname === '/api/validate') {
+      const body = await readJsonBody(req);
+      const resData = await handleValidateQueue(body.items || [], session);
+      return sendJson(res, 200, resData);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/launch') {
+      const body = await readJsonBody(req);
+      const items = Array.isArray(body.items) ? body.items : [];
+      const launchStatus = body.launchStatus || 'ACTIVE';
+      if (!items.length) return sendJson(res, 400, { ok: false, error: 'No campaigns selected to launch.' });
+
+      const acctList = Array.from(new Set(items.map(x => String(x.accountName || '').toUpperCase()).filter(Boolean)));
+      const preflight = preFlightCheckAccounts(acctList, items.length * 8);
+      if (!preflight.ok && !body.ignoreWarnings) {
+        return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
+      }
+
+      const job = registerJob({ owner: session.username, task: 'Launch', accounts: acctList });
+      sendJson(res, 202, { ok: true, started: true, jobId: job.jobId, count: items.length, warnings: preflight.warnings });
+      handleLaunchQueue(items, launchStatus, session, job)
+        .then(resData => broadcast('launch_done', resData))
+        .catch(err => broadcast('launch_done', { ok: false, jobId: job.jobId, owner: session.username, error: err.message || String(err), results: [] }));
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/stop') {
+      const body = await readJsonBody(req);
+      if (body.all && session.adminUnlocked) {
+        const cnt = cancelJobsForOwner(null);
+        broadcast('log', { owner: session.username, type: 'error', msg: `🛑 Admin ${session.displayName} stopped ${cnt} active job(s).` });
+        return sendJson(res, 200, { ok: true, stoppedCount: cnt });
+      }
+      if (body.jobId) {
+        const ok = cancelJob(body.jobId);
+        broadcast('log', { owner: session.username, type: 'error', msg: `🛑 ${session.displayName} stopped job ${body.jobId}.` });
+        return sendJson(res, 200, { ok: ok, stopped: true });
+      }
+      const cnt = cancelJobsForOwner(session.username);
+      broadcast('log', { owner: session.username, type: 'error', msg: `🛑 ${session.displayName} stopped their active job(s).` });
+      return sendJson(res, 200, { ok: true, stoppedCount: cnt });
+    }
+
+    // ── PANEL CONTROL ROUTES (from paneleditor) ──
+    if (req.method === 'POST' && pathname === '/api/panel/fetch') {
+      const body = await readJsonBody(req);
+      const view = body.view === 'campaigns' ? 'campaigns' : (body.view === 'ads' ? 'ads' : 'adsets');
+      const dateOpts = {
+        datePreset: body.datePreset || 'today',
+        since: body.since || '',
+        until: body.until || ''
+      };
+      const data = view === 'campaigns'
+        ? await fetchPanelCampaigns({ accounts: body.accounts || ['ALL'], includePaused: !!body.includePaused, ...dateOpts })
+        : (view === 'ads'
+          ? await fetchPanelAds({
+              accounts: body.accounts || ['ALL'],
+              includePaused: !!body.includePaused,
+              campaignScope: Array.isArray(body.campaignScope) ? body.campaignScope : [],
+              adsetScope: Array.isArray(body.adsetScope) ? body.adsetScope : [],
+              ...dateOpts
+            })
+          : await fetchPanelAdSets({
+              accounts: body.accounts || ['ALL'],
+              includePaused: !!body.includePaused,
+              scopeItems: Array.isArray(body.scopeItems) ? body.scopeItems : [],
+              ...dateOpts
+            }));
+      return sendJson(res, 200, data);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/panel/lookup') {
+      const body = await readJsonBody(req);
+      const view = body.view === 'campaigns' ? 'campaigns' : (body.view === 'ads' ? 'ads' : 'adsets');
+      const data = await lookupPanelById({
+        query: body.query || '',
+        view,
+        accounts: body.accounts || ['ALL'],
+        datePreset: body.datePreset || 'today',
+        since: body.since || '',
+        until: body.until || ''
+      });
+      return sendJson(res, 200, data);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/panel/push') {
+      const body = await readJsonBody(req);
+      const items = Array.isArray(body.items) ? body.items : [];
+      if (!items.length) return sendJson(res, 400, { ok: false, error: 'No items selected to push.' });
+      const accts = Array.from(new Set(items.map(i => i.account)));
+      const preflight = preFlightCheckAccounts(accts, items.length);
+      if (!preflight.ok) {
+        return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
+      }
+      const mode = body.mode === 'campaigns' ? 'campaigns' : (body.mode === 'ads' ? 'ads' : 'adsets');
+      const job = registerJob({ owner: session.username, task: 'Panel Push', accounts: accts });
+      try {
+        const data = await pushPanelUpdates({
+          mode,
+          items,
+          userName: session.displayName,
+          jobId: job.jobId
+        });
+        return sendJson(res, 200, data);
+      } finally {
+        finishJob(job.jobId);
+      }
+    }
+
+    if (req.method === 'POST' && pathname === '/api/panel/duplicate') {
+      const body = await readJsonBody(req);
+      const preflight = preFlightCheckAccounts([body.account], 4);
+      if (!preflight.ok) return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
+      const job = registerJob({ owner: session.username, task: 'Panel Duplicate', accounts: [body.account] });
+      try {
+        const data = await duplicatePanelEntity({
+          type: body.type === 'campaign' ? 'campaign' : (body.type === 'ad' ? 'ad' : 'adset'),
+          account: body.account,
+          id: body.id,
+          name: body.name || '',
+          statusOption: body.statusOption || 'PAUSED',
+          userName: session.displayName,
+          jobId: job.jobId
+        });
+        return sendJson(res, 200, data);
+      } finally {
+        finishJob(job.jobId);
+      }
+    }
+
+    // ── ADSET ANALYZER & AD PUSHER ROUTES ──
+    if (req.method === 'POST' && pathname === '/api/analyzer/scan') {
+      const body = await readJsonBody(req);
+      const data = await analyzeAdSets({
+        accounts: body.accounts || ['ALL'],
+        nDays: body.nDays,
+        targetCpt: body.targetCpt,
+        noSaleSpendLimit: body.noSaleSpendLimit,
+        stallDays: body.stallDays
+      });
+      return sendJson(res, 200, data);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/analyzer/apply') {
+      const body = await readJsonBody(req);
+      const items = (Array.isArray(body.items) ? body.items : []).filter(i => i.action && i.action !== 'Keep');
+      if (!items.length) return sendJson(res, 400, { ok: false, error: 'No Relaunch / New Root / Stop actions selected.' });
+      const accts = Array.from(new Set(items.map(i => i.account)));
+      const preflight = preFlightCheckAccounts(accts, items.length * 6);
+      if (!preflight.ok) return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
+
+      const job = registerJob({ owner: session.username, task: 'Analyzer Apply', accounts: accts });
+      sendJson(res, 202, { ok: true, started: true, jobId: job.jobId });
+      applyAnalyzerActions({
+        items,
+        userName: session.displayName,
+        jobId: job.jobId,
+        onProgress: msg => {
+          broadcast('log', { jobId: job.jobId, owner: session.username, type: 'info', msg });
+          broadcast('analyzer_progress', { jobId: job.jobId, owner: session.username, msg });
+        }
+      })
+        .then(resData => broadcast('analyzer_done', { ...resData, jobId: job.jobId, owner: session.username }))
+        .catch(err => broadcast('analyzer_done', { ok: false, jobId: job.jobId, owner: session.username, error: err.message }))
+        .finally(() => finishJob(job.jobId));
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/pusher/scan') {
+      const body = await readJsonBody(req);
+      const data = await scanAdPusher({
+        accounts: body.accounts || ['ALL'],
+        targetLiveAds: body.targetLiveAds || 6
+      });
+      return sendJson(res, 200, data);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/pusher/apply') {
+      const body = await readJsonBody(req);
+      const items = Array.isArray(body.items) ? body.items : [];
+      if (!items.length) return sendJson(res, 400, { ok: false, error: 'No ad sets selected to push creatives.' });
+      const accts = Array.from(new Set(items.map(i => i.account)));
+      const preflight = preFlightCheckAccounts(accts, items.length * 8);
+      if (!preflight.ok) return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
+
+      const job = registerJob({ owner: session.username, task: 'Ad Pusher', accounts: accts });
+      const partnershipMode = body.partnershipMode === 'template' ? 'template' : 'block';
+      sendJson(res, 202, { ok: true, started: true, jobId: job.jobId, partnershipMode });
+      pushTopUpAds({
+        items,
+        partnershipMode,
+        userName: session.displayName,
+        jobId: job.jobId,
+        onProgress: msg => {
+          broadcast('log', { jobId: job.jobId, owner: session.username, type: 'info', msg });
+          broadcast('pusher_progress', { jobId: job.jobId, owner: session.username, msg });
+        }
+      })
+        .then(resData => broadcast('pusher_done', { ...resData, jobId: job.jobId, owner: session.username }))
+        .catch(err => broadcast('pusher_done', { ok: false, jobId: job.jobId, owner: session.username, error: err.message }))
+        .finally(() => finishJob(job.jobId));
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/pusher/auto-run') {
+      const body = await readJsonBody(req);
+      const rs = loadRulesStore();
+      const curSched = rs.schedules.pusherAuto || {};
+      const accounts = body.accounts || curSched.accounts || 'ALL';
+      const targetLiveAds = body.targetLiveAds || curSched.targetLiveAds || 6;
+      const partnershipMode = (body.partnershipMode || curSched.partnershipMode || 'block') === 'template' ? 'template' : 'block';
+      const job = registerJob({ owner: session.username, task: 'Auto-Push Run', accounts: Array.isArray(accounts) ? accounts : [accounts] });
+      sendJson(res, 202, { ok: true, started: true, jobId: job.jobId });
+      runAutoPusherCycle({
+        accounts,
+        targetLiveAds,
+        partnershipMode,
+        userName: `Manual Auto-Push (${session.displayName})`,
+        source: `manual:${session.displayName}`,
+        jobId: job.jobId,
+        onProgress: msg => {
+          broadcast('log', { jobId: job.jobId, owner: session.username, type: 'info', msg });
+          broadcast('pusher_progress', { jobId: job.jobId, owner: session.username, msg });
+        }
+      })
+        .then(out => broadcast('pusher_done', { ...out, jobId: job.jobId, owner: session.username }))
+        .catch(err => broadcast('pusher_done', { ok: false, jobId: job.jobId, owner: session.username, error: err.message }))
+        .finally(() => finishJob(job.jobId));
+      return;
+    }
+
+    // ── MAINTENANCE TOOLS ──
+    if (req.method === 'POST' && pathname === '/api/tools/audit-catalog') {
+      const audit = await auditCatalogAdSets();
+      return sendJson(res, 200, audit);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/tools/free-quota') {
+      if (!requireAdmin()) return;
+      const body = await readJsonBody(req);
+      const name = String(body.account || '').trim().toUpperCase();
+      const st = loadStore();
+      const acct = st.accounts[name];
+      if (!acct) return sendJson(res, 404, { ok: false, error: `Account not found: ${name}` });
+      const deletedCount = await freeAccountQuota(acct, parseInt(body.count, 10) || 10);
+      appendTeamActivity({ user: session.displayName, module: 'Quota Cleanup', account: name, summary: `Deleted ${deletedCount} oldest paused ads` });
+      return sendJson(res, 200, { ok: true, account: name, deletedCount });
+    }
+
+    // ── RULES ENGINE & AUTOMATION ROUTES ──
+    if (req.method === 'GET' && pathname === '/api/rules/state') {
+      return sendJson(res, 200, getRulesStatePayload());
+    }
+
+    if (req.method === 'PUT' && pathname === '/api/rules/config') {
+      if (!requireAdmin()) return;
+      const body = await readJsonBody(req);
+      const rs = loadRulesStore();
+      if (body.reset) {
+        rs.config = { ...DEFAULT_RULES_CONFIG };
+      } else {
+        rs.config = { ...DEFAULT_RULES_CONFIG, ...rs.config, ...(body.config || {}) };
+      }
+      saveRulesStore(rs);
+      appendTeamActivity({ user: session.displayName, module: 'Rules Config', account: 'ALL', summary: 'Updated Rule Thresholds' });
+      return sendJson(res, 200, { ok: true, config: rs.config });
+    }
+
+    if (req.method === 'PUT' && pathname === '/api/rules/budget-config') {
+      if (!requireAdmin()) return;
+      const body = await readJsonBody(req);
+      const rs = loadRulesStore();
+      if (Array.isArray(body.hourlyBudgetConfig) && body.hourlyBudgetConfig.length === 24) {
+        rs.hourlyBudgetConfig = body.hourlyBudgetConfig.map((row, idx) => ({
+          hour: idx,
+          triggerPct: row.triggerPct === '' || row.triggerPct == null ? null : Number(row.triggerPct),
+          increasePct: row.increasePct === '' || row.increasePct == null ? null : Number(row.increasePct)
+        }));
+        saveRulesStore(rs);
+      }
+      return sendJson(res, 200, { ok: true, hourlyBudgetConfig: rs.hourlyBudgetConfig });
+    }
+
+    if (req.method === 'PUT' && pathname === '/api/rules/schedules') {
+      if (!requireAdmin()) return;
+      const body = await readJsonBody(req);
+      const rs = loadRulesStore();
+      const now = Date.now();
+      if (body.autoApply) {
+        const prev = rs.schedules.autoApply;
+        const enabled = !!body.autoApply.enabled;
+        const intervalMin = Math.max(5, parseInt(body.autoApply.intervalMin || prev.intervalMin || 30, 10));
+        rs.schedules.autoApply = {
+          ...prev,
+          enabled,
+          intervalMin,
+          nextRunAt: enabled ? new Date(now + intervalMin * 60 * 1000).toISOString() : null
+        };
+      }
+      if (body.budgetAuto) {
+        const prev = rs.schedules.budgetAuto;
+        const enabled = !!body.budgetAuto.enabled;
+        rs.schedules.budgetAuto = {
+          ...prev,
+          enabled,
+          nextRunAt: enabled ? new Date(now + 3 * 3600 * 1000).toISOString() : null
+        };
+      }
+      if (body.nightlyCut) {
+        const prev = rs.schedules.nightlyCut;
+        const enabled = !!body.nightlyCut.enabled;
+        rs.schedules.nightlyCut = {
+          ...prev,
+          enabled,
+          hour: body.nightlyCut.hour != null ? parseInt(body.nightlyCut.hour, 10) : (prev.hour ?? 23),
+          minute: body.nightlyCut.minute != null ? parseInt(body.nightlyCut.minute, 10) : (prev.minute ?? 30)
+        };
+      }
+      if (body.pusherAuto) {
+        const prev = rs.schedules.pusherAuto || {};
+        const inc = body.pusherAuto;
+        const enabled = inc.enabled !== undefined ? !!inc.enabled : !!prev.enabled;
+        const mode = inc.mode === 'interval' ? 'interval' : (inc.mode === 'hours' ? 'hours' : (prev.mode || 'hours'));
+        let hours = prev.hours || [0, 9, 14];
+        if (inc.hours !== undefined) {
+          const parsedHrs = (Array.isArray(inc.hours) ? inc.hours : String(inc.hours).split(/[,;\s]+/))
+            .map(x => parseInt(x, 10))
+            .filter(x => Number.isInteger(x) && x >= 0 && x <= 23);
+          if (parsedHrs.length) hours = Array.from(new Set(parsedHrs)).sort((a, b) => a - b);
+        }
+        const intervalMin = Math.max(15, parseInt(inc.intervalMin || prev.intervalMin || 180, 10) || 180);
+        const targetLiveAds = Math.max(1, Math.min(20, parseInt(inc.targetLiveAds || prev.targetLiveAds || 6, 10) || 6));
+        const accounts = inc.accounts !== undefined ? String(inc.accounts || 'ALL').trim() : (prev.accounts || 'ALL');
+        const partnershipMode = inc.partnershipMode === 'template' ? 'template' : (inc.partnershipMode === 'block' ? 'block' : (prev.partnershipMode || 'block'));
+        rs.schedules.pusherAuto = {
+          ...prev,
+          enabled,
+          mode,
+          hours,
+          intervalMin,
+          accounts,
+          targetLiveAds,
+          partnershipMode
+        };
+        rs.schedules.pusherAuto.nextRunAt = computeNextPusherRunIso(rs.schedules.pusherAuto, now);
+      }
+      saveRulesStore(rs);
+      return sendJson(res, 200, { ok: true, schedules: rs.schedules });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/rules/dry-run') {
+      const st = getRulesStatePayload();
+      if (st.isRulesRunning) return sendJson(res, 409, { ok: false, error: `Already running: ${st.currentTaskName}` });
+      sendJson(res, 202, { ok: true, started: true });
+      runRulesDryRun(`manual:${session.displayName}`).catch(err => broadcast('rules_done', { ok: false, error: err.message }));
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/rules/apply-now') {
+      const st = getRulesStatePayload();
+      if (st.isRulesRunning) return sendJson(res, 409, { ok: false, error: `Already running: ${st.currentTaskName}` });
+      sendJson(res, 202, { ok: true, started: true });
+      runRulesApplyNow(`manual:${session.displayName}`).catch(err => broadcast('rules_done', { ok: false, error: err.message }));
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/rules/apply-selected') {
+      const st = getRulesStatePayload();
+      if (st.isRulesRunning) return sendJson(res, 409, { ok: false, error: `Already running: ${st.currentTaskName}` });
+      const body = await readJsonBody(req);
+      const uids = Array.isArray(body.uids) ? body.uids : [];
+      if (!uids.length) return sendJson(res, 400, { ok: false, error: 'No suggestions ticked.' });
+      sendJson(res, 202, { ok: true, started: true });
+      applySelectedSuggestions(uids).catch(err => broadcast('rules_done', { ok: false, error: err.message }));
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/rules/budget/dry-run') {
+      const st = getRulesStatePayload();
+      if (st.isRulesRunning) return sendJson(res, 409, { ok: false, error: `Already running: ${st.currentTaskName}` });
+      sendJson(res, 202, { ok: true, started: true });
+      runBudgetJob({ apply: false, source: `manual:${session.displayName}` }).catch(err => broadcast('rules_done', { ok: false, error: err.message }));
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/rules/budget/apply') {
+      const st = getRulesStatePayload();
+      if (st.isRulesRunning) return sendJson(res, 409, { ok: false, error: `Already running: ${st.currentTaskName}` });
+      sendJson(res, 202, { ok: true, started: true });
+      runBudgetJob({ apply: true, source: `manual:${session.displayName}` }).catch(err => broadcast('rules_done', { ok: false, error: err.message }));
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/rules/nightly/dry-run') {
+      const st = getRulesStatePayload();
+      if (st.isRulesRunning) return sendJson(res, 409, { ok: false, error: `Already running: ${st.currentTaskName}` });
+      sendJson(res, 202, { ok: true, started: true });
+      runNightlyBudgetJob({ apply: false, source: `manual:${session.displayName}` }).catch(err => broadcast('rules_done', { ok: false, error: err.message }));
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/rules/nightly/apply') {
+      const st = getRulesStatePayload();
+      if (st.isRulesRunning) return sendJson(res, 409, { ok: false, error: `Already running: ${st.currentTaskName}` });
+      sendJson(res, 202, { ok: true, started: true });
+      runNightlyBudgetJob({ apply: true, source: `manual:${session.displayName}` }).catch(err => broadcast('rules_done', { ok: false, error: err.message }));
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/rules/dashboard/refresh') {
+      const st = getRulesStatePayload();
+      if (st.isRulesRunning) return sendJson(res, 409, { ok: false, error: `Already running: ${st.currentTaskName}` });
+      sendJson(res, 202, { ok: true, started: true });
+      refreshStateDashboard().catch(err => broadcast('rules_done', { ok: false, error: err.message }));
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/rules/conversions') {
+      const rows = await listCustomConversions();
+      return sendJson(res, 200, { ok: true, conversions: rows });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/rules/reset-state') {
+      if (!requireAdmin()) return;
+      return sendJson(res, 200, resetStoredRulesState());
+    }
+
+    if (req.method === 'POST' && pathname === '/api/rules/clear-logs') {
+      if (!requireAdmin()) return;
+      const body = await readJsonBody(req).catch(() => ({}));
+      return sendJson(res, 200, clearAutomationLogs((body && body.scope) || 'all'));
+    }
+
+    if (req.method === 'POST' && pathname === '/api/rules/stop') {
+      return sendJson(res, 200, requestRulesStop());
+    }
+
+    sendJson(res, 404, { ok: false, error: 'Not found' });
+  } catch (err) {
+    sendJson(res, 500, { ok: false, error: err.message || String(err) });
+  }
+});
+
+server.requestTimeout = 0;
+server.headersTimeout = 0;
+
+server.listen(PORT, HOST, () => {
+  setPusherAutoRunner(async (sched, source) => {
+    const job = registerJob({ owner: 'scheduler', task: 'Auto-Push Timer', accounts: ['ALL'] });
+    broadcast('log', { jobId: job.jobId, type: 'info', msg: `⏰ Auto Ad Pusher triggered (${source})...` });
+    try {
+      const out = await runAutoPusherCycle({
+        accounts: sched.accounts || 'ALL',
+        targetLiveAds: sched.targetLiveAds || 6,
+        partnershipMode: sched.partnershipMode || 'block',
+        userName: 'Auto-Push Timer',
+        source: source || 'scheduler',
+        jobId: job.jobId,
+        onProgress: msg => broadcast('log', { jobId: job.jobId, type: 'info', msg })
+      });
+      broadcast('log', { jobId: job.jobId, type: 'success', msg: `⏰ Auto-Push finished: ${out.summary}` });
+      broadcast('pusher_done', { ...out, jobId: job.jobId, auto: true });
+      return out;
+    } finally {
+      finishJob(job.jobId);
+    }
+  });
+  startRulesScheduler(broadcast);
+  console.log(`\n🚀 Meta Unified Studio running at: http://localhost:${PORT}`);
+  console.log(`   Multi-user Locks, Per-Account API Counter & Rules Auto-Pilot active.`);
+  console.log(`   Credentials & Ad Account configs are loaded from .env (see .env.example).\n`);
+});

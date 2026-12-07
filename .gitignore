@@ -1,0 +1,16 @@
+# Environment variables & secrets
+.env
+.env.*
+!.env.example
+
+# Local runtime state, credentials, logs, and uploads
+data/
+uploads/
+
+# Dependencies, archives, OS & editor files
+node_modules/
+*.log
+*.tmp
+*.zip
+.DS_Store
+Thumbs.db

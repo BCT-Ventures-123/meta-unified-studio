@@ -1,0 +1,1436 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Meta Unified Studio</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: { sans: ['Inter', 'system-ui', 'sans-serif'] }
+        }
+      }
+    };
+  </script>
+  <style>
+    body { background-color: #F8FAFC; color: #0F172A; font-family: 'Inter', system-ui, sans-serif; }
+    .thin-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+    .thin-scroll::-webkit-scrollbar-track { background: #F1F5F9; }
+    .thin-scroll::-webkit-scrollbar-thumb { background: #CBD5E1; border-radius: 9999px; }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- ══════════════════════════════════════════════════════════════════════════
+       LOGIN SCREEN (GCP TEAM GATE)
+       ══════════════════════════════════════════════════════════════════════════ -->
+  <div id="loginScreen" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-slate-200 p-7 space-y-5">
+      <div class="flex items-center gap-3">
+        <div class="w-11 h-11 rounded-2xl bg-[#1877F2] text-white flex items-center justify-center shadow-sm">
+          <i data-lucide="layers" class="w-6 h-6"></i>
+        </div>
+        <div>
+          <h1 class="text-lg font-bold text-slate-900">Meta Unified Studio</h1>
+          <p class="text-xs text-slate-500">Team Ads Workspace &bull; Multi-Account Control</p>
+        </div>
+      </div>
+
+      <div id="defaultSetupNotice" class="hidden rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs text-amber-900">
+        <strong>First-time setup:</strong> Sign in with the admin credentials configured in your <code>.env</code> file (<code>DEFAULT_ADMIN_USER</code> / <code>DEFAULT_USER_PASS</code>). You can add team members later in <strong>Settings → Team &amp; API Limits</strong>.
+      </div>
+
+      <form id="loginForm" onsubmit="submitLogin(event)" class="space-y-4">
+        <div>
+          <label class="block text-xs font-semibold text-slate-700 mb-1">Username</label>
+          <input id="loginUsername" type="text" required autocomplete="username" placeholder="username" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm outline-none focus:border-[#1877F2] focus:ring-2 focus:ring-blue-100" />
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-700 mb-1">Password / PIN</label>
+          <input id="loginPassword" type="password" required autocomplete="current-password" placeholder="••••" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm outline-none focus:border-[#1877F2] focus:ring-2 focus:ring-blue-100" />
+        </div>
+        <p id="loginError" class="hidden text-xs font-semibold text-rose-600"></p>
+        <button type="submit" id="btnLoginSubmit" class="w-full py-2.5 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-sm font-semibold shadow-sm transition">
+          Sign In to Workspace
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ══════════════════════════════════════════════════════════════════════════
+       APP SHELL
+       ══════════════════════════════════════════════════════════════════════════ -->
+  <div id="appShell" class="hidden min-h-screen flex flex-col">
+
+    <!-- STICKY TOP HEADER -->
+    <header class="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200 shadow-sm">
+      <div class="max-w-[1520px] mx-auto px-4 sm:px-6 py-2.5 space-y-2.5">
+
+        <!-- ROW 1: BRAND + 4 MODE PILLS + USER & SETTINGS -->
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex items-center gap-3">
+            <div class="w-9 h-9 rounded-xl bg-[#1877F2] text-white flex items-center justify-center shadow-sm shrink-0">
+              <i data-lucide="zap" class="w-5 h-5"></i>
+            </div>
+            <div>
+              <div class="flex items-center gap-2">
+                <span class="text-sm sm:text-base font-bold text-slate-900 tracking-tight">Meta Unified Studio</span>
+                <span id="globalStatusPill" class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">Ready</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 4 CLEAR MODE PILLS -->
+          <nav class="flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200 flex-wrap">
+            <button onclick="switchMode('launch')" id="modeBtn-launch" class="mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition">
+              <i data-lucide="rocket" class="w-3.5 h-3.5 text-[#1877F2]"></i>
+              <span>Launch</span>
+            </button>
+            <button onclick="switchMode('panel')" id="modeBtn-panel" class="mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition">
+              <i data-lucide="sliders-horizontal" class="w-3.5 h-3.5 text-indigo-600"></i>
+              <span>Panel Control</span>
+            </button>
+            <button onclick="switchMode('analyzer')" id="modeBtn-analyzer" class="mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition">
+              <i data-lucide="bar-chart-3" class="w-3.5 h-3.5 text-emerald-600"></i>
+              <span>Analyzer &amp; Pusher</span>
+            </button>
+            <button onclick="switchMode('rules')" id="modeBtn-rules" class="mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition">
+              <i data-lucide="shield-alert" class="w-3.5 h-3.5 text-amber-600"></i>
+              <span>Rules &amp; Auto-Pilot</span>
+              <span id="navRulesAutoDot" class="hidden w-2 h-2 rounded-full bg-emerald-500"></span>
+              <span id="navRulesBadge" class="hidden px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">0</span>
+            </button>
+          </nav>
+
+          <!-- RIGHT CONTROLS: ACTIVITY LOGS + SETTINGS + USER/ADMIN LOCK -->
+          <div class="flex items-center gap-2 flex-wrap">
+            <button onclick="toggleActivityDrawer()" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 transition">
+              <i data-lucide="terminal" class="w-3.5 h-3.5"></i>
+              <span>Logs</span>
+            </button>
+            <button onclick="openSettingsModal('accounts')" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 transition">
+              <i data-lucide="settings" class="w-3.5 h-3.5"></i>
+              <span>Settings</span>
+            </button>
+            <button onclick="handleAdminLockClick()" id="btnAdminBadge" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition">
+              <i data-lucide="lock" class="w-3.5 h-3.5"></i>
+              <span id="userBadgeText">User</span>
+            </button>
+            <button onclick="stopMyActiveJobs()" id="btnHeaderStop" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 transition" title="Stop my running job">
+              <i data-lucide="octagon-alert" class="w-3.5 h-3.5"></i>
+              <span>Stop</span>
+            </button>
+            <button onclick="logoutUser()" class="p-1.5 rounded-xl text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition" title="Sign out">
+              <i data-lucide="log-out" class="w-4 h-4"></i>
+            </button>
+          </div>
+        </div>
+
+        <!-- ROW 2: SHARED PER-ACCOUNT LIVE API COUNTER & VISIBLE TEAM LOCKS -->
+        <div class="flex items-center gap-2 overflow-x-auto thin-scroll pb-0.5" id="accountMeterStrip">
+          <!-- Populated dynamically by renderAccountMeterStrip() -->
+        </div>
+      </div>
+    </header>
+
+    <!-- INLINE LIVE PROGRESS BANNER (SHOWN WHEN ANY TASK IS RUNNING OR ERROR OCCURS) -->
+    <div id="liveBannerWrap" class="hidden max-w-[1520px] w-full mx-auto px-4 sm:px-6 pt-3">
+      <div class="bg-white rounded-xl border border-slate-200 px-4 py-2.5 shadow-sm flex items-center gap-3">
+        <span class="w-2.5 h-2.5 rounded-full bg-[#1877F2] animate-ping shrink-0"></span>
+        <div class="flex-1 min-w-0">
+          <div class="flex items-center justify-between text-xs mb-1">
+            <span id="liveBannerLabel" class="font-semibold text-slate-800 truncate">Working...</span>
+            <span id="liveBannerPct" class="font-bold text-[#1877F2]">0%</span>
+          </div>
+          <div class="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
+            <div id="liveBannerBar" class="h-full bg-[#1877F2] transition-all duration-300" style="width: 0%"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="errorAlertBanner" class="hidden max-w-[1520px] w-full mx-auto px-4 sm:px-6 pt-3">
+      <div class="rounded-xl bg-rose-50 border border-rose-200 p-3 flex items-start gap-2.5">
+        <i data-lucide="alert-triangle" class="w-4 h-4 text-rose-600 shrink-0 mt-0.5"></i>
+        <p id="errorAlertText" class="flex-1 text-xs text-rose-800 font-medium break-words"></p>
+        <button onclick="hideErrorBanner()" class="text-rose-500 hover:text-rose-700"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+    </div>
+
+    <!-- TOP POPUP FOR API-LIMITED ACCOUNTS (OTHER ACCOUNTS REMAIN USABLE) -->
+    <div id="rateLimitPopup" class="hidden max-w-[1520px] w-full mx-auto px-4 sm:px-6 pt-3">
+      <div class="rounded-2xl bg-amber-50 border-2 border-amber-300 p-4 shadow-md flex flex-wrap items-start justify-between gap-3">
+        <div class="flex items-start gap-3 flex-1 min-w-[260px]">
+          <div class="w-9 h-9 rounded-xl bg-amber-200/80 text-amber-900 flex items-center justify-center shrink-0">
+            <i data-lucide="clock-alert" class="w-5 h-5"></i>
+          </div>
+          <div class="space-y-1.5 flex-1">
+            <p class="text-xs sm:text-sm font-bold text-amber-950" id="rateLimitPopupTitle">Some accounts hit Meta API limit — other accounts loaded cleanly</p>
+            <p class="text-xs text-amber-900">You can continue working with the loaded accounts below right now. Retry the limited account(s) after their cooldown finishes:</p>
+            <div id="rateLimitPopupList" class="flex flex-wrap gap-2 pt-1"></div>
+          </div>
+        </div>
+        <button onclick="hideRateLimitPopup()" class="p-1 rounded-lg text-amber-700 hover:bg-amber-200/60" title="Dismiss">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+    </div>
+
+    <!-- FULL-SCREEN LOADING OVERLAY (PREVENTS DOUBLE-CLICKS & SHOWS LIVE PROGRESS) -->
+    <div id="loadingOverlay" class="hidden fixed inset-0 z-[90] bg-slate-900/40 backdrop-blur-[2px] flex items-center justify-center p-4">
+      <div class="w-full max-w-sm bg-white rounded-3xl shadow-2xl border border-slate-200 p-6 text-center space-y-3">
+        <div class="mx-auto w-12 h-12 rounded-full border-4 border-blue-100 border-t-[#1877F2] animate-spin"></div>
+        <h3 id="loadingOverlayTitle" class="text-sm font-bold text-slate-900">Loading Live Data...</h3>
+        <p id="loadingOverlaySub" class="text-xs text-slate-500">Fetching healthy Meta accounts in parallel. Please wait — do not click again.</p>
+        <p id="loadingOverlayTimer" class="text-[11px] font-bold text-[#1877F2]">Elapsed: 0s</p>
+      </div>
+    </div>
+
+    <!-- FLOATING TOAST NOTIFICATIONS (ABOVE ALL MODALS) -->
+    <div id="toastContainer" class="fixed top-4 right-4 z-[95] space-y-2 max-w-sm w-full pointer-events-none px-4 sm:px-0"></div>
+
+    <!-- MAIN CONTENT -->
+    <main class="flex-1 max-w-[1520px] w-full mx-auto px-4 sm:px-6 py-5 space-y-5">
+
+      <!-- ══════════════════════════════════════════════════════════════════════
+           MODE 1: LAUNCH (CAMPAIGN STUDIO)
+           ══════════════════════════════════════════════════════════════════════ -->
+      <section id="view-launch" class="space-y-5">
+        <div class="flex flex-wrap items-center justify-between gap-3 bg-white rounded-2xl border border-slate-200 px-5 py-3.5 shadow-sm">
+          <div>
+            <h2 class="text-sm sm:text-base font-bold text-slate-900">Campaign Launch Studio</h2>
+            <p class="text-xs text-slate-500">Build campaigns step-by-step, stage in Queue, validate creatives, and launch across accounts.</p>
+          </div>
+          <div class="flex items-center gap-2 flex-wrap">
+            <button onclick="handleValidateAll()" id="btnValidate" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white text-slate-700 border border-slate-300 hover:bg-slate-50 transition shadow-sm">
+              <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-600"></i>
+              <span>Validate Selected</span>
+            </button>
+            <button onclick="openConfirmLaunchModal()" id="btnLaunch" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-[#1877F2] text-white hover:bg-[#166FE5] transition shadow-sm">
+              <i data-lucide="send" class="w-4 h-4"></i>
+              <span>Launch Selected</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+          <!-- LEFT: GUIDED BUILDER -->
+          <div class="xl:col-span-5 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            <div class="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
+              <h3 id="builderHeading" class="text-sm font-bold text-slate-900">Guided Campaign Builder</h3>
+              <button onclick="resetBuilderForm()" class="text-xs font-medium text-slate-500 hover:text-slate-800 px-2 py-1 rounded-lg hover:bg-slate-200/60">Reset</button>
+            </div>
+
+            <div class="p-5 space-y-4">
+              <!-- Live Auto-Name Preview -->
+              <div class="rounded-xl bg-blue-50/80 border border-blue-200 p-3">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-[11px] font-bold uppercase tracking-wider text-[#1877F2]">Live Name Preview</span>
+                  <span id="previewBudgetTag" class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-white text-slate-700 border border-slate-200">ABO &bull; ₹500/day</span>
+                </div>
+                <p id="previewCampName" class="mt-1 text-sm font-bold text-slate-900">AT APTS Camp 1 IG1 ABO</p>
+                <div id="previewAdsetNames" class="mt-1.5 flex flex-wrap gap-1.5"></div>
+              </div>
+
+              <!-- Step 1 -->
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Meta Ad Account</label>
+                  <select id="fAccount" onchange="onBuilderAccountChange()" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-[#1877F2]"></select>
+                  <p id="fAccountPixelHint" class="mt-1 text-[11px] text-slate-500 truncate"></p>
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Product</label>
+                  <select id="fProduct" onchange="onBuilderProductChange()" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-[#1877F2]">
+                    <option value="AT">AT (Arjuna Tea)</option>
+                    <option value="MT">MT (Milk Tea)</option>
+                  </select>
+                </div>
+                <div>
+                  <div class="flex items-center justify-between mb-1">
+                    <label class="text-xs font-semibold text-slate-700">State / Cluster</label>
+                    <button type="button" onclick="openSettingsModal('locations')" class="text-[11px] font-semibold text-[#1877F2] hover:underline">+ Custom</button>
+                  </div>
+                  <select id="fState" onchange="onBuilderStateChange()" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-[#1877F2]"></select>
+                  <p id="fStateDetailsHint" class="mt-1 text-[11px] text-slate-500 truncate"></p>
+                </div>
+                <div class="grid grid-cols-2 gap-2">
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1">Budget Mode</label>
+                    <select id="fBudgetMode" onchange="updateNamePreview()" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-sm outline-none">
+                      <option value="ABO">ABO</option>
+                      <option value="CBO">CBO</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1">Camp #</label>
+                    <select id="fCampNum" onchange="updateNamePreview()" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-sm outline-none">
+                      <option value="Camp 1">Camp 1</option>
+                      <option value="Camp 2">Camp 2</option>
+                      <option value="Camp 3">Camp 3</option>
+                      <option value="Camp 4">Camp 4</option>
+                      <option value="Camp 5">Camp 5</option>
+                      <option value="Camp 6">Camp 6</option>
+                      <option value="Camp 7">Camp 7</option>
+                      <option value="Camp 8">Camp 8</option>
+                      <option value="Camp 9">Camp 9</option>
+                      <option value="Camp 10">Camp 10</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <label class="flex items-center justify-between text-xs font-semibold text-slate-700 mb-1">
+                  <span>IG Detailed Targeting Preset</span>
+                  <span id="fIgKeywordCount" class="text-[11px] font-normal text-slate-500"></span>
+                </label>
+                <select id="fIG" onchange="onBuilderIGChange()" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-[#1877F2]"></select>
+                <p id="fIgKeywordsPreview" class="mt-1 text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 line-clamp-2"></p>
+              </div>
+
+              <!-- Step 2: Ad Sets -->
+              <div class="pt-2 border-t border-slate-200 space-y-2.5">
+                <div id="duplicateCampaignBanner" class="hidden rounded-xl border border-indigo-200 bg-indigo-50/90 p-2.5 space-y-2 text-xs">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span id="dupBannerText" class="font-bold text-indigo-800">Duplicating Campaign — Ad Sets Preserved (Edit Campaign details only)</span>
+                    <div class="flex items-center gap-1.5">
+                      <button type="button" onclick="toggleAdSetsLock()" id="btnToggleAdSetLock" class="px-2 py-0.5 rounded-lg bg-white border border-indigo-200 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100">Unlock Ad Sets</button>
+                      <button type="button" onclick="openMultiCloneModal()" class="px-2 py-0.5 rounded-lg bg-indigo-600 text-white text-[11px] font-semibold hover:bg-indigo-700">Multi-Clone...</button>
+                      <button type="button" onclick="cancelDuplicateMode()" class="px-2 py-0.5 rounded-lg bg-white border border-slate-200 text-[11px] font-semibold text-slate-600 hover:bg-slate-100">Reset</button>
+                    </div>
+                  </div>
+                  <label class="inline-flex items-center gap-1.5 text-[11px] text-indigo-900 cursor-pointer">
+                    <input type="checkbox" id="fDupKeepUrl" checked class="rounded border-indigo-300" />
+                    <span>Keep copied Destination URL when switching Account</span>
+                  </label>
+                </div>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="text-xs font-bold uppercase tracking-wider text-slate-600">Ad Sets &amp; Drive Creatives</span>
+                  <div id="builderAdsetCountControls" class="flex items-center gap-2">
+                    <button type="button" onclick="rescanDriveQuick()" id="btnQuickRescanDrive" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200" title="Refresh Drive folders">
+                      <i data-lucide="refresh-cw" class="w-3 h-3"></i>
+                      <span>Drive</span>
+                    </button>
+                    <input type="number" id="fAdsetCount" min="1" value="2" onchange="setBuilderAdSetCount(this.value)" class="w-14 rounded-lg border border-slate-300 px-2 py-1 text-xs font-semibold text-center" />
+                    <button type="button" onclick="addBuilderAdSet()" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-blue-50 text-[#1877F2] hover:bg-blue-100">
+                      <i data-lucide="plus" class="w-3.5 h-3.5"></i>
+                      <span>Add</span>
+                    </button>
+                  </div>
+                </div>
+                <div id="builderAdSetsContainer" class="space-y-2.5"></div>
+              </div>
+
+              <!-- Step 3: Budget & Delivery -->
+              <div class="pt-2 border-t border-slate-200 space-y-3">
+                <div class="grid grid-cols-3 gap-2.5">
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1">Budget (₹)</label>
+                    <input type="number" id="fBudget" value="500" min="100" step="50" oninput="updateNamePreview()" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none" />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1">Bid Strategy</label>
+                    <select id="fBidStrategy" onchange="onBidStrategyChange()" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-sm outline-none">
+                      <option value="Cost Cap">Cost Cap</option>
+                      <option value="Highest Volume">Highest Volume</option>
+                      <option value="Bid Cap">Bid Cap</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1">Bid (₹)</label>
+                    <input type="number" id="fBid" value="120" min="0" step="5" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none" />
+                  </div>
+                </div>
+
+                <div class="grid grid-cols-3 gap-2.5">
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1">Attribution</label>
+                    <select id="fAttribution" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs outline-none">
+                      <option value="7-1-1">7-1-1</option>
+                      <option value="1-1-1">1-1-1</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1">Value Rule</label>
+                    <select id="fValueRule" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs outline-none"></select>
+                  </div>
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1">Partnership</label>
+                    <select id="fPartnership" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs outline-none">
+                      <option value="Auto">Auto (Policy)</option>
+                      <option value="ON">ON (Sponsor Partnership)</option>
+                      <option value="BOTH">Partnership + Own Page (Both)</option>
+                      <option value="OFF">OFF (Direct Own Page)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1">Placements</label>
+                    <select id="fPlacements" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs outline-none">
+                      <option value="Feed + Story + Reels (Dominant)">Feed + Story + Reels</option>
+                      <option value="Feed + Reels">Feed + Reels</option>
+                      <option value="Feed Only">Feed Only</option>
+                      <option value="Automatic (Advantage+)">Advantage+</option>
+                    </select>
+                  </div>
+                  <div class="grid grid-cols-3 gap-1.5">
+                    <div>
+                      <label class="block text-xs font-semibold text-slate-700 mb-1">Gender</label>
+                      <select id="fGender" class="w-full rounded-xl border border-slate-300 bg-white px-1.5 py-2 text-xs outline-none">
+                        <option value="ALL">ALL</option>
+                        <option value="MALE">M</option>
+                        <option value="FEMALE">F</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label class="block text-xs font-semibold text-slate-700 mb-1">Min</label>
+                      <input type="number" id="fAgeMin" value="24" min="18" max="65" class="w-full rounded-xl border border-slate-300 px-2 py-2 text-xs outline-none" />
+                    </div>
+                    <div>
+                      <label class="block text-xs font-semibold text-slate-700 mb-1">Max</label>
+                      <input type="number" id="fAgeMax" value="64" min="18" max="65" class="w-full rounded-xl border border-slate-300 px-2 py-2 text-xs outline-none" />
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Destination URL</label>
+                  <div class="flex gap-2">
+                    <input type="url" id="fDestUrl" oninput="onDestUrlInput()" placeholder="https://example.com/product" class="flex-1 min-w-0 rounded-xl border border-slate-300 px-3 py-2 text-xs outline-none focus:border-[#1877F2]" />
+                    <button type="button" onclick="verifyBuilderUrl()" id="btnVerifyUrl" class="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 border border-slate-300 hover:bg-slate-200 shrink-0">Verify</button>
+                  </div>
+                  <div id="urlVerifyBadge" class="mt-1 text-[11px] text-slate-500"></div>
+                </div>
+              </div>
+
+              <div class="flex flex-wrap gap-2 pt-1">
+                <button type="button" onclick="saveBuilderToQueue()" id="btnSaveToQueue" class="flex-1 min-w-[140px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold bg-[#1877F2] text-white hover:bg-[#166FE5] shadow-sm transition">
+                  <i data-lucide="plus-circle" class="w-4 h-4"></i>
+                  <span id="btnSaveToQueueText">Add Campaign to Queue</span>
+                </button>
+                <button type="button" onclick="saveBuilderAndDuplicate()" id="btnSaveAndDuplicate" class="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 transition" title="Stage campaign and keep all Ad Sets to clone onto another Account / IG / Budget">
+                  <i data-lucide="copy-plus" class="w-4 h-4"></i>
+                  <span>Add &amp; Duplicate</span>
+                </button>
+                <button type="button" onclick="cancelEditQueue()" id="btnCancelEdit" class="hidden px-4 py-2.5 rounded-xl text-sm font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200">Cancel</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- RIGHT: STAGING QUEUE + LAUNCH HISTORY -->
+          <div class="xl:col-span-7 space-y-5">
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+              <div class="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50/70">
+                <div class="flex items-center gap-2">
+                  <h3 class="text-sm font-bold text-slate-900">Staging Queue</h3>
+                  <div class="inline-flex rounded-lg bg-slate-200/70 p-0.5 text-[11px] font-semibold">
+                    <button onclick="setQueueScope('mine')" id="qScopeMine" class="px-2.5 py-1 rounded-md bg-white text-slate-900 shadow-sm">My Queue</button>
+                    <button onclick="setQueueScope('team')" id="qScopeTeam" class="px-2.5 py-1 rounded-md text-slate-600">All Team</button>
+                  </div>
+                </div>
+                <div class="flex items-center gap-2 text-xs">
+                  <button onclick="toggleSelectAllQueue(true)" class="font-medium text-slate-600 hover:text-slate-900 px-2 py-1 rounded-lg hover:bg-slate-200/60">Select All</button>
+                  <button onclick="toggleSelectAllQueue(false)" class="font-medium text-slate-600 hover:text-slate-900 px-2 py-1 rounded-lg hover:bg-slate-200/60">Unselect</button>
+                  <button onclick="clearCompletedQueue()" class="font-medium text-rose-600 hover:text-rose-700 px-2 py-1 rounded-lg hover:bg-rose-50">Clear Published</button>
+                </div>
+              </div>
+              <div id="stagingQueueContainer" class="p-4 space-y-3 max-h-[560px] overflow-y-auto thin-scroll"></div>
+            </div>
+
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-2.5">
+              <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500">Recent Launches</h3>
+              <div id="launchHistoryContainer" class="space-y-2 max-h-52 overflow-y-auto thin-scroll"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ══════════════════════════════════════════════════════════════════════
+           MODE 2: PANEL CONTROL (Meta Ads Manager-style Hierarchy & Bulk Edit)
+           ══════════════════════════════════════════════════════════════════════ -->
+      <section id="view-panel" class="hidden space-y-4">
+        <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5 flex-wrap">
+              <!-- Meta Ads Manager 3-Tab Hierarchy -->
+              <div class="inline-flex rounded-xl bg-slate-100 p-1 border border-slate-200 text-xs font-semibold">
+                <button onclick="setPanelMode('campaigns')" id="panelSubBtn-campaigns" class="px-3 py-1.5 rounded-lg bg-white text-indigo-700 shadow-sm inline-flex items-center gap-1.5">
+                  <i data-lucide="folder-kanban" class="w-3.5 h-3.5"></i>
+                  <span>Campaigns</span>
+                  <span id="panelTabBadge-campaigns" class="hidden px-1.5 py-0.2 rounded-full text-[10px] bg-indigo-100 text-indigo-700"></span>
+                </button>
+                <button onclick="setPanelMode('adsets')" id="panelSubBtn-adsets" class="px-3 py-1.5 rounded-lg text-slate-600 inline-flex items-center gap-1.5">
+                  <i data-lucide="layers" class="w-3.5 h-3.5"></i>
+                  <span>Ad Sets</span>
+                  <span id="panelTabBadge-adsets" class="hidden px-1.5 py-0.2 rounded-full text-[10px] bg-indigo-100 text-indigo-700"></span>
+                </button>
+                <button onclick="setPanelMode('ads')" id="panelSubBtn-ads" class="px-3 py-1.5 rounded-lg text-slate-600 inline-flex items-center gap-1.5">
+                  <i data-lucide="image" class="w-3.5 h-3.5"></i>
+                  <span>Ads</span>
+                  <span id="panelTabBadge-ads" class="hidden px-1.5 py-0.2 rounded-full text-[10px] bg-indigo-100 text-indigo-700"></span>
+                </button>
+              </div>
+
+              <select id="panelAccountFilter" class="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold outline-none">
+                <option value="ALL">All 8 Accounts</option>
+              </select>
+
+              <label class="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer">
+                <input type="checkbox" id="panelIncludePaused" onchange="renderPanelTable()" class="rounded border-slate-300" />
+                <span>Include Paused</span>
+              </label>
+
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <select id="panelDatePreset" onchange="onPanelDatePresetChange()" class="rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold outline-none" title="Date range for Spend, Sales &amp; CPT">
+                  <option value="today">Today</option>
+                  <option value="yesterday">Yesterday</option>
+                  <option value="last_3d">Last 3 Days</option>
+                  <option value="last_7d">Last 7 Days</option>
+                  <option value="last_14d">Last 14 Days</option>
+                  <option value="last_30d">Last 30 Days</option>
+                  <option value="this_month">This Month</option>
+                  <option value="maximum">Lifetime (Max)</option>
+                  <option value="custom">Custom Dates...</option>
+                </select>
+                <div id="panelDateCustomWrap" class="hidden inline-flex items-center gap-1">
+                  <input id="panelDateSince" type="date" class="rounded-lg border border-slate-300 px-2 py-1 text-xs" />
+                  <span class="text-slate-400 text-xs">–</span>
+                  <input id="panelDateUntil" type="date" class="rounded-lg border border-slate-300 px-2 py-1 text-xs" />
+                  <button onclick="loadPanelData()" class="px-2 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-semibold">Go</button>
+                </div>
+              </div>
+
+              <div class="relative flex items-center">
+                <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none"></i>
+                <input id="panelSearch" type="text" oninput="renderPanelTable()" onkeydown="if (event.key === 'Enter') handlePanelSearchEnter()" placeholder="Search name, Campaign ID, Ad Set ID..." class="w-60 sm:w-68 rounded-xl border border-slate-300 pl-8 pr-16 py-1.5 text-xs outline-none focus:border-indigo-500" />
+                <button id="panelSearchClear" onclick="clearPanelSearch()" class="hidden absolute right-12 text-slate-400 hover:text-slate-700 text-xs px-1" title="Clear search">✕</button>
+                <button onclick="lookupPanelIdFromSearch()" class="absolute right-1.5 px-2 py-0.5 rounded-lg bg-slate-100 hover:bg-indigo-50 text-[10px] font-bold text-slate-700 hover:text-indigo-700 border border-slate-200" title="Look up Campaign ID / Ad Set ID directly on Meta">Find ID</button>
+              </div>
+            </div>
+
+            <div class="flex items-center gap-2 flex-wrap">
+              <button onclick="drillPanelSelected()" id="btnPanelDrill" class="hidden inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 transition">
+                <span id="btnPanelDrillLabel">View Ad Sets →</span>
+              </button>
+              <button onclick="loadPanelData()" id="btnPanelLoad" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 transition">
+                <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+                <span>Load Live</span>
+              </button>
+              <button onclick="pushPanelSelected()" id="btnPanelPush" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700 transition shadow-sm">
+                <i data-lucide="upload-cloud" class="w-3.5 h-3.5"></i>
+                <span id="btnPanelPushLabel">Push Edits</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- SORT & PERFORMANCE FILTERS -->
+          <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 text-[11px]">
+            <div class="inline-flex items-center gap-1">
+              <span class="font-bold text-slate-500">Sort:</span>
+              <select id="panelSortBy" onchange="setPanelSort(this.value)" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 outline-none">
+                <option value="account_series" selected>Account Series (MA1–4 → FA1–5)</option>
+                <option value="spend_desc">Spend: Highest → Lowest</option>
+                <option value="spend_asc">Spend: Lowest → Highest</option>
+                <option value="sales_desc">Sales: Highest → Lowest</option>
+                <option value="sales_asc">Sales: Lowest → Highest</option>
+                <option value="cpt_desc">CPT: Highest → Lowest</option>
+                <option value="cpt_asc">CPT: Lowest → Highest</option>
+              </select>
+            </div>
+
+            <div class="inline-flex items-center gap-1">
+              <span class="font-bold text-slate-500">Status:</span>
+              <select id="panelStatusFilter" onchange="renderPanelTable()" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 outline-none">
+                <option value="ALL">All Loaded</option>
+                <option value="ACTIVE">ACTIVE Only</option>
+                <option value="PAUSED">PAUSED Only</option>
+                <option value="ISSUES">Issues / Warning</option>
+              </select>
+            </div>
+
+            <div class="inline-flex items-center gap-1">
+              <span class="font-bold text-slate-500">Filter:</span>
+              <select id="panelMetricPreset" onchange="onPanelMetricPresetChange()" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 outline-none">
+                <option value="all">All Spend &amp; CPT</option>
+                <option value="spend_lt_50">Spend &lt; ₹50</option>
+                <option value="cpt_gt_300">CPT &gt; ₹300</option>
+                <option value="cpt_gt_350">CPT &gt; ₹350</option>
+                <option value="high_spend_nosale">Spend &gt; ₹200 &amp; 0 Sales</option>
+                <option value="custom">Custom Threshold...</option>
+              </select>
+            </div>
+
+            <div id="panelCustomThresholdWrap" class="inline-flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-lg px-2 py-0.5">
+              <span class="text-slate-500">Spend &lt; ₹</span>
+              <input id="panelFilterMaxSpend" type="number" min="0" placeholder="50" oninput="onPanelCustomThresholdInput()" class="w-14 bg-white border border-slate-200 rounded px-1.5 py-0.5 font-semibold outline-none" />
+              <span class="text-slate-500 ml-1">CPT &gt; ₹</span>
+              <input id="panelFilterMinCpt" type="number" min="0" placeholder="300" oninput="onPanelCustomThresholdInput()" class="w-14 bg-white border border-slate-200 rounded px-1.5 py-0.5 font-semibold outline-none" />
+            </div>
+
+            <div class="inline-flex items-center gap-1 flex-wrap">
+              <button onclick="applyPanelFilterPill('active')" class="px-2 py-1 rounded-lg bg-emerald-50 text-emerald-700 font-semibold hover:bg-emerald-100">Active Only</button>
+              <button onclick="applyPanelFilterPill('spend_lt_50')" class="px-2 py-1 rounded-lg bg-sky-50 text-sky-700 font-semibold hover:bg-sky-100">Spend &lt; ₹50</button>
+              <button onclick="applyPanelFilterPill('cpt_gt_300')" class="px-2 py-1 rounded-lg bg-amber-50 text-amber-700 font-semibold hover:bg-amber-100">CPT &gt; ₹300</button>
+              <button onclick="applyPanelFilterPill('cpt_gt_350')" class="px-2 py-1 rounded-lg bg-rose-50 text-rose-700 font-semibold hover:bg-rose-100">CPT &gt; ₹350</button>
+              <button onclick="applyPanelFilterPill('reset')" class="px-2 py-1 rounded-lg bg-slate-100 text-slate-600 font-semibold hover:bg-slate-200">Clear Filters</button>
+            </div>
+          </div>
+
+          <!-- META-STYLE BREADCRUMB & FILTER CHIPS -->
+          <div id="panelBreadcrumbBar" class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs"></div>
+
+          <!-- QUICK BULK ADJUST BAR -->
+          <div class="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100 text-[11px]">
+            <span class="font-bold text-slate-500 mr-1">Quick Adjust (Ticked):</span>
+            <div id="panelQuickBudgetGroup" class="inline-flex flex-wrap items-center gap-1.5">
+              <button onclick="applyPanelQuickAdjust('budget', 'pct', 10)" class="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 font-semibold hover:bg-emerald-100">+10% Budget</button>
+              <button onclick="applyPanelQuickAdjust('budget', 'pct', 20)" class="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 font-semibold hover:bg-emerald-100">+20% Budget</button>
+              <button onclick="applyPanelQuickAdjust('budget', 'flat', 50)" class="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 font-semibold hover:bg-emerald-100">+₹50</button>
+              <button onclick="applyPanelQuickAdjust('budget', 'flat', -50)" class="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-700 font-semibold hover:bg-amber-100">-₹50</button>
+              <div class="inline-flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-lg px-1.5 py-0.5">
+                <select id="panelCustomBudgetOp" class="bg-transparent text-[11px] font-semibold text-slate-700 outline-none">
+                  <option value="pct">+%</option>
+                  <option value="flat">+₹</option>
+                  <option value="set">Set ₹</option>
+                </select>
+                <input id="panelCustomBudgetVal" type="number" placeholder="Amt" class="w-14 bg-white border border-slate-200 rounded px-1.5 py-0.5 text-[11px] font-semibold outline-none" />
+                <button onclick="applyPanelCustomBudget()" class="px-2 py-0.5 rounded bg-indigo-600 text-white font-semibold hover:bg-indigo-700">Apply</button>
+              </div>
+              <span class="text-slate-300">|</span>
+            </div>
+            <div id="panelQuickBidGroup" class="inline-flex flex-wrap items-center gap-1.5">
+              <button onclick="applyPanelQuickAdjust('bid', 'flat', 2)" class="px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 font-semibold hover:bg-blue-100">+₹2 Bid</button>
+              <button onclick="applyPanelQuickAdjust('bid', 'flat', 5)" class="px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 font-semibold hover:bg-blue-100">+₹5 Bid</button>
+              <button onclick="applyPanelQuickAdjust('bid', 'flat', -2)" class="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-700 font-semibold hover:bg-amber-100">-₹2 Bid</button>
+              <span class="text-slate-300">|</span>
+            </div>
+            <button onclick="applyPanelQuickStatus('ACTIVE')" class="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 font-semibold hover:bg-slate-200">Set ACTIVE</button>
+            <button onclick="applyPanelQuickStatus('PAUSED')" class="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 font-semibold hover:bg-rose-100">Set PAUSED</button>
+            <span id="panelMetaSummary" class="ml-auto text-xs font-medium text-slate-500">Click "Load Live" to fetch campaigns</span>
+          </div>
+        </div>
+
+        <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-x-auto thin-scroll">
+          <table class="w-full text-left text-xs">
+            <thead class="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase text-[11px]">
+              <tr id="panelTableHead"></tr>
+            </thead>
+            <tbody id="panelTableBody" class="divide-y divide-slate-100">
+              <tr><td class="p-8 text-center text-slate-400">Select accounts and click <strong>Load Live</strong> to view Campaigns, drill into Ad Sets &amp; Ads, or search by ID.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ══════════════════════════════════════════════════════════════════════
+           MODE 3: ANALYZER & PUSHER (ADSET ANALYSES + AD PUSHER)
+           ══════════════════════════════════════════════════════════════════════ -->
+      <section id="view-analyzer" class="hidden space-y-4">
+        <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
+          <div class="inline-flex rounded-xl bg-slate-100 p-1 border border-slate-200 text-xs font-semibold">
+            <button onclick="setAnalyzerTab('analyze')" id="anaSubBtn-analyze" class="px-3.5 py-1.5 rounded-lg bg-white text-emerald-700 shadow-sm">Adset Analyzer</button>
+            <button onclick="setAnalyzerTab('pusher')" id="anaSubBtn-pusher" class="px-3.5 py-1.5 rounded-lg text-slate-600">Ad Pusher (Top-Up)</button>
+            <button onclick="setAnalyzerTab('logs')" id="anaSubBtn-logs" class="px-3.5 py-1.5 rounded-lg text-slate-600 inline-flex items-center gap-1.5">
+              <span>Analyzer Logs</span>
+              <span id="anaLogsFailBadge" class="hidden px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-600 text-white">0</span>
+            </button>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <select id="anaAccountFilter" class="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold outline-none">
+              <option value="ALL">All 8 Accounts</option>
+            </select>
+
+            <div id="anaControlsAnalyze" class="flex flex-wrap items-center gap-2">
+              <label class="inline-flex items-center gap-1 text-xs text-slate-600">
+                <span>Days ≥</span>
+                <input id="anaMinDays" type="number" value="5" min="1" max="30" class="w-14 rounded-lg border border-slate-300 px-2 py-1 text-xs font-semibold" />
+              </label>
+              <label class="inline-flex items-center gap-1 text-xs text-slate-600">
+                <span>Target CPT ₹</span>
+                <input id="anaTargetCpt" type="number" value="300" min="50" class="w-16 rounded-lg border border-slate-300 px-2 py-1 text-xs font-semibold" />
+              </label>
+              <button onclick="runAnalyzerScan()" id="btnAnaScan" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 transition">
+                <i data-lucide="search" class="w-3.5 h-3.5"></i>
+                <span>Analyze Ad Sets</span>
+              </button>
+              <button onclick="applyAnalyzerSelected()" id="btnAnaApply" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 transition shadow-sm">
+                <i data-lucide="check-check" class="w-3.5 h-3.5"></i>
+                <span>Apply Actions</span>
+              </button>
+            </div>
+
+            <div id="anaControlsPusher" class="hidden flex flex-wrap items-center gap-2">
+              <label class="inline-flex items-center gap-1 text-xs text-slate-600">
+                <span>Target Live Ads</span>
+                <input id="pusherTargetAds" type="number" value="6" min="1" max="15" class="w-14 rounded-lg border border-slate-300 px-2 py-1 text-xs font-semibold" />
+              </label>
+              <label class="inline-flex items-center gap-1 text-xs text-slate-600" title="Partnership ads are blocked by default during top-up pushes">
+                <span>Push Identity</span>
+                <select id="pusherPartnershipMode" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-semibold">
+                  <option value="block" selected>Own Page Only (Block Partnership)</option>
+                  <option value="template">Allow Partnership (Template Only)</option>
+                </select>
+              </label>
+              <button onclick="runPusherScan()" id="btnPusherScan" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 transition">
+                <i data-lucide="scan-line" class="w-3.5 h-3.5"></i>
+                <span>Scan Short Ad Sets</span>
+              </button>
+              <button onclick="applyPusherSelected()" id="btnPusherApply" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-violet-600 text-white hover:bg-violet-700 transition shadow-sm">
+                <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
+                <span>Push Top-Up Ads</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- SUBTAB A: ADSET ANALYZER -->
+        <div id="anaPanel-analyze" class="space-y-3">
+          <div id="anaFilterBar" class="flex flex-wrap items-center justify-between gap-2.5 bg-white rounded-xl border border-slate-200 px-4 py-2.5 text-xs">
+            <div class="flex items-center gap-1.5 flex-wrap" id="anaCategoryChips">
+              <span class="text-slate-400 font-medium">Run <strong>Analyze Ad Sets</strong> to load suggestions</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <select id="anaStateFilter" onchange="setAnalyzerStateFilter(this.value)" title="Filter Relaunch / Analyzer rows by State" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold outline-none">
+                <option value="ALL">All States</option>
+              </select>
+              <div class="relative inline-flex items-center">
+                <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none"></i>
+                <input id="anaSearch" type="text" oninput="setAnalyzerSearch(this.value)" placeholder="Search campaign, ad set, state, ID, offer..." class="w-56 sm:w-64 rounded-lg border border-slate-300 bg-white pl-8 pr-6 py-1 text-xs outline-none focus:border-[#1877F2]" />
+                <button id="btnAnaSearchClear" onclick="clearAnalyzerSearch()" class="hidden absolute right-1.5 text-slate-400 hover:text-slate-700 font-bold px-1" title="Clear search">×</button>
+              </div>
+              <span id="anaMatchCount" class="text-[11px] font-semibold text-slate-500"></span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button onclick="setAnalyzerAllSuggested()" class="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 font-semibold hover:bg-emerald-100">Use All Suggestions</button>
+              <button onclick="setAnalyzerAllKeep()" class="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 font-semibold hover:bg-slate-200">Reset All to Keep</button>
+            </div>
+          </div>
+
+          <div id="anaApplyStatusBanner" class="hidden rounded-2xl border p-4 text-xs shadow-sm space-y-2"></div>
+
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-x-auto thin-scroll">
+            <table class="w-full text-left text-xs">
+              <thead class="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase text-[11px]">
+                <tr>
+                  <th class="p-3">Account / State</th>
+                  <th class="p-3">Ad Set &amp; Campaign</th>
+                  <th class="p-3">Age</th>
+                  <th class="p-3">Spend / Sales / CPT</th>
+                  <th class="p-3">Day-Wise Breakdown</th>
+                  <th class="p-3">Suggestion</th>
+                  <th class="p-3">Action (Your Choice)</th>
+                  <th class="p-3">Budget / Root</th>
+                  <th class="p-3">Result</th>
+                </tr>
+              </thead>
+              <tbody id="anaTableBody" class="divide-y divide-slate-100">
+                <tr><td colspan="9" class="p-8 text-center text-slate-400">Click <strong>Analyze Ad Sets</strong> to inspect active ad sets running ≥ N days.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- SUBTAB B: AD PUSHER -->
+        <div id="anaPanel-pusher" class="hidden space-y-3">
+          <!-- AUTO-PUSH TIMER BAR (from Sheet Auto Ad Pusher DAILY_RUN_HOURS = [0, 9, 14] IST) -->
+          <div class="bg-white rounded-2xl border border-violet-200 p-3.5 shadow-sm flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div class="space-y-0.5">
+              <div class="flex items-center gap-2">
+                <span class="font-bold text-slate-900">Auto Ad Pusher Timer</span>
+                <button onclick="togglePusherAutoSchedule()" id="btnTogglePusherAuto" class="px-2.5 py-0.5 rounded-lg text-[11px] font-bold bg-slate-200 text-slate-700 admin-lockable">OFF</button>
+                <span class="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 text-[10px] font-bold">Partnership Blocked → Own Page</span>
+                <button onclick="setAnalyzerTab('logs', 'pusher_auto')" class="px-2 py-0.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-bold">View Pusher Logs →</button>
+              </div>
+              <p id="pusherSchedStatus" class="text-[11px] text-slate-500">Runs automatically across short ad sets (Sheet schedule default: 12 AM, 9 AM, 2 PM IST).</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <select id="pusherSchedMode" onchange="onPusherSchedModeChange()" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable">
+                <option value="hours">Daily Hours (IST)</option>
+                <option value="interval">Every N Min</option>
+              </select>
+              <input id="pusherSchedHours" type="text" value="0, 9, 14" placeholder="0, 9, 14" title="IST Hours (0-23 comma separated)" class="w-24 rounded-lg border border-slate-300 px-2 py-1 font-semibold text-center admin-lockable" />
+              <input id="pusherSchedIntervalMin" type="number" min="15" value="180" title="Interval minutes" class="hidden w-16 rounded-lg border border-slate-300 px-2 py-1 font-semibold text-center admin-lockable" />
+              <input id="pusherSchedAccounts" type="text" value="ALL" placeholder="ALL" title="Accounts (ALL or comma list)" class="w-20 rounded-lg border border-slate-300 px-2 py-1 font-semibold text-center admin-lockable" />
+              <input id="pusherSchedTargetAds" type="number" min="1" max="15" value="6" title="Target live ads" class="w-12 rounded-lg border border-slate-300 px-1.5 py-1 font-semibold text-center admin-lockable" />
+              <button onclick="savePusherSchedule()" class="px-2.5 py-1 rounded-lg bg-slate-900 text-white font-semibold hover:bg-slate-800 admin-lockable">Save Timer</button>
+              <button onclick="runAutoPusherManual()" class="px-2.5 py-1 rounded-lg bg-violet-50 text-violet-700 border border-violet-200 font-semibold hover:bg-violet-100">Run Auto-Push Now</button>
+            </div>
+          </div>
+
+          <div id="pusherApplyStatusBanner" class="hidden rounded-2xl border p-4 text-xs shadow-sm space-y-2"></div>
+
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-x-auto thin-scroll">
+            <table class="w-full text-left text-xs">
+              <thead class="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase text-[11px]">
+                <tr>
+                  <th class="p-3 w-8"><input type="checkbox" id="pusherSelectAll" onchange="togglePusherSelectAll(this.checked)" /></th>
+                  <th class="p-3">Account / State</th>
+                  <th class="p-3">Ad Set &amp; Campaign</th>
+                  <th class="p-3">Live / Target</th>
+                  <th class="p-3">Detected Drive Folder</th>
+                  <th class="p-3">Next Unused Files</th>
+                  <th class="p-3">Status</th>
+                </tr>
+              </thead>
+              <tbody id="pusherTableBody" class="divide-y divide-slate-100">
+                <tr><td colspan="7" class="p-8 text-center text-slate-400">Click <strong>Scan Short Ad Sets</strong> to find active ad sets needing fresh creatives.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- SUBTAB C: ANALYZER & PUSHER LOGS (SEPARATE FROM PAUSING PANEL) -->
+        <div id="anaPanel-logs" class="hidden bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 class="text-sm font-bold text-slate-900">Analyzer &amp; Ad Pusher Action Logs</h3>
+              <p id="anaLogSummaryStats" class="text-[11px] text-slate-500 mt-0.5">Shows Relaunch, New Root, Stop, and Ad Pusher / Auto-Push runs &amp; failures separately from Pause/Budget Rules.</p>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <button onclick="clearAutomationLogsUi('analyzer')" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 admin-lockable">Clear Analyzer Logs</button>
+            </div>
+          </div>
+
+          <div class="rounded-xl bg-slate-50 border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button onclick="setAnaLogStatusFilter('ALL')" id="anaLogStatusBtn-ALL" class="px-2.5 py-1 rounded-lg font-semibold bg-slate-900 text-white">All</button>
+              <button onclick="setAnaLogStatusFilter('FAILED')" id="anaLogStatusBtn-FAILED" class="px-2.5 py-1 rounded-lg font-semibold bg-white border border-rose-200 text-rose-700 hover:bg-rose-50">Failed Only (0)</button>
+              <button onclick="setAnaLogStatusFilter('SUCCESS')" id="anaLogStatusBtn-SUCCESS" class="px-2.5 py-1 rounded-lg font-semibold bg-white border border-slate-200 text-slate-700 hover:bg-slate-100">Success Only</button>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <select id="anaLogModuleFilter" onchange="setAnaLogModuleFilter(this.value)" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold outline-none">
+                <option value="ALL">All Analyzer &amp; Pusher</option>
+                <option value="analyzer">Adset Analyzer (Relaunch / New Root / Stop)</option>
+                <option value="pusher_auto">Auto Ad Pusher (Timer)</option>
+                <option value="pusher_manual">Ad Pusher (Manual Top-Up)</option>
+              </select>
+              <select id="anaLogAccountFilter" onchange="setAnaLogAccountFilter(this.value)" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold outline-none">
+                <option value="ALL">All Accounts</option>
+              </select>
+              <div class="relative inline-flex items-center">
+                <input id="anaLogSearch" type="text" oninput="setAnaLogSearch(this.value)" placeholder="Search relaunch, error, state, ad set..." class="w-56 rounded-lg border border-slate-300 bg-white pl-2.5 pr-6 py-1 text-xs outline-none focus:border-[#1877F2]" />
+                <button id="btnAnaLogSearchClear" onclick="clearAnaLogSearch()" class="hidden absolute right-1.5 text-slate-400 hover:text-slate-700 font-bold px-1" title="Clear search">×</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="anaLogsContainer" class="space-y-2 max-h-[500px] overflow-y-auto thin-scroll text-xs"></div>
+        </div>
+      </section>
+
+      <!-- ══════════════════════════════════════════════════════════════════════
+           MODE 4: RULES & AUTO-PILOT (SIMPLIFIED)
+           ══════════════════════════════════════════════════════════════════════ -->
+      <section id="view-rules" class="hidden space-y-5">
+        <!-- Top Action & Auto-Pilot Bar -->
+        <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="text-sm sm:text-base font-bold text-slate-900">Rules &amp; Auto-Pilot</h2>
+              <p class="text-xs text-slate-500">Auto-pauses weak ads, unpauses recovering ads, and manages 3-hour budget raises + 11:30 PM cuts.</p>
+            </div>
+            <div class="flex items-center gap-2 flex-wrap">
+              <button onclick="triggerRulesDryRun()" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white text-slate-700 border border-slate-300 hover:bg-slate-50">
+                <i data-lucide="play" class="w-3.5 h-3.5 text-[#1877F2]"></i>
+                <span>Dry Run</span>
+              </button>
+              <button onclick="confirmRulesAction('apply_now')" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-amber-600 text-white hover:bg-amber-700 shadow-sm">
+                <i data-lucide="zap" class="w-3.5 h-3.5"></i>
+                <span>Apply Rules NOW</span>
+              </button>
+              <button onclick="stopRulesJob()" class="px-3 py-2 rounded-xl text-xs font-semibold bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100">Stop</button>
+            </div>
+          </div>
+
+          <!-- 4 Auto-Pilot Toggles (Admin Locked if operator) -->
+          <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div class="rounded-xl border border-slate-200 bg-slate-50 p-3 flex items-center justify-between gap-2">
+              <div>
+                <p class="text-xs font-bold text-slate-900">Auto-Apply Pause/Unpause</p>
+                <p id="autoApplyMeta" class="text-[11px] text-slate-500">Every 30 min</p>
+              </div>
+              <div class="flex items-center gap-2">
+                <input type="number" id="schedIntervalMin" value="30" min="5" max="180" class="w-12 rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-xs font-semibold text-center admin-lockable" />
+                <button onclick="toggleRulesSchedule('autoApply')" id="btnToggleAutoApply" class="px-3 py-1 rounded-lg text-xs font-bold bg-slate-200 text-slate-700 admin-lockable">OFF</button>
+              </div>
+            </div>
+            <div class="rounded-xl border border-slate-200 bg-slate-50 p-3 flex items-center justify-between gap-2">
+              <div>
+                <p class="text-xs font-bold text-slate-900">Budget Auto-Raise</p>
+                <p id="budgetAutoMeta" class="text-[11px] text-slate-500">3h cooldown · +10%</p>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <button onclick="triggerBudgetJob(false)" class="px-2 py-1 rounded-lg text-[11px] font-semibold bg-white border border-slate-300 hover:bg-slate-100">Dry</button>
+                <button onclick="toggleRulesSchedule('budgetAuto')" id="btnToggleBudgetAuto" class="px-3 py-1 rounded-lg text-xs font-bold bg-slate-200 text-slate-700 admin-lockable">OFF</button>
+              </div>
+            </div>
+            <div class="rounded-xl border border-slate-200 bg-slate-50 p-3 flex items-center justify-between gap-2">
+              <div>
+                <p class="text-xs font-bold text-slate-900">11:30 PM Budget Cut</p>
+                <p id="nightlyCutMeta" class="text-[11px] text-slate-500">Floor ₹300 · &lt;80% spend</p>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <button onclick="triggerNightlyJob(false)" class="px-2 py-1 rounded-lg text-[11px] font-semibold bg-white border border-slate-300 hover:bg-slate-100">Dry</button>
+                <button onclick="toggleRulesSchedule('nightlyCut')" id="btnToggleNightlyCut" class="px-3 py-1 rounded-lg text-xs font-bold bg-slate-200 text-slate-700 admin-lockable">OFF</button>
+              </div>
+            </div>
+            <div class="rounded-xl border border-violet-200 bg-violet-50/60 p-3 flex items-center justify-between gap-2">
+              <div>
+                <p class="text-xs font-bold text-slate-900">Auto Ad Pusher</p>
+                <p id="pusherAutoRulesMeta" class="text-[11px] text-slate-500">0, 9, 14 IST · Own Page</p>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <button onclick="runAutoPusherManual()" class="px-2 py-1 rounded-lg text-[11px] font-semibold bg-white border border-slate-300 hover:bg-slate-100">Run</button>
+                <button onclick="togglePusherAutoSchedule()" id="btnTogglePusherAutoRules" class="px-3 py-1 rounded-lg text-xs font-bold bg-slate-200 text-slate-700 admin-lockable">OFF</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 3 Clean Sub-Tabs -->
+          <div class="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-100">
+            <button onclick="switchRulesSubTab('suggestions')" id="rSubBtn-suggestions" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-900 text-white">Suggestions &amp; State Summary</button>
+            <button onclick="switchRulesSubTab('budget')" id="rSubBtn-budget" class="px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100">24h Budget Table</button>
+            <button onclick="switchRulesSubTab('control')" id="rSubBtn-control" class="px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100">Control Panel (Core Rules)</button>
+            <button onclick="switchRulesSubTab('logs')" id="rSubBtn-logs" class="px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100 inline-flex items-center gap-1.5">
+              <span>Pause &amp; Budget Logs</span>
+              <span id="rSubLogsFailBadge" class="hidden px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-600 text-white">0</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- SUB-VIEW 1: SUGGESTIONS + STATE SUMMARY -->
+        <div id="rSubView-suggestions" class="space-y-4">
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2 flex-wrap">
+                <span id="rulesSugSummary" class="text-xs font-semibold text-slate-700">No scan run yet</span>
+              </div>
+              <div class="flex items-center gap-2">
+                <button onclick="toggleAllSugSelection(true)" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200">Select All</button>
+                <button onclick="toggleAllSugSelection(false)" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200">None</button>
+                <button onclick="confirmRulesAction('apply_selected')" id="btnApplySelectedSug" class="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700">Apply Ticked</button>
+              </div>
+            </div>
+            <div class="overflow-x-auto thin-scroll">
+              <table class="w-full text-left text-xs">
+                <thead class="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase text-[11px]">
+                  <tr>
+                    <th class="p-2.5 w-8"><input type="checkbox" onchange="toggleAllSugSelection(this.checked)" /></th>
+                    <th class="p-2.5">Account / State</th>
+                    <th class="p-2.5">Campaign / Ad</th>
+                    <th class="p-2.5">Action</th>
+                    <th class="p-2.5">Reason &amp; Metrics</th>
+                    <th class="p-2.5">Result</th>
+                  </tr>
+                </thead>
+                <tbody id="rulesSuggestionsBody" class="divide-y divide-slate-100">
+                  <tr><td colspan="6" class="p-6 text-center text-slate-400">Click <strong>Dry Run</strong> to preview pause/unpause suggestions.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
+            <div class="flex items-center justify-between">
+              <h3 class="text-xs font-bold uppercase tracking-wider text-slate-600">Today's State Performance</h3>
+              <button onclick="refreshRulesDashboard()" class="px-3 py-1 rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200">Refresh Live</button>
+            </div>
+            <div id="rulesStateDashboardContainer" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5"></div>
+          </div>
+        </div>
+
+        <!-- SUB-VIEW 2: SIMPLIFIED CONTROL PANEL -->
+        <div id="rSubView-control" class="hidden bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-5">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div class="flex items-center gap-2">
+                <h3 class="text-sm font-bold text-slate-900">Core Rule Thresholds</h3>
+                <span id="rulesAdminLockBadge" class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800">Admin Only</span>
+              </div>
+              <p class="text-xs text-slate-500">Simplified daily controls. Campaigns starting with <code>ZJ</code> or containing <code>no budget increase</code> are always skipped.</p>
+            </div>
+            <div class="flex items-center gap-2">
+              <button onclick="resetRulesConfigDefaults()" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 admin-lockable">Reset Defaults</button>
+              <button onclick="saveRulesConfig()" class="px-4 py-1.5 rounded-xl text-xs font-semibold bg-[#1877F2] text-white hover:bg-[#166FE5] admin-lockable">Save Rules</button>
+            </div>
+          </div>
+
+          <!-- 6 CORE INPUT CARDS -->
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+            <div class="rounded-xl border border-slate-200 p-4 space-y-2.5 bg-slate-50/50">
+              <h4 class="font-bold text-slate-700 uppercase">1. Scope</h4>
+              <div>
+                <label class="block font-semibold text-slate-600 mb-1">Accounts (comma or "all")</label>
+                <input id="cfgAccounts" type="text" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 admin-lockable" />
+              </div>
+              <div>
+                <label class="block font-semibold text-slate-600 mb-1">States Filter</label>
+                <input id="cfgStates" type="text" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 admin-lockable" />
+              </div>
+            </div>
+
+            <div class="rounded-xl border border-slate-200 p-4 space-y-2.5 bg-slate-50/50">
+              <h4 class="font-bold text-slate-700 uppercase">2. Zero-Click / Zero-Sale Kills</h4>
+              <div class="grid grid-cols-2 gap-2">
+                <div><label class="block font-semibold text-slate-600 mb-1">0-Click Spend ₹</label><input id="cfgNoClickSpend" type="number" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 font-semibold admin-lockable" /></div>
+                <div><label class="block font-semibold text-slate-600 mb-1">0-Click Impr</label><input id="cfgNoClickImpr" type="number" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 font-semibold admin-lockable" /></div>
+                <div><label class="block font-semibold text-slate-600 mb-1">0-Sale Spend ₹</label><input id="cfgNoSaleSpend" type="number" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 font-semibold admin-lockable" /></div>
+                <div><label class="block font-semibold text-slate-600 mb-1">0-Sale Impr</label><input id="cfgNoSaleImpr" type="number" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 font-semibold admin-lockable" /></div>
+              </div>
+            </div>
+
+            <div class="rounded-xl border border-slate-200 p-4 space-y-2.5 bg-slate-50/50">
+              <h4 class="font-bold text-slate-700 uppercase">3. Efficiency &amp; Budget</h4>
+              <div class="grid grid-cols-2 gap-2">
+                <div><label class="block font-semibold text-rose-700 mb-1">CPC Kill &gt; ₹</label><input id="cfgCpcKill" type="number" step="0.1" class="w-full rounded-xl border border-rose-300 bg-white px-2.5 py-1.5 font-semibold admin-lockable" /></div>
+                <div><label class="block font-semibold text-slate-600 mb-1">Keep CPT &lt; ₹</label><input id="cfgCptMax" type="number" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 font-semibold admin-lockable" /></div>
+                <div><label class="block font-semibold text-slate-600 mb-1">Budget Trig %</label><input id="cfgBudgetTrig" type="number" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 font-semibold admin-lockable" /></div>
+                <div><label class="block font-semibold text-slate-600 mb-1">Budget +Inc %</label><input id="cfgBudgetInc" type="number" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 font-semibold admin-lockable" /></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- COLLAPSIBLE ADVANCED SETTINGS + 24H BUDGET -->
+          <details class="rounded-xl border border-slate-200 bg-slate-50/40 p-4">
+            <summary class="cursor-pointer text-xs font-bold text-slate-700 select-none">Advanced Thresholds &amp; 24-Hour Budget Schedule (Click to expand)</summary>
+            <div class="mt-4 space-y-4 text-xs">
+              <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
+                <div><label class="block font-semibold text-slate-600 mb-1">Min Impr Rates</label><input id="cfgMinImprRates" type="number" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 admin-lockable" /></div>
+                <div><label class="block font-semibold text-slate-600 mb-1">Keep CTR &gt; %</label><input id="cfgCtrMin" type="number" step="0.1" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 admin-lockable" /></div>
+                <div><label class="block font-semibold text-slate-600 mb-1">Keep CPC &lt; ₹</label><input id="cfgCpcMax" type="number" step="0.1" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 admin-lockable" /></div>
+                <div><label class="block font-semibold text-slate-600 mb-1">1 Sale / N Impr</label><input id="cfgBlockSize" type="number" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 admin-lockable" /></div>
+                <div><label class="block font-semibold text-slate-600 mb-1">Sales Grace</label><input id="cfgSalesGrace" type="number" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 admin-lockable" /></div>
+                <div><label class="block font-semibold text-slate-600 mb-1">Unpause CPC ≤</label><input id="cfgUnpauseCpcMax" type="number" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 admin-lockable" /></div>
+                <div><label class="block font-semibold text-slate-600 mb-1">Unpause CPT &lt;</label><input id="cfgUnpauseCptMax" type="number" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 admin-lockable" /></div>
+              </div>
+              <input id="cfgRealOrder" type="hidden" />
+            </div>
+          </details>
+        </div>
+
+        <!-- SUB-VIEW 2B: DEDICATED 24-HOUR BUDGET SCHEDULE TABLE -->
+        <div id="rSubView-budget" class="hidden bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div class="flex items-center gap-2">
+                <h3 class="text-sm font-bold text-slate-900">24-Hour Budget Schedule (IST)</h3>
+                <span id="hourlyUnsavedBadge" class="hidden px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">Unsaved changes</span>
+              </div>
+              <p class="text-xs text-slate-500 mt-0.5">Change <strong>Spend ≥ %</strong> and <strong>Raise + %</strong> for every hour individually, then click <strong>Save All 24 Hours</strong> in one go.</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button onclick="resetHourlyBudgetDefaults()" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 admin-lockable">Reset 80% / 10%</button>
+              <button onclick="saveHourlyBudgetConfig()" id="btnSaveHourlyBudget" class="px-4 py-1.5 rounded-xl text-xs font-semibold bg-[#1877F2] text-white hover:bg-[#166FE5] shadow-sm admin-lockable">Save All 24 Hours</button>
+            </div>
+          </div>
+
+          <div class="rounded-xl bg-slate-50 border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="font-bold text-slate-700">Quick Fill Hours:</span>
+              <select id="rangeHourStart" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-semibold admin-lockable"></select>
+              <span class="text-slate-400">to</span>
+              <select id="rangeHourEnd" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-semibold admin-lockable"></select>
+              <span class="text-slate-500 ml-1">Spend ≥ %:</span>
+              <input type="number" id="bulkHourTrig" value="80" min="1" max="500" class="w-16 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-bold text-center admin-lockable" />
+              <span class="text-slate-500">Raise + %:</span>
+              <input type="number" id="bulkHourInc" value="10" min="1" max="500" class="w-16 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-bold text-center admin-lockable" />
+              <button onclick="applyRangeHourlyBudget()" class="px-3 py-1 rounded-lg text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 admin-lockable">Apply Range</button>
+              <button onclick="applyBulkHourlyBudget()" class="px-3 py-1 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 admin-lockable">Apply All 24h</button>
+            </div>
+            <span class="text-[11px] text-slate-500">Blank = Control Panel default · 3h cooldown per ad set</span>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div class="overflow-x-auto border border-slate-200 rounded-xl">
+              <div class="px-3.5 py-2 bg-amber-50/70 border-b border-slate-200 text-[11px] font-bold text-amber-900">
+                🌅 Morning / AM (12:00 AM – 11:00 AM)
+              </div>
+              <table class="w-full text-left text-xs">
+                <thead class="bg-slate-50 text-slate-600 border-b border-slate-200">
+                  <tr>
+                    <th class="px-3 py-2 font-semibold">Hour (IST)</th>
+                    <th class="px-3 py-2 font-semibold">Spend ≥ %</th>
+                    <th class="px-3 py-2 font-semibold">Raise + %</th>
+                    <th class="px-3 py-2 font-semibold">₹1,000 Example</th>
+                  </tr>
+                </thead>
+                <tbody id="hourlyBudgetBodyAM" class="divide-y divide-slate-100"></tbody>
+              </table>
+            </div>
+
+            <div class="overflow-x-auto border border-slate-200 rounded-xl">
+              <div class="px-3.5 py-2 bg-indigo-50/70 border-b border-slate-200 text-[11px] font-bold text-indigo-900">
+                🌆 Afternoon / Night (12:00 PM – 11:00 PM)
+              </div>
+              <table class="w-full text-left text-xs">
+                <thead class="bg-slate-50 text-slate-600 border-b border-slate-200">
+                  <tr>
+                    <th class="px-3 py-2 font-semibold">Hour (IST)</th>
+                    <th class="px-3 py-2 font-semibold">Spend ≥ %</th>
+                    <th class="px-3 py-2 font-semibold">Raise + %</th>
+                    <th class="px-3 py-2 font-semibold">₹1,000 Example</th>
+                  </tr>
+                </thead>
+                <tbody id="hourlyBudgetBodyPM" class="divide-y divide-slate-100"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- SUB-VIEW 3: LOGS & CONVERSIONS -->
+        <div id="rSubView-logs" class="hidden bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 class="text-sm font-bold text-slate-900">Pause, Unpause &amp; Budget Rules Logs</h3>
+              <p id="autoLogSummaryStats" class="text-[11px] text-slate-500 mt-0.5">Shows Pause/Unpause Rules, Selected Actions, Budget Auto-Raise &amp; 11:30 PM Cut logs separately from Analyzer/Pusher.</p>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <button onclick="fetchCustomConversions()" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-[#1877F2] text-white">Check Conversions</button>
+              <button onclick="clearAutomationLogsUi('rules')" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 admin-lockable">Clear Pause Logs</button>
+              <button onclick="resetRulesStoredState()" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-rose-50 text-rose-700 border border-rose-200 admin-lockable">Reset Cooldown State</button>
+            </div>
+          </div>
+
+          <div class="rounded-xl bg-slate-50 border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div class="flex flex-wrap items-center gap-1.5" id="autoLogStatusChips">
+              <button onclick="setAutoLogStatusFilter('ALL')" id="autoLogStatusBtn-ALL" class="px-2.5 py-1 rounded-lg font-semibold bg-slate-900 text-white">All</button>
+              <button onclick="setAutoLogStatusFilter('FAILED')" id="autoLogStatusBtn-FAILED" class="px-2.5 py-1 rounded-lg font-semibold bg-white border border-rose-200 text-rose-700 hover:bg-rose-50">Failed Only (0)</button>
+              <button onclick="setAutoLogStatusFilter('SUCCESS')" id="autoLogStatusBtn-SUCCESS" class="px-2.5 py-1 rounded-lg font-semibold bg-white border border-slate-200 text-slate-700 hover:bg-slate-100">Success Only</button>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <select id="autoLogModuleFilter" onchange="setAutoLogModuleFilter(this.value)" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold outline-none">
+                <option value="ALL">All Rules &amp; Budget</option>
+                <option value="rules_auto">Pause / Unpause Rules</option>
+                <option value="rules_selected">Rules (Selected)</option>
+                <option value="budget_auto">Budget Auto-Raise</option>
+                <option value="nightly_cut">11:30 PM Budget Cut</option>
+              </select>
+              <select id="autoLogAccountFilter" onchange="setAutoLogAccountFilter(this.value)" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold outline-none">
+                <option value="ALL">All Accounts</option>
+              </select>
+              <div class="relative inline-flex items-center">
+                <input id="autoLogSearch" type="text" oninput="setAutoLogSearch(this.value)" placeholder="Search error, ad set, campaign, fix..." class="w-56 rounded-lg border border-slate-300 bg-white pl-2.5 pr-6 py-1 text-xs outline-none focus:border-[#1877F2]" />
+                <button id="btnAutoLogSearchClear" onclick="clearAutoLogSearch()" class="hidden absolute right-1.5 text-slate-400 hover:text-slate-700 font-bold px-1" title="Clear search">×</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="rulesAutomationLogsContainer" class="space-y-2 max-h-[460px] overflow-y-auto thin-scroll text-xs"></div>
+
+          <details class="rounded-xl border border-slate-200 bg-slate-50/40 p-3">
+            <summary class="cursor-pointer text-xs font-bold text-slate-700 select-none">Run Cycle Summaries (Last 20 Runs)</summary>
+            <div id="rulesRunLogsContainer" class="mt-2.5 space-y-2 max-h-56 overflow-y-auto thin-scroll text-xs"></div>
+          </details>
+
+          <div id="rulesConversionsContainer" class="space-y-1.5 max-h-48 overflow-y-auto thin-scroll text-xs"></div>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <!-- ══════════════════════════════════════════════════════════════════════════
+       SLIDE-OVER LIVE ACTIVITY & TEAM AUDIT DRAWER
+       ══════════════════════════════════════════════════════════════════════════ -->
+  <div id="activityDrawer" class="hidden fixed inset-y-0 right-0 z-40 w-full max-w-md bg-white border-l border-slate-200 shadow-2xl flex flex-col">
+    <div class="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+      <h3 class="text-sm font-bold text-slate-900">Live Logs &amp; Team Activity</h3>
+      <div class="flex items-center gap-2">
+        <button onclick="clearActivityLog()" class="text-xs font-semibold text-slate-500 hover:text-slate-800">Clear</button>
+        <button onclick="toggleActivityDrawer(false)" class="p-1 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+    </div>
+    <div class="p-4 flex-1 overflow-y-auto thin-scroll space-y-4">
+      <div>
+        <p class="text-[11px] font-bold uppercase text-slate-500 mb-2">Live Console</p>
+        <div id="activityLogFeed" class="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-1.5 text-xs max-h-72 overflow-y-auto thin-scroll">
+          <div class="text-slate-400 italic">Ready.</div>
+        </div>
+      </div>
+      <div>
+        <p class="text-[11px] font-bold uppercase text-slate-500 mb-2">Team Audit Feed (Who Did What)</p>
+        <div id="teamActivityFeed" class="space-y-1.5 text-xs"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══════════════════════════════════════════════════════════════════════════
+       SETTINGS MODAL (ACCOUNTS, LOCATIONS, IGs & TEXTS, TEAM & API LIMITS)
+       ══════════════════════════════════════════════════════════════════════════ -->
+  <div id="settingsModal" class="hidden fixed inset-0 z-40 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="w-full max-w-5xl max-h-[90vh] bg-white rounded-3xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden">
+      <div class="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+        <div class="flex items-center gap-3 flex-wrap">
+          <h3 class="text-base font-bold text-slate-900">Workspace Settings</h3>
+          <div class="inline-flex rounded-xl bg-slate-200/70 p-1 text-xs font-semibold">
+            <button onclick="switchSettingsTab('accounts')" id="setTabBtn-accounts" class="px-3 py-1 rounded-lg bg-white text-slate-900 shadow-sm">Accounts &amp; Quota</button>
+            <button onclick="switchSettingsTab('locations')" id="setTabBtn-locations" class="px-3 py-1 rounded-lg text-slate-600">Locations</button>
+            <button onclick="switchSettingsTab('library')" id="setTabBtn-library" class="px-3 py-1 rounded-lg text-slate-600">IGs &amp; Ad Texts</button>
+            <button onclick="switchSettingsTab('team')" id="setTabBtn-team" class="px-3 py-1 rounded-lg text-slate-600">Team &amp; API Limits</button>
+          </div>
+        </div>
+        <button onclick="closeSettingsModal()" class="p-1.5 rounded-lg hover:bg-slate-200"><i data-lucide="x" class="w-5 h-5"></i></button>
+      </div>
+
+      <div class="p-6 overflow-y-auto thin-scroll flex-1 space-y-5">
+        <!-- SETTINGS 1: ACCOUNTS & QUOTA -->
+        <div id="setView-accounts" class="space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <p class="text-xs text-slate-500">All 8 accounts (MA1–MA4, FA1–FA5) with Pixel, Page, IG, and Quota Cleanup.</p>
+            <div class="flex items-center gap-2">
+              <button onclick="verifyAllAccounts()" id="btnVerifyAllAccts" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-white border border-slate-300 hover:bg-slate-50">Verify All Accounts</button>
+              <button onclick="openAddAccountModal()" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-[#1877F2] text-white hover:bg-[#166FE5] admin-lockable">+ Add / Edit Account</button>
+            </div>
+          </div>
+          <div id="accountsGrid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3"></div>
+          <div class="rounded-2xl border border-amber-200 bg-amber-50/50 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div>
+              <p class="font-bold text-slate-900">Safe Quota Cleanup (51,000 limit)</p>
+              <p class="text-slate-600">Deletes 10 ads from the oldest strictly PAUSED campaigns only. Campaigns stay intact.</p>
+            </div>
+            <div class="flex items-center gap-2">
+              <select id="toolQuotaAccount" class="rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-semibold"></select>
+              <button onclick="runToolFreeQuota()" class="px-3.5 py-1.5 rounded-xl bg-rose-600 text-white font-semibold hover:bg-rose-700 admin-lockable">Free 10 Paused Ads</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- SETTINGS 2: LOCATIONS -->
+        <div id="setView-locations" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <div class="lg:col-span-5 space-y-3 bg-slate-50 p-4 rounded-2xl border border-slate-200">
+            <div class="flex items-center justify-between">
+              <h4 id="locFormTitle" class="text-sm font-bold text-slate-900">Create Location / Cluster</h4>
+              <button onclick="resetLocationForm()" id="btnCancelLocEdit" class="hidden text-xs font-semibold text-slate-500">Cancel</button>
+            </div>
+            <input type="text" id="locNameInput" placeholder="Name (e.g. Pune 40km)" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs" />
+            <div class="flex gap-2">
+              <input type="text" id="locSearchQuery" placeholder="Search Meta city/state..." class="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs" />
+              <button onclick="searchMetaLocations()" id="btnSearchMetaLoc" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-[#1877F2] text-white">Search</button>
+            </div>
+            <div id="locSearchResults" class="space-y-1 max-h-36 overflow-y-auto thin-scroll text-xs"></div>
+            <div class="flex items-center justify-between text-xs">
+              <span class="font-semibold text-slate-600">Picked (<span id="locPickedCount">0</span>)</span>
+              <div class="flex items-center gap-1">
+                <span>Radius km:</span>
+                <input id="locRadiusInput" type="number" value="40" min="17" max="80" class="w-14 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs" />
+              </div>
+            </div>
+            <div id="locPickedList" class="flex flex-wrap gap-1.5 min-h-[28px]"></div>
+            <input id="locPlacesTextInput" type="text" placeholder="Or comma-separated city/state names" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs" />
+            <button onclick="saveCustomLocation()" class="w-full py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold">Save Location</button>
+          </div>
+          <div class="lg:col-span-7 space-y-2">
+            <h4 class="text-xs font-bold uppercase text-slate-500">Saved Locations (<span id="locTotalCount">0</span>)</h4>
+            <div id="locationsListContainer" class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[420px] overflow-y-auto thin-scroll"></div>
+          </div>
+        </div>
+
+        <!-- SETTINGS 3: IGs & AD COPIES -->
+        <div id="setView-library" class="hidden grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <div class="space-y-3">
+            <div class="flex items-center justify-between">
+              <h4 class="text-xs font-bold uppercase text-slate-600">IG Presets (<span id="libIgCount">0</span>)</h4>
+              <button onclick="openAddIgModal()" class="px-2.5 py-1 rounded-lg bg-[#1877F2] text-white text-xs font-semibold">+ Add IG</button>
+            </div>
+            <div id="libraryIgContainer" class="space-y-2 max-h-[420px] overflow-y-auto thin-scroll"></div>
+          </div>
+          <div class="space-y-3">
+            <h4 class="text-xs font-bold uppercase text-slate-600">Language Ad Copies (<span id="libCopyCount">0</span>)</h4>
+            <div id="libraryCopiesContainer" class="space-y-2 max-h-[420px] overflow-y-auto thin-scroll"></div>
+          </div>
+        </div>
+
+        <!-- SETTINGS 4: TEAM USERS & API CALL LIMITS -->
+        <div id="setView-team" class="hidden space-y-5">
+          <!-- API CALL COUNTER & COOLDOWN TRIGGER -->
+          <div class="rounded-2xl border border-slate-200 bg-slate-50 p-4 space-y-3">
+            <div class="flex items-center justify-between">
+              <div>
+                <h4 class="text-sm font-bold text-slate-900">Per-Account API Call Counter &amp; Trigger</h4>
+                <p class="text-xs text-slate-500">Tracks both our exact call count per hour and Meta's live usage headers (<code>x-business-use-case-usage</code>).</p>
+              </div>
+              <button onclick="saveApiLimitsConfig()" class="px-3.5 py-1.5 rounded-xl bg-[#1877F2] text-white text-xs font-semibold admin-lockable">Save Limits</button>
+            </div>
+            <div class="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
+              <div>
+                <label class="block font-semibold text-slate-700 mb-1">Max Calls / Hr</label>
+                <input id="apiCapHourly" type="number" min="20" max="5000" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-semibold admin-lockable" />
+              </div>
+              <div>
+                <label class="block font-semibold text-slate-700 mb-1">Warn &amp; Slow (%)</label>
+                <input id="apiSoftWarnPct" type="number" min="20" max="95" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-semibold admin-lockable" />
+              </div>
+              <div>
+                <label class="block font-semibold text-rose-700 mb-1">Trigger Stop (%)</label>
+                <input id="apiHardStopPct" type="number" min="30" max="99" class="w-full rounded-xl border border-rose-300 bg-white px-3 py-1.5 font-semibold admin-lockable" />
+              </div>
+              <div>
+                <label class="block font-semibold text-slate-700 mb-1">Cooldown (min)</label>
+                <input id="apiCooldownMin" type="number" min="1" max="30" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-semibold admin-lockable" />
+              </div>
+              <div>
+                <label class="block font-semibold text-slate-700 mb-1">On Trigger</label>
+                <select id="apiCooldownMode" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 font-semibold admin-lockable">
+                  <option value="auto_resume">Auto-Pause &amp; Resume</option>
+                  <option value="hard_stop">Hard Stop Immediately</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <!-- TEAM MEMBERS & ADMIN PIN -->
+          <div class="rounded-2xl border border-slate-200 p-4 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h4 class="text-sm font-bold text-slate-900">Team Members (Add Operators or Admins Anytime)</h4>
+              <div class="flex items-center gap-2">
+                <input id="newAdminPinInput" type="password" placeholder="New Admin PIN" class="w-32 rounded-xl border border-slate-300 px-2.5 py-1.5 text-xs admin-lockable" />
+                <button onclick="changeAdminPin()" class="px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-semibold admin-lockable">Update PIN</button>
+              </div>
+            </div>
+            <div id="teamUsersList" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs"></div>
+            <div class="pt-2 border-t border-slate-100 space-y-2">
+              <p class="text-[11px] font-bold uppercase text-slate-500">Add / Update Member</p>
+              <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+                <input id="tuUsername" type="text" placeholder="username" class="rounded-xl border border-slate-300 px-2.5 py-1.5 admin-lockable" />
+                <input id="tuDisplay" type="text" placeholder="Display Name" class="rounded-xl border border-slate-300 px-2.5 py-1.5 admin-lockable" />
+                <input id="tuPassword" type="password" placeholder="Password / PIN" class="rounded-xl border border-slate-300 px-2.5 py-1.5 admin-lockable" />
+                <select id="tuRole" class="rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 admin-lockable">
+                  <option value="operator">Operator</option>
+                  <option value="admin">Admin</option>
+                </select>
+                <button onclick="saveTeamUser()" class="px-3 py-1.5 rounded-xl bg-[#1877F2] text-white font-semibold admin-lockable">+ Add Member</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══════════════════════════════════════════════════════════════════════════
+       SMALL HELPER MODALS (LAUNCH CONFIRM, ACCOUNT EDIT, IG ADD, ADMIN PIN, RULES CONFIRM)
+       ══════════════════════════════════════════════════════════════════════════ -->
+  <div id="modalConfirmLaunch" class="hidden fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+    <div class="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 p-6 space-y-4">
+      <h3 class="text-base font-bold text-slate-900">Confirm Campaign Launch</h3>
+      <p id="confirmLaunchDesc" class="text-xs text-slate-600"></p>
+      <div class="space-y-2 text-xs">
+        <label class="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 cursor-pointer"><input type="radio" name="launchStatusRadio" value="ACTIVE" checked /><span><strong>ACTIVE</strong> — Start delivering immediately</span></label>
+        <label class="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 cursor-pointer"><input type="radio" name="launchStatusRadio" value="PAUSED" /><span><strong>PAUSED</strong> — Create paused for review</span></label>
+      </div>
+      <div class="flex justify-end gap-2">
+        <button onclick="closeModal('modalConfirmLaunch')" class="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100">Cancel</button>
+        <button onclick="confirmLaunchExecution()" class="px-4 py-2 rounded-xl text-xs font-semibold bg-[#1877F2] text-white">Launch Now</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="modalAddAccount" class="hidden fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+    <div class="w-full max-w-lg bg-white rounded-2xl shadow-2xl border border-slate-200 p-6 space-y-3">
+      <h3 id="modalAccountTitle" class="text-base font-bold text-slate-900">Add / Edit Meta Account</h3>
+      <div class="grid grid-cols-2 gap-3 text-xs">
+        <div><label class="block font-semibold mb-1">Account Name</label><input id="accName" type="text" class="w-full rounded-xl border border-slate-300 px-3 py-2" /></div>
+        <div><label class="block font-semibold mb-1">Ad Account ID</label><input id="accId" type="text" class="w-full rounded-xl border border-slate-300 px-3 py-2" /></div>
+        <div><label class="block font-semibold mb-1">Page ID</label><input id="accPage" type="text" class="w-full rounded-xl border border-slate-300 px-3 py-2" /></div>
+        <div><label class="block font-semibold mb-1">IG ID</label><input id="accIg" type="text" class="w-full rounded-xl border border-slate-300 px-3 py-2" /></div>
+        <div><label class="block font-semibold mb-1">Pixel ID</label><input id="accPixel" type="text" class="w-full rounded-xl border border-slate-300 px-3 py-2" /></div>
+        <div><label class="block font-semibold mb-1">Real Conv Term</label><input id="accRealConv" type="text" value="real purchase" class="w-full rounded-xl border border-slate-300 px-3 py-2" /></div>
+      </div>
+      <div class="text-xs"><label class="block font-semibold mb-1">Destination URL</label><input id="accDestUrl" type="url" class="w-full rounded-xl border border-slate-300 px-3 py-2" /></div>
+      <div class="text-xs"><label class="block font-semibold mb-1">Graph API Token (leave blank to keep existing)</label><textarea id="accToken" rows="2" class="w-full rounded-xl border border-slate-300 px-3 py-2"></textarea></div>
+      <div id="accModalStatus" class="hidden rounded-xl p-2.5 text-xs font-medium"></div>
+      <div class="flex justify-end gap-2 pt-2">
+        <button onclick="closeModal('modalAddAccount')" class="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100">Cancel</button>
+        <button onclick="saveNewAccountFromModal()" id="btnSaveAccount" class="px-4 py-2 rounded-xl text-xs font-semibold bg-[#1877F2] text-white">Save &amp; Verify</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="modalAddIg" class="hidden fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+    <div class="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 p-6 space-y-3 text-xs">
+      <h3 class="text-base font-bold text-slate-900">Add IG Preset</h3>
+      <input id="igNewName" type="text" placeholder="Preset Name (e.g. IG 10)" class="w-full rounded-xl border border-slate-300 px-3 py-2" />
+      <input id="igNewNotes" type="text" placeholder="Notes" class="w-full rounded-xl border border-slate-300 px-3 py-2" />
+      <textarea id="igNewKeywords" rows="3" placeholder="Comma-separated interests" class="w-full rounded-xl border border-slate-300 px-3 py-2"></textarea>
+      <div class="flex justify-end gap-2">
+        <button onclick="closeModal('modalAddIg')" class="px-4 py-2 rounded-xl font-semibold bg-slate-100">Cancel</button>
+        <button onclick="saveNewIgPreset()" class="px-4 py-2 rounded-xl font-semibold bg-[#1877F2] text-white">Save Preset</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="modalPreviewFiles" class="hidden fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+    <div class="w-full max-w-lg bg-white rounded-2xl shadow-2xl border border-slate-200 p-5 space-y-3 text-xs">
+      <div class="flex items-center justify-between">
+        <h3 class="text-sm font-bold text-slate-900">Creatives Preview</h3>
+        <button onclick="closeModal('modalPreviewFiles')" class="p-1 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+      <p id="previewModalMeta" class="text-slate-600"></p>
+      <div id="previewModalList" class="space-y-1.5 max-h-64 overflow-y-auto thin-scroll"></div>
+    </div>
+  </div>
+
+  <div id="modalAdminPin" class="hidden fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+    <div class="w-full max-w-xs bg-white rounded-2xl shadow-2xl border border-slate-200 p-5 space-y-3 text-xs">
+      <h3 class="text-sm font-bold text-slate-900">Enter Admin PIN</h3>
+      <p class="text-slate-500">Unlocks Rules thresholds, Auto-Pilot toggles, Tokens, API Limits, and Force-Unlock.</p>
+      <input id="adminPinInput" type="password" placeholder="Admin PIN" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+      <div class="flex justify-end gap-2">
+        <button onclick="closeModal('modalAdminPin')" class="px-3 py-1.5 rounded-xl font-semibold bg-slate-100">Cancel</button>
+        <button onclick="submitAdminPin()" class="px-4 py-1.5 rounded-xl font-semibold bg-[#1877F2] text-white">Unlock</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="modalRulesConfirm" class="hidden fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+    <div class="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 p-6 space-y-4">
+      <h3 id="rulesConfirmTitle" class="text-base font-bold text-slate-900">Confirm Rules Action</h3>
+      <p id="rulesConfirmText" class="text-xs text-slate-600"></p>
+      <div class="flex justify-end gap-2">
+        <button onclick="closeModal('modalRulesConfirm')" class="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100">Cancel</button>
+        <button onclick="executeConfirmedRulesAction()" class="px-4 py-2 rounded-xl text-xs font-semibold bg-amber-600 text-white">Confirm &amp; Run</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="modalMultiClone" class="hidden fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+    <div class="w-full max-w-lg bg-white rounded-2xl shadow-2xl border border-slate-200 p-6 space-y-4 text-xs">
+      <div class="flex items-center justify-between">
+        <h3 class="text-base font-bold text-slate-900">Multi-Clone Campaign (Keep All Ad Sets)</h3>
+        <button onclick="closeModal('modalMultiClone')" class="p-1 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+      <p class="text-slate-600">Select Accounts and IG Presets to stage multiple campaigns using the exact same Ad Sets &amp; creatives. Partnership auto-adjusts per account policy.</p>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <label class="block font-bold text-slate-700 mb-1.5">Target Accounts</label>
+          <div id="multiCloneAccounts" class="space-y-1 max-h-44 overflow-y-auto border border-slate-200 rounded-xl p-2 bg-slate-50"></div>
+        </div>
+        <div>
+          <label class="block font-bold text-slate-700 mb-1.5">IG Presets</label>
+          <div id="multiCloneIgs" class="space-y-1 max-h-44 overflow-y-auto border border-slate-200 rounded-xl p-2 bg-slate-50"></div>
+        </div>
+      </div>
+      <label class="inline-flex items-center gap-2 text-slate-700 font-medium cursor-pointer">
+        <input type="checkbox" id="multiCloneKeepUrl" class="rounded border-slate-300" />
+        <span>Keep current Destination URL for all clones (unchecked = use each account's default URL)</span>
+      </label>
+      <div class="flex justify-end gap-2 pt-2">
+        <button onclick="closeModal('modalMultiClone')" class="px-4 py-2 rounded-xl font-semibold bg-slate-100">Cancel</button>
+        <button onclick="confirmMultiClone()" class="px-4 py-2 rounded-xl font-semibold bg-indigo-600 text-white hover:bg-indigo-700">Stage Clones</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

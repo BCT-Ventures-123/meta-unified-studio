@@ -1,0 +1,3782 @@
+'use strict';
+
+const STATE = {
+  user: null,
+  activeMode: localStorage.getItem('studio_mode') || 'launch',
+  queueScope: 'mine',
+  editingQueueId: null,
+  accounts: [],
+  accountMap: {},
+  teamStatus: { limits: {}, accounts: {}, activeJobs: [] },
+  teamActivity: [],
+  offersByProduct: { AT: [], MT: [] },
+  langsByOfferCache: {},
+  locations: [],
+  locMap: {},
+  locPickedGeoItems: [],
+  editingLocationId: null,
+  languages: [],
+  igPresets: [],
+  igMap: {},
+  adCopies: {},
+  builderAdSets: [],
+  queue: [],
+  launchHistory: [],
+  logs: [],
+  // Panel Control (Meta Ads Manager-style hierarchy: campaigns -> adsets -> ads)
+  panelMode: 'campaigns',
+  panelRows: [],
+  panelCache: { campaigns: [], adsets: [], ads: [] },
+  panelFilterCampaigns: [],
+  panelFilterAdSets: [],
+  // Analyzer & Pusher
+  analyzerTab: 'analyze',
+  analyzerFilter: 'ALL',
+  analyzerStateFilter: 'ALL',
+  analyzerSearch: '',
+  analyzerRows: [],
+  pusherRows: [],
+  activeAnalyzerJobId: null,
+  activePusherJobId: null,
+  anaLogFilterStatus: 'ALL',
+  anaLogFilterModule: 'ALL',
+  anaLogFilterAccount: 'ALL',
+  anaLogSearch: '',
+  // Rules Engine & Pause/Budget Logs
+  rulesState: null,
+  selectedSugUids: new Set(),
+  pendingRulesAction: null,
+  autoLogFilterStatus: 'ALL',
+  autoLogFilterModule: 'ALL',
+  autoLogFilterAccount: 'ALL',
+  autoLogSearch: '',
+  // Busy / double-click lock & rate limit popup
+  inFlight: new Set(),
+  rateLimitAlertItems: [],
+  rateLimitContext: ''
+};
+
+let loadingTimerInterval = null;
+
+async function withBusyAction(key, title, subtitle, btnId, fn) {
+  if (STATE.inFlight.has(key)) return;
+  STATE.inFlight.add(key);
+  const btn = btnId ? document.getElementById(btnId) : null;
+  const origHtml = btn ? btn.innerHTML : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = `<span class="inline-block w-3.5 h-3.5 rounded-full border-2 border-current border-t-transparent animate-spin"></span><span>Working...</span>`;
+  }
+  showLoadingOverlay(title, subtitle);
+  try {
+    return await fn();
+  } finally {
+    STATE.inFlight.delete(key);
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = origHtml;
+    }
+    hideLoadingOverlay();
+    lucide.createIcons();
+  }
+}
+
+function showLoadingOverlay(title, subtitle) {
+  const el = document.getElementById('loadingOverlay');
+  if (!el) return;
+  document.getElementById('loadingOverlayTitle').textContent = title || 'Working...';
+  document.getElementById('loadingOverlaySub').textContent = subtitle || 'Please wait — preventing duplicate clicks.';
+  const timerEl = document.getElementById('loadingOverlayTimer');
+  const started = Date.now();
+  timerEl.textContent = 'Elapsed: 0s';
+  if (loadingTimerInterval) clearInterval(loadingTimerInterval);
+  loadingTimerInterval = setInterval(() => {
+    timerEl.textContent = `Elapsed: ${Math.floor((Date.now() - started) / 1000)}s`;
+  }, 500);
+  el.classList.remove('hidden');
+}
+
+function hideLoadingOverlay() {
+  if (loadingTimerInterval) {
+    clearInterval(loadingTimerInterval);
+    loadingTimerInterval = null;
+  }
+  const el = document.getElementById('loadingOverlay');
+  if (el) el.classList.add('hidden');
+}
+
+function showRateLimitPopup(items, contextType) {
+  if (!Array.isArray(items) || !items.length) {
+    hideRateLimitPopup();
+    return;
+  }
+  STATE.rateLimitAlertItems = items.map(it => ({
+    ...it,
+    untilMs: Date.now() + (Number(it.cooldownSecLeft) || 60) * 1000
+  }));
+  STATE.rateLimitContext = contextType || '';
+  renderRateLimitPopup();
+  document.getElementById('rateLimitPopup').classList.remove('hidden');
+  lucide.createIcons();
+}
+
+function hideRateLimitPopup() {
+  STATE.rateLimitAlertItems = [];
+  const el = document.getElementById('rateLimitPopup');
+  if (el) el.classList.add('hidden');
+}
+
+function renderRateLimitPopup() {
+  const wrap = document.getElementById('rateLimitPopupList');
+  if (!wrap || !STATE.rateLimitAlertItems.length) return;
+  const unlocked = !!(STATE.user && STATE.user.adminUnlocked);
+  wrap.innerHTML = STATE.rateLimitAlertItems.map(it => {
+    const secLeft = Math.max(0, Math.ceil((it.untilMs - Date.now()) / 1000));
+    const mm = Math.floor(secLeft / 60);
+    const ss = String(secLeft % 60).padStart(2, '0');
+    const ready = secLeft <= 0;
+    return `
+      <div class="rounded-xl bg-white border border-amber-300 px-3 py-2 text-xs flex items-center gap-2.5 shadow-sm">
+        <div>
+          <span class="font-bold text-rose-700">${esc(it.account)}</span>
+          <span class="text-slate-600">· ${esc(it.reason || 'API Limit')}</span>
+          <div class="text-[11px] font-semibold ${ready ? 'text-emerald-700' : 'text-amber-800'}">
+            ${ready ? 'Ready to rerun now' : `Rerun in ${mm}:${ss}`}
+          </div>
+        </div>
+        ${ready
+          ? `<button onclick="retryRateLimitedAccount('${esc(it.account)}')" class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-semibold hover:bg-emerald-700">Load ${esc(it.account)}</button>`
+          : (unlocked ? `<button onclick="resetAndRetryAccount('${esc(it.account)}')" class="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 font-semibold hover:bg-amber-200">Reset &amp; Load</button>` : '')}
+      </div>`;
+  }).join('');
+}
+
+async function resetAndRetryAccount(acctName) {
+  await resetAcctCooldown(acctName);
+  await retryRateLimitedAccount(acctName);
+}
+
+async function retryRateLimitedAccount(acctName) {
+  if (STATE.rateLimitContext === 'panel') {
+    document.getElementById('panelAccountFilter').value = acctName;
+    await loadPanelData(true);
+  } else if (STATE.rateLimitContext === 'analyzer') {
+    document.getElementById('anaAccountFilter').value = acctName;
+    await runAnalyzerScan(true);
+  } else if (STATE.rateLimitContext === 'pusher') {
+    document.getElementById('anaAccountFilter').value = acctName;
+    await runPusherScan(true);
+  }
+}
+
+let sseSource = null;
+
+function esc(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+async function api(url, opts = {}) {
+  const res = await fetch(url, {
+    headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+    ...opts
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    showLoginScreen(true);
+    throw new Error(data.error || 'Please sign in.');
+  }
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// AUTH & INITIALIZATION
+// ══════════════════════════════════════════════════════════════════════════════
+window.addEventListener('DOMContentLoaded', async () => {
+  lucide.createIcons();
+  try {
+    const me = await fetch('/api/auth/me').then(r => r.json());
+    if (!me.authenticated) {
+      showLoginScreen(me.isDefaultSetup);
+      return;
+    }
+    STATE.user = me.user;
+    await initAuthenticatedApp();
+  } catch (e) {
+    showErrorBanner(e.message);
+  }
+});
+
+function showLoginScreen(isDefaultSetup = false) {
+  document.getElementById('appShell').classList.add('hidden');
+  document.getElementById('loginScreen').classList.remove('hidden');
+  document.getElementById('defaultSetupNotice').classList.toggle('hidden', !isDefaultSetup);
+  lucide.createIcons();
+}
+
+async function submitLogin(e) {
+  e.preventDefault();
+  const errEl = document.getElementById('loginError');
+  errEl.classList.add('hidden');
+  try {
+    const res = await fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: document.getElementById('loginUsername').value.trim(),
+        password: document.getElementById('loginPassword').value
+      })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Login failed');
+    STATE.user = data.user;
+    document.getElementById('loginScreen').classList.add('hidden');
+    await initAuthenticatedApp();
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.classList.remove('hidden');
+  }
+}
+
+async function logoutUser() {
+  await fetch('/api/auth/logout', { method: 'POST' });
+  if (sseSource) { sseSource.close(); sseSource = null; }
+  showLoginScreen(false);
+}
+
+async function initAuthenticatedApp() {
+  document.getElementById('loginScreen').classList.add('hidden');
+  document.getElementById('appShell').classList.remove('hidden');
+  renderUserAdminBadge();
+  connectSSE();
+  await bootstrapWorkspace();
+  switchMode(STATE.activeMode);
+}
+
+function renderUserAdminBadge() {
+  const u = STATE.user || {};
+  const badge = document.getElementById('btnAdminBadge');
+  const txt = document.getElementById('userBadgeText');
+  const lockBadge = document.getElementById('rulesAdminLockBadge');
+  const unlocked = !!u.adminUnlocked;
+
+  txt.textContent = `${u.displayName || u.username || 'Team'} · ${unlocked ? 'Admin' : 'Operator'}`;
+  badge.className = unlocked
+    ? 'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold border bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100 transition'
+    : 'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold border bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100 transition';
+
+  if (lockBadge) {
+    lockBadge.textContent = unlocked ? 'Unlocked' : 'Locked (View Only)';
+    lockBadge.className = unlocked
+      ? 'px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 text-emerald-800'
+      : 'px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800';
+  }
+
+  document.querySelectorAll('.admin-lockable').forEach(el => {
+    el.disabled = !unlocked;
+    el.classList.toggle('opacity-50', !unlocked);
+    el.classList.toggle('cursor-not-allowed', !unlocked);
+  });
+}
+
+async function handleAdminLockClick() {
+  if (!STATE.user) return;
+  if (STATE.user.adminUnlocked && STATE.user.role !== 'admin') {
+    await api('/api/auth/unlock-admin', { method: 'POST', body: JSON.stringify({ lock: true }) });
+    STATE.user.adminUnlocked = false;
+    renderUserAdminBadge();
+    return;
+  }
+  if (STATE.user.adminUnlocked) return;
+  document.getElementById('adminPinInput').value = '';
+  document.getElementById('modalAdminPin').classList.remove('hidden');
+}
+
+async function submitAdminPin() {
+  try {
+    const pin = document.getElementById('adminPinInput').value;
+    const res = await api('/api/auth/unlock-admin', { method: 'POST', body: JSON.stringify({ pin }) });
+    STATE.user.adminUnlocked = !!res.adminUnlocked;
+    closeModal('modalAdminPin');
+    renderUserAdminBadge();
+    appendLog('Admin controls unlocked.', 'success');
+  } catch (e) {
+    showErrorBanner(e.message);
+  }
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// SSE LIVE SYNC (API METERS, VISIBLE TEAM LOCKS, PROGRESS & LOGS)
+// ══════════════════════════════════════════════════════════════════════════════
+function connectSSE() {
+  if (sseSource) sseSource.close();
+  const es = new EventSource('/api/events');
+  sseSource = es;
+
+  es.addEventListener('team_status', e => {
+    STATE.teamStatus = JSON.parse(e.data || '{}');
+    renderAccountMeterStrip();
+  });
+
+  es.addEventListener('queue_changed', e => {
+    const d = JSON.parse(e.data || '{}');
+    if (Array.isArray(d.stagedQueue)) {
+      STATE.queue = d.stagedQueue;
+      renderQueue();
+    }
+  });
+
+  es.addEventListener('item_update', e => {
+    const patch = JSON.parse(e.data || '{}');
+    const idx = STATE.queue.findIndex(q => q.uid === patch.uid);
+    if (idx >= 0) {
+      STATE.queue[idx] = { ...STATE.queue[idx], ...patch };
+      renderQueue();
+    }
+  });
+
+  es.addEventListener('progress', e => {
+    const d = JSON.parse(e.data || '{}');
+    showLiveBanner(d.pct, d.label);
+  });
+
+  es.addEventListener('log', e => {
+    const d = JSON.parse(e.data || '{}');
+    appendLog(d.msg, d.type);
+  });
+
+  es.addEventListener('launch_done', async e => {
+    const d = JSON.parse(e.data || '{}');
+    if (!d.ok && d.error) showErrorBanner(d.error);
+    await refreshBootstrapQuiet();
+    setTimeout(hideLiveBanner, 2500);
+  });
+
+  es.addEventListener('analyzer_progress', e => {
+    const d = JSON.parse(e.data || '{}');
+    if (STATE.activeAnalyzerJobId && d.jobId && d.jobId !== STATE.activeAnalyzerJobId) return;
+    if (d.msg) {
+      showLiveBanner(55, d.msg);
+      renderApplyBannerProgress('anaApplyStatusBanner', d.msg);
+    }
+  });
+
+  es.addEventListener('analyzer_done', e => {
+    const d = JSON.parse(e.data || '{}');
+    STATE.activeAnalyzerJobId = null;
+    if (!d.ok && d.error) showErrorBanner(d.error);
+    const list = Array.isArray(d.results) ? d.results : [];
+    list.forEach(r => {
+      const row = STATE.analyzerRows.find(x => x.uid === r.uid);
+      if (row) {
+        row.resultMsg = (r.ok ? '✅ ' : '❌ ') + r.message;
+        if (r.ok) row.action = 'Keep';
+      }
+    });
+    if (list.length) renderAnalyzerTable();
+    renderApplyBannerResult('anaApplyStatusBanner', 'Analyzer Apply', d, "setAnalyzerTab('logs')");
+    const okCount = list.filter(r => r.ok).length;
+    const failCount = list.length - okCount;
+    if (!d.ok && d.error) {
+      showToast(`Analyzer apply failed: ${d.error}`, 'error');
+    } else if (list.length) {
+      showToast(
+        failCount ? `Analyzer: ${okCount}/${list.length} succeeded, ${failCount} failed` : `✅ Analyzer applied ${okCount}/${list.length} cleanly!`,
+        failCount ? 'error' : 'success'
+      );
+    }
+    setTimeout(hideLiveBanner, 1200);
+    loadRulesState();
+    refreshTeamStatusQuiet();
+  });
+
+  es.addEventListener('pusher_progress', e => {
+    const d = JSON.parse(e.data || '{}');
+    if (STATE.activePusherJobId && d.jobId && d.jobId !== STATE.activePusherJobId) return;
+    if (d.msg) {
+      showLiveBanner(55, d.msg);
+      renderApplyBannerProgress('pusherApplyStatusBanner', d.msg);
+    }
+  });
+
+  es.addEventListener('pusher_done', e => {
+    const d = JSON.parse(e.data || '{}');
+    STATE.activePusherJobId = null;
+    if (!d.ok && d.error) showErrorBanner(d.error);
+    const list = Array.isArray(d.results) ? d.results : [];
+    list.forEach(r => {
+      const row = STATE.pusherRows.find(x => x.uid === r.uid);
+      if (row) row.resultMsg = (r.ok ? '✅ ' : '❌ ') + r.message;
+    });
+    if (list.length) renderPusherTable();
+    renderApplyBannerResult('pusherApplyStatusBanner', d.auto ? 'Auto Ad Pusher' : 'Ad Pusher Top-Up', d, "setAnalyzerTab('logs', 'pusher_manual')");
+    const okCount = list.filter(r => r.ok).length;
+    const failCount = list.length - okCount;
+    if (!d.ok && d.error) {
+      showToast(`Ad Pusher failed: ${d.error}`, 'error');
+    } else if (d.summary) {
+      showToast(d.summary, 'success');
+    } else if (list.length) {
+      showToast(
+        failCount ? `Ad Pusher: ${okCount}/${list.length} pushed, ${failCount} failed` : `✅ Pushed ${okCount}/${list.length} ad set(s)!`,
+        failCount ? 'error' : 'success'
+      );
+    }
+    setTimeout(hideLiveBanner, 1200);
+    loadRulesState();
+    refreshTeamStatusQuiet();
+  });
+
+  es.addEventListener('automation_log_updated', () => {
+    loadRulesState();
+  });
+
+  es.addEventListener('rules_progress', e => {
+    const d = JSON.parse(e.data || '{}');
+    showLiveBanner(d.pct, d.label);
+  });
+
+  es.addEventListener('rules_log', e => {
+    const d = JSON.parse(e.data || '{}');
+    appendLog(`[Rules] ${d.msg}`, d.type);
+  });
+
+  es.addEventListener('rules_done', async e => {
+    const d = JSON.parse(e.data || '{}');
+    if (!d.ok && d.error) showErrorBanner(d.error);
+    await loadRulesState();
+    setTimeout(hideLiveBanner, 2000);
+  });
+}
+
+// Cooldown countdown ticker for top meter strip & popup alert
+setInterval(() => {
+  const accts = (STATE.teamStatus && STATE.teamStatus.accounts) || {};
+  let hasCooldown = false;
+  for (const a of Object.values(accts)) {
+    if (a.inCooldown && a.cooldownSecLeft > 0) {
+      a.cooldownSecLeft = Math.max(0, a.cooldownSecLeft - 1);
+      hasCooldown = true;
+    }
+  }
+  if (hasCooldown) renderAccountMeterStrip();
+  if (STATE.rateLimitAlertItems.length) renderRateLimitPopup();
+}, 1000);
+
+function renderAccountMeterStrip() {
+  const wrap = document.getElementById('accountMeterStrip');
+  if (!wrap) return;
+  const acctsMap = (STATE.teamStatus && STATE.teamStatus.accounts) || {};
+  const names = STATE.accounts.length ? STATE.accounts.map(a => a.name) : Object.keys(acctsMap);
+  const unlocked = !!(STATE.user && STATE.user.adminUnlocked);
+
+  wrap.innerHTML = names.map(name => {
+    const st = acctsMap[name] || { calls1h: 0, hourlyCallCap: 250, effectivePct: 0, status: 'healthy', lock: null };
+    const lk = st.lock;
+    let ring = 'border-slate-200 bg-slate-50 text-slate-700';
+    let barColor = 'bg-emerald-500';
+    let statusTxt = 'Ready';
+
+    if (st.inCooldown || st.status === 'cooldown') {
+      ring = 'border-rose-300 bg-rose-50 text-rose-800';
+      barColor = 'bg-rose-500';
+      const mins = Math.floor((st.cooldownSecLeft || 0) / 60);
+      const secs = String((st.cooldownSecLeft || 0) % 60).padStart(2, '0');
+      statusTxt = `⛔ ${mins}:${secs}`;
+    } else if (lk) {
+      ring = 'border-blue-300 bg-blue-50 text-blue-900';
+      barColor = st.effectivePct >= 70 ? 'bg-amber-500' : 'bg-[#1877F2]';
+      statusTxt = `🔒 ${lk.holder}: ${lk.task}`;
+    } else if (st.status === 'warning') {
+      ring = 'border-amber-300 bg-amber-50 text-amber-900';
+      barColor = 'bg-amber-500';
+      statusTxt = 'Slowing';
+    }
+
+    const adminAction = (unlocked && lk)
+      ? `<button onclick="forceUnlockAccount('${esc(name)}')" title="Admin Force Unlock" class="ml-1 text-[10px] underline font-bold text-rose-700">Unlock</button>`
+      : (unlocked && st.inCooldown)
+        ? `<button onclick="resetAcctCooldown('${esc(name)}')" title="Reset API Cooldown" class="ml-1 text-[10px] underline font-bold text-rose-700">Reset</button>`
+        : '';
+
+    return `
+      <div class="shrink-0 rounded-xl border ${ring} px-2.5 py-1.5 min-w-[146px] space-y-1">
+        <div class="flex items-center justify-between gap-1.5 text-[11px]">
+          <span class="font-bold">${esc(name)}</span>
+          <span class="font-semibold">${st.effectivePct}% <span class="opacity-70">(${st.calls1h}/${st.hourlyCallCap})</span></span>
+        </div>
+        <div class="w-full h-1 rounded-full bg-white/80 overflow-hidden border border-black/5">
+          <div class="h-full ${barColor} transition-all" style="width:${Math.min(100, st.effectivePct)}%"></div>
+        </div>
+        <div class="flex items-center justify-between text-[10px] font-medium truncate">
+          <span class="truncate" title="${esc(lk ? lk.detail : st.lastReason || 'Ready')}">${esc(statusTxt)}</span>
+          ${adminAction}
+        </div>
+      </div>`;
+  }).join('');
+}
+
+async function forceUnlockAccount(acctName) {
+  try {
+    await api('/api/locks/force-unlock', { method: 'POST', body: JSON.stringify({ account: acctName }) });
+    appendLog(`Admin force-unlocked ${acctName}.`, 'info');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+async function resetAcctCooldown(acctName) {
+  try {
+    await api('/api/api-limits/reset', { method: 'POST', body: JSON.stringify({ account: acctName, clearCounter: true }) });
+    appendLog(`Reset API cooldown for ${acctName}.`, 'success');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// BOOTSTRAP & NAVIGATION
+// ══════════════════════════════════════════════════════════════════════════════
+async function bootstrapWorkspace() {
+  const data = await api('/api/bootstrap');
+  applyBootstrapData(data);
+  if (STATE.builderAdSets.length === 0) {
+    addBuilderAdSet({ offer: STATE.offersByProduct.AT[0] || 'Cycle', lang: 'Hindi', adsCount: 6, driveStartNum: 1 });
+  }
+  renderQueue();
+  renderLaunchHistory();
+  renderAccountMeterStrip();
+  renderTeamActivity();
+  loadRulesState().catch(() => {});
+  lucide.createIcons();
+}
+
+async function refreshBootstrapQuiet() {
+  try {
+    const data = await api('/api/bootstrap');
+    applyBootstrapData(data);
+    renderQueue();
+    renderLaunchHistory();
+    renderTeamActivity();
+  } catch {}
+}
+
+async function refreshTeamStatusQuiet() {
+  try {
+    const d = await api('/api/team/status');
+    STATE.teamStatus = d;
+    STATE.teamActivity = d.teamActivity || [];
+    renderAccountMeterStrip();
+    renderTeamActivity();
+  } catch {}
+}
+
+function applyBootstrapData(data) {
+  STATE.accounts = data.accounts || [];
+  STATE.accountMap = {};
+  STATE.accounts.forEach(a => { STATE.accountMap[a.name] = a; });
+  STATE.teamStatus = data.teamStatus || STATE.teamStatus;
+  STATE.teamActivity = data.teamActivity || [];
+  STATE.offersByProduct = data.offersByProduct || { AT: [], MT: [] };
+  STATE.locations = data.locations || [];
+  STATE.locMap = {};
+  STATE.locations.forEach(l => { STATE.locMap[l.name] = l; });
+  STATE.states = STATE.locations.length ? STATE.locations.map(l => l.name) : (data.states || ['APTS']);
+  STATE.languages = data.languages || ['Hindi', 'Telugu', 'English'];
+  STATE.igPresets = data.igPresets || [];
+  STATE.igMap = {};
+  STATE.igPresets.forEach(ig => { STATE.igMap[ig.name] = ig; });
+  STATE.adCopies = data.adCopies || {};
+  STATE.queue = Array.isArray(data.stagedQueue) ? data.stagedQueue : [];
+  STATE.launchHistory = data.launchHistory || [];
+  populateDropdowns();
+}
+
+function populateDropdowns() {
+  const acctOpts = STATE.accounts.map(a => `<option value="${esc(a.name)}">${esc(a.name)}</option>`).join('');
+  document.getElementById('fAccount').innerHTML = acctOpts;
+  document.getElementById('toolQuotaAccount').innerHTML = acctOpts;
+  const allAcctOpts = `<option value="ALL">All 8 Accounts</option>` + acctOpts;
+  document.getElementById('panelAccountFilter').innerHTML = allAcctOpts;
+  document.getElementById('anaAccountFilter').innerHTML = allAcctOpts;
+  const autoLogAcctEl = document.getElementById('autoLogAccountFilter');
+  if (autoLogAcctEl) autoLogAcctEl.innerHTML = `<option value="ALL">All Accounts</option>` + acctOpts;
+  const anaLogAcctEl = document.getElementById('anaLogAccountFilter');
+  if (anaLogAcctEl) anaLogAcctEl.innerHTML = `<option value="ALL">All Accounts</option>` + acctOpts;
+
+  const fState = document.getElementById('fState');
+  const prevState = fState.value;
+  fState.innerHTML = STATE.locations.map(l => `<option value="${esc(l.name)}">${esc(l.name)}${!l.builtIn ? ' ★' : ''}</option>`).join('');
+  if (prevState && STATE.states.includes(prevState)) fState.value = prevState;
+  else if (STATE.states.includes('APTS')) fState.value = 'APTS';
+
+  const fIG = document.getElementById('fIG');
+  fIG.innerHTML = STATE.igPresets.map(ig => `<option value="${esc(ig.name)}">${esc(ig.name)}${ig.notes ? ' — ' + esc(ig.notes) : ''}</option>`).join('');
+
+  onBuilderAccountChange();
+  onBuilderStateChange();
+  onBuilderIGChange();
+}
+
+function switchMode(mode) {
+  STATE.activeMode = mode;
+  localStorage.setItem('studio_mode', mode);
+  ['launch', 'panel', 'analyzer', 'rules'].forEach(m => {
+    document.getElementById(`view-${m}`).classList.toggle('hidden', m !== mode);
+    const btn = document.getElementById(`modeBtn-${m}`);
+    if (m === mode) {
+      btn.className = 'mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition bg-white text-slate-900 shadow-sm';
+    } else {
+      btn.className = 'mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition text-slate-600 hover:text-slate-900';
+    }
+  });
+  if (mode === 'panel') renderPanelTable();
+  lucide.createIcons();
+}
+
+async function stopMyActiveJobs() {
+  try {
+    await api('/api/stop', { method: 'POST', body: JSON.stringify({}) });
+    appendLog('Stop signal sent for your active jobs.', 'warn');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// MODE 1: LAUNCH STUDIO & ATOMIC MULTI-USER QUEUE
+// ══════════════════════════════════════════════════════════════════════════════
+function syncPartnershipControlForAccount(acct, preferredVal = null) {
+  const pSel = document.getElementById('fPartnership');
+  if (!pSel || !acct) return;
+  const noPartner = acct.partner === false;
+  const optOn = Array.from(pSel.options).find(o => o.value === 'ON');
+  const optBoth = Array.from(pSel.options).find(o => o.value === 'BOTH');
+  const optAuto = Array.from(pSel.options).find(o => o.value === 'Auto');
+  if (optOn) {
+    optOn.disabled = noPartner;
+    optOn.textContent = noPartner ? 'ON (No Partner Permission)' : 'ON (Sponsor Partnership)';
+  }
+  if (optBoth) {
+    optBoth.disabled = noPartner;
+    optBoth.textContent = noPartner ? 'Both (No Partner Permission)' : 'Partnership + Own Page (Both)';
+  }
+  if (optAuto) {
+    optAuto.textContent = noPartner
+      ? 'Auto (OFF — Direct Only)'
+      : (acct.partner === 'always_on' ? 'Auto (ON — Sponsor)' : 'Auto (Policy)');
+  }
+  if (noPartner) {
+    pSel.value = 'OFF';
+  } else if (preferredVal && ['Auto', 'ON', 'BOTH', 'OFF'].includes(preferredVal)) {
+    pSel.value = preferredVal;
+  } else if (STATE.lastBuilderAccount !== acct.name) {
+    pSel.value = 'Auto';
+  }
+  STATE.lastBuilderAccount = acct.name;
+}
+
+function onBuilderAccountChange() {
+  const acct = STATE.accountMap[document.getElementById('fAccount').value];
+  if (!acct) return;
+  const partnerLbl = acct.partner === false ? 'Direct Own Page' : (acct.partner === 'always_on' ? 'Sponsor Auto-ON' : 'Partnership Auto');
+  document.getElementById('fAccountPixelHint').textContent = `Page: ${acct.page || 'Auto'} · Pixel: ${acct.pixel || 'Auto'} · ${partnerLbl}`;
+  const keepDupUrl = !!(STATE.duplicatingMode && document.getElementById('fDupKeepUrl')?.checked);
+  if (!STATE.editingQueueId) {
+    if (!keepDupUrl) document.getElementById('fDestUrl').value = acct.destUrl || '';
+    syncPartnershipControlForAccount(acct, STATE.duplicatingMode ? document.getElementById('fPartnership')?.value : null);
+  } else {
+    syncPartnershipControlForAccount(acct, document.getElementById('fPartnership')?.value);
+  }
+  const vrSel = document.getElementById('fValueRule');
+  const prevRule = vrSel.value;
+  const rules = acct.valueRules || ['None'];
+  vrSel.innerHTML = rules.map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join('');
+  if (prevRule && rules.includes(prevRule)) vrSel.value = prevRule;
+  updateNamePreview();
+}
+
+async function onBuilderProductChange() {
+  const prod = document.getElementById('fProduct').value;
+  let offers = STATE.offersByProduct[prod] || [];
+  STATE.builderAdSets.forEach(as => {
+    as.product = prod;
+    if (offers.length && !offers.includes(as.offer)) as.offer = offers[0];
+  });
+  renderBuilderAdSets();
+  updateNamePreview();
+  try {
+    const d = await api(`/api/drive/offers?product=${encodeURIComponent(prod)}&refresh=1`);
+    if (d && Array.isArray(d.offers) && d.offers.length) {
+      STATE.offersByProduct[prod] = d.offers;
+      STATE.builderAdSets.forEach(as => {
+        if (as.product === prod && !d.offers.includes(as.offer)) as.offer = d.offers[0];
+      });
+      renderBuilderAdSets();
+      updateNamePreview();
+    }
+  } catch {}
+}
+
+function onBuilderStateChange() {
+  const loc = STATE.locMap[document.getElementById('fState').value];
+  document.getElementById('fStateDetailsHint').textContent = loc ? `${loc.placesText} (${loc.radiusKm || 40}km)` : '';
+  updateNamePreview();
+}
+
+function onBuilderIGChange() {
+  const ig = STATE.igMap[document.getElementById('fIG').value];
+  if (!ig) return;
+  document.getElementById('fIgKeywordCount').textContent = ig.keywords && ig.keywords.length ? `${ig.keywords.length} keywords` : 'Broad';
+  document.getElementById('fIgKeywordsPreview').textContent = ig.keywords && ig.keywords.length ? ig.keywords.join(', ') : 'Broad targeting (no interest restrictions).';
+  updateNamePreview();
+}
+
+function onBidStrategyChange() {
+  const strat = document.getElementById('fBidStrategy').value;
+  const bidEl = document.getElementById('fBid');
+  bidEl.disabled = strat === 'Highest Volume';
+  if (bidEl.disabled) bidEl.value = 0;
+  else if (Number(bidEl.value) === 0) bidEl.value = 120;
+}
+
+function onDestUrlInput() {
+  document.getElementById('urlVerifyBadge').textContent = '';
+}
+
+async function verifyBuilderUrl() {
+  const url = document.getElementById('fDestUrl').value.trim();
+  const badge = document.getElementById('urlVerifyBadge');
+  badge.textContent = 'Checking URL...';
+  try {
+    const res = await api('/api/url/check', { method: 'POST', body: JSON.stringify({ url }) });
+    badge.className = `mt-1 text-[11px] font-semibold ${res.ok ? 'text-emerald-600' : 'text-rose-600'}`;
+    badge.textContent = (res.ok ? '✓ ' : '✗ ') + res.message;
+  } catch (e) {
+    badge.className = 'mt-1 text-[11px] text-rose-600';
+    badge.textContent = e.message;
+  }
+}
+
+async function rescanDriveQuick() {
+  const btn = document.getElementById('btnQuickRescanDrive');
+  btn.disabled = true;
+  try {
+    const d = await api('/api/drive/rescan', { method: 'POST', body: JSON.stringify({}) });
+    STATE.offersByProduct = d.offersByProduct || STATE.offersByProduct;
+    renderBuilderAdSets();
+    if (STATE.analyzerRows && STATE.analyzerRows.length) renderAnalyzerTable();
+    const atCnt = (STATE.offersByProduct.AT || []).length;
+    const mtCnt = (STATE.offersByProduct.MT || []).length;
+    showToast(`Drive folders synced: ${atCnt} AT roots, ${mtCnt} MT roots`, 'success');
+    appendLog(`Drive folders rescanned (${atCnt} AT, ${mtCnt} MT).`, 'success');
+  } catch (e) { showErrorBanner(e.message); }
+  btn.disabled = false;
+}
+
+function addBuilderAdSet(preset = {}) {
+  const prod = preset.product || document.getElementById('fProduct').value || 'AT';
+  const offers = STATE.offersByProduct[prod] || [];
+  STATE.builderAdSets.push({
+    product: prod,
+    offer: preset.offer || offers[0] || 'Cycle',
+    lang: preset.lang || 'Hindi',
+    adsCount: preset.adsCount || 6,
+    driveStartNum: preset.driveStartNum || 1,
+    mediaSource: preset.mediaSource || 'drive',
+    localFiles: preset.localFiles || []
+  });
+  document.getElementById('fAdsetCount').value = STATE.builderAdSets.length;
+  renderBuilderAdSets();
+  updateNamePreview();
+}
+
+function setBuilderAdSetCount(val) {
+  const n = Math.max(1, Math.min(12, parseInt(val, 10) || 1));
+  while (STATE.builderAdSets.length < n) addBuilderAdSet();
+  if (STATE.builderAdSets.length > n) {
+    STATE.builderAdSets = STATE.builderAdSets.slice(0, n);
+    renderBuilderAdSets();
+    updateNamePreview();
+  }
+}
+
+function removeBuilderAdSet(idx) {
+  if (STATE.builderAdSets.length <= 1) return;
+  STATE.builderAdSets.splice(idx, 1);
+  document.getElementById('fAdsetCount').value = STATE.builderAdSets.length;
+  renderBuilderAdSets();
+  updateNamePreview();
+}
+
+function updateBuilderAdSetField(idx, field, val) {
+  if (!STATE.builderAdSets[idx]) return;
+  STATE.builderAdSets[idx][field] = val;
+  updateNamePreview();
+}
+
+function renderBuilderAdSets() {
+  const wrap = document.getElementById('builderAdSetsContainer');
+  const locked = !!STATE.adsetsLocked;
+  const disAttr = locked ? 'disabled' : '';
+  const lockCls = locked ? 'opacity-75 bg-slate-100 cursor-not-allowed' : 'bg-white';
+  const countCtrl = document.getElementById('builderAdsetCountControls');
+  if (countCtrl) countCtrl.classList.toggle('hidden', locked);
+
+  wrap.innerHTML = STATE.builderAdSets.map((as, idx) => {
+    let offers = (STATE.offersByProduct[as.product] || []).slice();
+    if (as.offer && !offers.includes(as.offer)) offers.unshift(as.offer);
+    const offerOpts = offers.length
+      ? offers.map(o => `<option value="${esc(o)}" ${o === as.offer ? 'selected' : ''}>${esc(o)}</option>`).join('')
+      : '<option value="">No Drive folders</option>';
+    const langOpts = STATE.languages.map(l => `<option value="${esc(l)}" ${l === as.lang ? 'selected' : ''}>${esc(l)}</option>`).join('');
+    return `
+      <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-2 text-xs">
+        <div class="flex items-center justify-between gap-2">
+          <span class="font-bold text-slate-700">Ad Set ${idx + 1} ${locked ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700 text-[10px]">Locked</span>' : ''}</span>
+          <div class="flex items-center gap-1.5">
+            <button type="button" onclick="previewAdSetDrive(${idx})" class="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] font-semibold text-[#1877F2] hover:bg-blue-50">Preview</button>
+            ${!locked ? `<label class="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] font-semibold text-slate-600 cursor-pointer hover:bg-slate-100">
+              Local<input type="file" multiple accept="image/*,video/*" class="hidden" onchange="uploadLocalAdSetFiles(${idx}, this.files)" />
+            </label>` : ''}
+            ${(!locked && STATE.builderAdSets.length > 1) ? `<button type="button" onclick="removeBuilderAdSet(${idx})" class="text-rose-500 hover:text-rose-700 font-bold px-1">✕</button>` : ''}
+          </div>
+        </div>
+        <div class="grid grid-cols-4 gap-1.5">
+          <select ${disAttr} onchange="updateBuilderAdSetField(${idx}, 'offer', this.value)" class="rounded-lg border border-slate-300 ${lockCls} px-2 py-1 font-medium">${offerOpts}</select>
+          <select ${disAttr} onchange="updateBuilderAdSetField(${idx}, 'lang', this.value)" class="rounded-lg border border-slate-300 ${lockCls} px-2 py-1 font-medium">${langOpts}</select>
+          <input ${disAttr} type="number" min="1" max="15" value="${as.adsCount}" onchange="updateBuilderAdSetField(${idx}, 'adsCount', Number(this.value))" title="Ads count" class="rounded-lg border border-slate-300 ${lockCls} px-2 py-1 text-center font-semibold" />
+          <input ${disAttr} type="number" min="1" value="${as.driveStartNum}" onchange="updateBuilderAdSetField(${idx}, 'driveStartNum', Number(this.value))" title="Start from file #" class="rounded-lg border border-slate-300 ${lockCls} px-2 py-1 text-center font-semibold" />
+        </div>
+        ${as.mediaSource === 'local' && as.localFiles.length ? `<p class="text-[11px] text-emerald-700 font-semibold">Using ${as.localFiles.length} local file(s) ${!locked ? `· <button type="button" onclick="updateBuilderAdSetField(${idx}, 'mediaSource', 'drive'); renderBuilderAdSets()" class="underline">Switch to Drive</button>` : ''}</p>` : ''}
+      </div>`;
+  }).join('');
+}
+
+async function previewAdSetDrive(idx) {
+  const as = STATE.builderAdSets[idx];
+  if (!as) return;
+  try {
+    const url = `/api/drive/preview?product=${encodeURIComponent(as.product)}&offer=${encodeURIComponent(as.offer)}&lang=${encodeURIComponent(as.lang)}&start=${as.driveStartNum}&count=${as.adsCount}`;
+    const d = await api(url);
+    document.getElementById('previewModalMeta').textContent = `${as.product} / ${as.offer} / ${as.lang} — ${d.selectedCount} selected (${d.totalAvailable} available): ${d.reason}`;
+    document.getElementById('previewModalList').innerHTML = (d.items || []).map(it =>
+      `<div class="p-2 rounded-lg bg-slate-50 border border-slate-200 flex justify-between"><span>#${it.num} · ${esc(it.name)}</span><span class="font-bold uppercase text-[#1877F2]">${esc(it.type)}</span></div>`
+    ).join('') || '<p class="text-rose-600">No files found.</p>';
+    document.getElementById('modalPreviewFiles').classList.remove('hidden');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+async function uploadLocalAdSetFiles(idx, fileList) {
+  if (!fileList || !fileList.length) return;
+  const files = [];
+  for (const f of fileList) {
+    const dataBase64 = await new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(r.result);
+      r.onerror = reject;
+      r.readAsDataURL(f);
+    });
+    files.push({ name: f.name, dataBase64 });
+  }
+  try {
+    const res = await api('/api/media/upload', { method: 'POST', body: JSON.stringify({ files }) });
+    STATE.builderAdSets[idx].mediaSource = 'local';
+    STATE.builderAdSets[idx].localFiles = res.files || [];
+    renderBuilderAdSets();
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+function updateNamePreview() {
+  const prod = document.getElementById('fProduct').value;
+  const state = document.getElementById('fState').value;
+  const ig = document.getElementById('fIG').value.replace(/\s+/g, '');
+  const mode = document.getElementById('fBudgetMode').value;
+  const num = document.getElementById('fCampNum').value;
+  const bgt = document.getElementById('fBudget').value || 500;
+  document.getElementById('previewCampName').textContent = `${prod} ${state} ${num} ${ig} ${mode}`;
+  document.getElementById('previewBudgetTag').textContent = `${mode} • ₹${bgt}/day`;
+  document.getElementById('previewAdsetNames').innerHTML = STATE.builderAdSets.map((as, i) =>
+    `<span class="px-2 py-0.5 rounded-md bg-white border border-blue-200 text-[11px] font-medium text-slate-700">${esc(`${as.product} ${as.offer} ${as.lang} Series 1`)} (${as.adsCount} ads)</span>`
+  ).join('');
+}
+
+function updateDuplicateUiState() {
+  const banner = document.getElementById('duplicateCampaignBanner');
+  const txtEl = document.getElementById('dupBannerText');
+  const lockBtn = document.getElementById('btnToggleAdSetLock');
+  const prodSel = document.getElementById('fProduct');
+  if (banner) banner.classList.toggle('hidden', !STATE.duplicatingMode);
+  if (txtEl && STATE.duplicatingMode) {
+    txtEl.textContent = `Duplicating Campaign — ${STATE.builderAdSets.length} Ad Set(s) Preserved (Change Account / IG / Budget / Camp #)`;
+  }
+  if (lockBtn) lockBtn.textContent = STATE.adsetsLocked ? 'Unlock Ad Sets' : 'Lock Ad Sets';
+  if (prodSel) prodSel.disabled = !!(STATE.duplicatingMode && STATE.adsetsLocked);
+}
+
+function toggleAdSetsLock() {
+  STATE.adsetsLocked = !STATE.adsetsLocked;
+  updateDuplicateUiState();
+  renderBuilderAdSets();
+}
+
+function cancelDuplicateMode() {
+  resetBuilderForm();
+}
+
+function nextCampNumOption(accountName, product, state, ig, budgetMode, fallback = 'Camp 1') {
+  const used = new Set(
+    (STATE.queue || [])
+      .filter(q => q.accountName === accountName && q.product === product && q.state === state && q.ig === ig && q.budgetMode === budgetMode)
+      .map(q => String(q.campNum || 'Camp 1'))
+  );
+  for (let n = 1; n <= 10; n++) {
+    const label = `Camp ${n}`;
+    if (!used.has(label)) return label;
+  }
+  return fallback;
+}
+
+function resetBuilderForm() {
+  STATE.editingQueueId = null;
+  STATE.duplicatingMode = false;
+  STATE.adsetsLocked = false;
+  document.getElementById('btnSaveToQueueText').textContent = 'Add Campaign to Queue';
+  document.getElementById('btnCancelEdit').classList.add('hidden');
+  updateDuplicateUiState();
+  STATE.builderAdSets = [];
+  addBuilderAdSet();
+  const acct = STATE.accountMap[document.getElementById('fAccount')?.value];
+  if (acct) {
+    syncPartnershipControlForAccount(acct, acct.partner === false ? 'OFF' : 'Auto');
+  }
+}
+
+function cancelEditQueue() {
+  resetBuilderForm();
+}
+
+function buildQueueItemFromBuilder() {
+  const prod = document.getElementById('fProduct').value;
+  const state = document.getElementById('fState').value;
+  const ig = document.getElementById('fIG').value;
+  const budgetMode = document.getElementById('fBudgetMode').value;
+  const campNum = document.getElementById('fCampNum').value;
+  return {
+    uid: STATE.editingQueueId || `q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    selected: true,
+    status: 'draft',
+    statusText: 'Draft',
+    accountName: document.getElementById('fAccount').value,
+    product: prod,
+    state,
+    ig,
+    budgetMode,
+    campNum,
+    campName: document.getElementById('previewCampName').textContent,
+    budget: parseFloat(document.getElementById('fBudget').value) || 500,
+    bidStrategy: document.getElementById('fBidStrategy').value,
+    bid: parseFloat(document.getElementById('fBid').value) || 0,
+    attribution: document.getElementById('fAttribution').value,
+    valueRule: document.getElementById('fValueRule').value,
+    partnership: (STATE.accountMap[document.getElementById('fAccount').value]?.partner === false) ? 'OFF' : document.getElementById('fPartnership').value,
+    placements: document.getElementById('fPlacements').value,
+    gender: document.getElementById('fGender').value,
+    ageMin: parseInt(document.getElementById('fAgeMin').value, 10) || 24,
+    ageMax: parseInt(document.getElementById('fAgeMax').value, 10) || 64,
+    destUrl: document.getElementById('fDestUrl').value.trim(),
+    adsets: STATE.builderAdSets.map(as => ({
+      ...as,
+      asName: `${as.product} ${as.offer} ${as.lang} Series 1`
+    }))
+  };
+}
+
+async function saveBuilderToQueue({ keepForDuplicate = false } = {}) {
+  const item = buildQueueItemFromBuilder();
+  try {
+    const res = await api('/api/queue/item', { method: 'POST', body: JSON.stringify({ item }) });
+    STATE.queue = res.stagedQueue || STATE.queue;
+    renderQueue();
+    if (keepForDuplicate) {
+      STATE.editingQueueId = null;
+      STATE.duplicatingMode = true;
+      STATE.adsetsLocked = true;
+      document.getElementById('fCampNum').value = nextCampNumOption(item.accountName, item.product, item.state, item.ig, item.budgetMode, item.campNum);
+      document.getElementById('btnSaveToQueueText').textContent = 'Add Duplicate to Queue';
+      document.getElementById('btnCancelEdit').classList.remove('hidden');
+      updateDuplicateUiState();
+      renderBuilderAdSets();
+      updateNamePreview();
+      showToast(`Staged "${item.campName}" — all ${item.adsets.length} Ad Sets kept! Change Account / IG / Budget to stage another.`, 'success');
+    } else {
+      resetBuilderForm();
+    }
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+async function saveBuilderAndDuplicate() {
+  await saveBuilderToQueue({ keepForDuplicate: true });
+}
+
+function duplicateQueueItem(uid) {
+  const q = STATE.queue.find(x => x.uid === uid);
+  if (!q) return;
+  STATE.editingQueueId = null;
+  STATE.duplicatingMode = true;
+  STATE.adsetsLocked = true;
+  document.getElementById('fAccount').value = q.accountName;
+  onBuilderAccountChange();
+  document.getElementById('fProduct').value = q.product;
+  document.getElementById('fState').value = q.state;
+  document.getElementById('fBudgetMode').value = q.budgetMode;
+  document.getElementById('fIG').value = q.ig;
+  document.getElementById('fCampNum').value = nextCampNumOption(q.accountName, q.product, q.state, q.ig, q.budgetMode, q.campNum || 'Camp 1');
+  document.getElementById('fBudget').value = q.budget;
+  document.getElementById('fBidStrategy').value = q.bidStrategy;
+  document.getElementById('fBid').value = q.bid;
+  if (q.attribution) document.getElementById('fAttribution').value = q.attribution;
+  if (q.valueRule && Array.from(document.getElementById('fValueRule').options).some(o => o.value === q.valueRule)) {
+    document.getElementById('fValueRule').value = q.valueRule;
+  }
+  const acct = STATE.accountMap[q.accountName];
+  syncPartnershipControlForAccount(acct, (acct && acct.partner === false) ? 'OFF' : (q.partnership || 'Auto'));
+  if (q.placements) document.getElementById('fPlacements').value = q.placements;
+  if (q.gender) document.getElementById('fGender').value = q.gender;
+  if (q.ageMin) document.getElementById('fAgeMin').value = q.ageMin;
+  if (q.ageMax) document.getElementById('fAgeMax').value = q.ageMax;
+  document.getElementById('fDestUrl').value = q.destUrl || '';
+  STATE.builderAdSets = JSON.parse(JSON.stringify(q.adsets || []));
+  document.getElementById('fAdsetCount').value = STATE.builderAdSets.length || 1;
+  document.getElementById('btnSaveToQueueText').textContent = 'Add Duplicate to Queue';
+  document.getElementById('btnCancelEdit').classList.remove('hidden');
+  updateDuplicateUiState();
+  renderBuilderAdSets();
+  updateNamePreview();
+  document.getElementById('btnSaveToQueue').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  showToast(`Loaded "${q.campName}" with ${STATE.builderAdSets.length} Ad Sets preserved — change Account, IG, or Budget and save!`, 'info');
+}
+
+function openMultiCloneModal() {
+  const curAcct = document.getElementById('fAccount').value;
+  const curIg = document.getElementById('fIG').value;
+  document.getElementById('multiCloneAccounts').innerHTML = STATE.accounts.map(a => `
+    <label class="flex items-center justify-between gap-2 px-2 py-1 rounded hover:bg-white cursor-pointer">
+      <span class="flex items-center gap-1.5 font-semibold"><input type="checkbox" class="mc-acct rounded" value="${esc(a.name)}" ${a.name === curAcct ? 'checked' : ''} /> ${esc(a.name)}</span>
+      <span class="text-[10px] text-slate-400">${a.partner === false ? 'Own Page' : 'Partner OK'}</span>
+    </label>`).join('');
+  document.getElementById('multiCloneIgs').innerHTML = STATE.igPresets.map(ig => `
+    <label class="flex items-center gap-1.5 px-2 py-1 rounded hover:bg-white cursor-pointer font-medium">
+      <input type="checkbox" class="mc-ig rounded" value="${esc(ig.name)}" ${ig.name === curIg ? 'checked' : ''} />
+      <span>${esc(ig.name)}</span>
+    </label>`).join('');
+  document.getElementById('modalMultiClone').classList.remove('hidden');
+}
+
+async function confirmMultiClone() {
+  const accts = Array.from(document.querySelectorAll('.mc-acct:checked')).map(el => el.value);
+  const igs = Array.from(document.querySelectorAll('.mc-ig:checked')).map(el => el.value);
+  if (!accts.length || !igs.length) return showErrorBanner('Select at least 1 Account and 1 IG Preset.');
+  const keepUrl = !!document.getElementById('multiCloneKeepUrl')?.checked;
+  const baseItem = buildQueueItemFromBuilder();
+  closeModal('modalMultiClone');
+
+  let added = 0;
+  for (const acctName of accts) {
+    const acct = STATE.accountMap[acctName];
+    for (const igName of igs) {
+      const nextNum = nextCampNumOption(acctName, baseItem.product, baseItem.state, igName, baseItem.budgetMode, baseItem.campNum);
+      const igClean = igName.replace(/\s+/g, '');
+      const campName = `${baseItem.product} ${baseItem.state} ${nextNum} ${igClean} ${baseItem.budgetMode}`;
+      const vrRules = (acct && acct.valueRules) || ['None'];
+      const cloneItem = {
+        ...baseItem,
+        uid: `q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        accountName: acctName,
+        ig: igName,
+        campNum: nextNum,
+        campName,
+        partnership: (acct && acct.partner === false) ? 'OFF' : baseItem.partnership,
+        valueRule: vrRules.includes(baseItem.valueRule) ? baseItem.valueRule : 'None',
+        destUrl: keepUrl ? baseItem.destUrl : ((acct && acct.destUrl) || baseItem.destUrl),
+        adsets: JSON.parse(JSON.stringify(baseItem.adsets || []))
+      };
+      try {
+        const res = await api('/api/queue/item', { method: 'POST', body: JSON.stringify({ item: cloneItem }) });
+        STATE.queue = res.stagedQueue || STATE.queue;
+        added++;
+      } catch (e) { showErrorBanner(e.message); break; }
+    }
+  }
+  renderQueue();
+  showToast(`Staged ${added} cloned campaign(s) keeping all ${baseItem.adsets.length} Ad Sets!`, 'success');
+}
+
+function setQueueScope(scope) {
+  STATE.queueScope = scope;
+  document.getElementById('qScopeMine').className = scope === 'mine' ? 'px-2.5 py-1 rounded-md bg-white text-slate-900 shadow-sm' : 'px-2.5 py-1 rounded-md text-slate-600';
+  document.getElementById('qScopeTeam').className = scope === 'team' ? 'px-2.5 py-1 rounded-md bg-white text-slate-900 shadow-sm' : 'px-2.5 py-1 rounded-md text-slate-600';
+  renderQueue();
+}
+
+function getVisibleQueue() {
+  const me = STATE.user && STATE.user.displayName;
+  if (STATE.queueScope === 'mine' && me) {
+    return STATE.queue.filter(q => !q.owner || q.owner === me);
+  }
+  return STATE.queue;
+}
+
+function renderQueue() {
+  const wrap = document.getElementById('stagingQueueContainer');
+  const list = getVisibleQueue();
+  if (!list.length) {
+    wrap.innerHTML = `<div class="p-8 text-center text-xs text-slate-400">No campaigns staged in ${STATE.queueScope === 'mine' ? 'your queue' : 'team queue'} yet.</div>`;
+    return;
+  }
+  wrap.innerHTML = list.map(q => {
+    const stColor = q.status === 'published' ? 'bg-emerald-100 text-emerald-800'
+      : q.status === 'error' ? 'bg-rose-100 text-rose-800'
+      : q.status === 'warning' ? 'bg-amber-100 text-amber-800'
+      : q.status === 'launching' ? 'bg-blue-100 text-blue-800'
+      : q.status === 'validated' ? 'bg-emerald-50 text-emerald-700'
+      : 'bg-slate-100 text-slate-700';
+    return `
+      <div class="rounded-xl border border-slate-200 p-3.5 space-y-2 hover:border-slate-300 transition">
+        <div class="flex items-start justify-between gap-2">
+          <label class="flex items-start gap-2.5 cursor-pointer flex-1 min-w-0">
+            <input type="checkbox" ${q.selected ? 'checked' : ''} onchange="toggleQueueItemSelect('${esc(q.uid)}', this.checked)" class="mt-0.5 rounded border-slate-300" />
+            <div class="min-w-0">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="px-2 py-0.5 rounded-md bg-slate-900 text-white text-[10px] font-bold">${esc(q.accountName)}</span>
+                <span class="text-xs font-bold text-slate-900 truncate">${esc(q.campName)}</span>
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold ${stColor}">${esc(q.statusText || q.status)}</span>
+                ${q.owner ? `<span class="text-[10px] text-slate-400">by ${esc(q.owner)}</span>` : ''}
+              </div>
+              <p class="text-[11px] text-slate-500 mt-1">${q.budgetMode} ₹${q.budget}/day · ${q.bidStrategy}${q.bid ? ` ₹${q.bid}` : ''} · ${(q.adsets || []).length} ad set(s)</p>
+              ${q.validation && q.validation.errors && q.validation.errors.length ? `<p class="text-[11px] text-rose-600 mt-1">${esc(q.validation.errors.join(' | '))}</p>` : ''}
+              ${q.validation && q.validation.warnings && q.validation.warnings.length ? `<p class="text-[11px] text-amber-700 mt-1">⚠ ${esc(q.validation.warnings.join(' | '))}</p>` : ''}
+              ${q.result && q.result.adsManagerUrl ? `<a href="${esc(q.result.adsManagerUrl)}" target="_blank" class="inline-block text-[11px] font-semibold text-[#1877F2] hover:underline mt-1">Open in Ads Manager ↗</a>` : ''}
+            </div>
+          </label>
+          <div class="flex items-center gap-1 text-xs shrink-0">
+            <button onclick="duplicateQueueItem('${esc(q.uid)}')" class="px-2 py-1 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-semibold" title="Duplicate campaign details while keeping all Ad Sets">Dup</button>
+            <button onclick="editQueueItem('${esc(q.uid)}')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Edit</button>
+            <button onclick="removeQueueItem('${esc(q.uid)}')" class="px-2 py-1 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 font-semibold">✕</button>
+          </div>
+        </div>
+      </div>`;
+  }).join('');
+}
+
+async function toggleQueueItemSelect(uid, checked) {
+  const item = STATE.queue.find(q => q.uid === uid);
+  if (!item) return;
+  item.selected = checked;
+  await api('/api/queue/item', { method: 'POST', body: JSON.stringify({ item }) }).catch(() => {});
+}
+
+async function toggleSelectAllQueue(val) {
+  const visible = getVisibleQueue();
+  for (const item of visible) {
+    item.selected = val;
+    await api('/api/queue/item', { method: 'POST', body: JSON.stringify({ item }) }).catch(() => {});
+  }
+  renderQueue();
+}
+
+async function removeQueueItem(uid) {
+  const res = await api('/api/queue/item', { method: 'DELETE', body: JSON.stringify({ uid }) });
+  STATE.queue = res.stagedQueue || [];
+  renderQueue();
+}
+
+async function clearCompletedQueue() {
+  const res = await api('/api/queue/clear-launched', { method: 'POST', body: JSON.stringify({ onlyMine: STATE.queueScope === 'mine' }) });
+  STATE.queue = res.stagedQueue || [];
+  renderQueue();
+}
+
+function editQueueItem(uid) {
+  const q = STATE.queue.find(x => x.uid === uid);
+  if (!q) return;
+  STATE.editingQueueId = q.uid;
+  STATE.duplicatingMode = false;
+  STATE.adsetsLocked = false;
+  updateDuplicateUiState();
+  document.getElementById('fAccount').value = q.accountName;
+  onBuilderAccountChange();
+  document.getElementById('fProduct').value = q.product;
+  document.getElementById('fState').value = q.state;
+  document.getElementById('fBudgetMode').value = q.budgetMode;
+  document.getElementById('fCampNum').value = q.campNum || 'Camp 1';
+  document.getElementById('fIG').value = q.ig;
+  document.getElementById('fBudget').value = q.budget;
+  document.getElementById('fBidStrategy').value = q.bidStrategy;
+  document.getElementById('fBid').value = q.bid;
+  if (q.attribution) document.getElementById('fAttribution').value = q.attribution;
+  if (q.valueRule && Array.from(document.getElementById('fValueRule').options).some(o => o.value === q.valueRule)) {
+    document.getElementById('fValueRule').value = q.valueRule;
+  }
+  const acct = STATE.accountMap[q.accountName];
+  syncPartnershipControlForAccount(acct, (acct && acct.partner === false) ? 'OFF' : (q.partnership || 'Auto'));
+  if (q.placements) document.getElementById('fPlacements').value = q.placements;
+  if (q.gender) document.getElementById('fGender').value = q.gender;
+  if (q.ageMin) document.getElementById('fAgeMin').value = q.ageMin;
+  if (q.ageMax) document.getElementById('fAgeMax').value = q.ageMax;
+  document.getElementById('fDestUrl').value = q.destUrl || '';
+  STATE.builderAdSets = JSON.parse(JSON.stringify(q.adsets || []));
+  renderBuilderAdSets();
+  updateNamePreview();
+  document.getElementById('btnSaveToQueueText').textContent = 'Update Staged Campaign';
+  document.getElementById('btnCancelEdit').classList.remove('hidden');
+}
+
+async function handleValidateAll() {
+  const items = getVisibleQueue().filter(q => q.selected);
+  if (!items.length) return showErrorBanner('Select at least one campaign in the Queue to validate.');
+  await withBusyAction('validate_queue', 'Validating Staged Campaigns...', 'Checking Meta pixels, URLs, and Drive creative folders.', 'btnValidate', async () => {
+    try {
+      await api('/api/validate', { method: 'POST', body: JSON.stringify({ items }) });
+      await refreshBootstrapQuiet();
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+
+function openConfirmLaunchModal() {
+  const items = getVisibleQueue().filter(q => q.selected);
+  if (!items.length) return showErrorBanner('Select at least one campaign in the Queue to launch.');
+  document.getElementById('confirmLaunchDesc').textContent = `Ready to launch ${items.length} selected campaign(s). API counters & per-account locks will protect every account.`;
+  document.getElementById('modalConfirmLaunch').classList.remove('hidden');
+}
+
+async function confirmLaunchExecution() {
+  closeModal('modalConfirmLaunch');
+  const items = getVisibleQueue().filter(q => q.selected);
+  const statusEl = document.querySelector('input[name="launchStatusRadio"]:checked');
+  const launchStatus = statusEl ? statusEl.value : 'ACTIVE';
+  try {
+    await api('/api/launch', { method: 'POST', body: JSON.stringify({ items, launchStatus }) });
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+function renderLaunchHistory() {
+  const wrap = document.getElementById('launchHistoryContainer');
+  if (!STATE.launchHistory.length) {
+    wrap.innerHTML = '<p class="text-xs text-slate-400">No launches yet.</p>';
+    return;
+  }
+  wrap.innerHTML = STATE.launchHistory.slice(0, 12).map(h => `
+    <div class="rounded-xl border border-slate-200 px-3 py-2 flex items-center justify-between gap-2 text-xs">
+      <div class="min-w-0">
+        <span class="font-bold text-slate-900">${esc(h.accountName)}</span> · <span class="font-medium">${esc(h.campaignName)}</span>
+        <span class="text-[11px] text-slate-500">(${h.totalAds} ads · ${esc(h.launchedBy || 'Team')})</span>
+      </div>
+      ${h.adsManagerUrl ? `<a href="${esc(h.adsManagerUrl)}" target="_blank" class="text-[11px] font-semibold text-[#1877F2] hover:underline shrink-0">Ads Mgr ↗</a>` : ''}
+    </div>
+  `).join('');
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// MODE 2: PANEL CONTROL (Meta Ads Manager-style Hierarchy, ID Search & ABO Scaling)
+// ══════════════════════════════════════════════════════════════════════════════
+function mapClientPanelRow(r, mode) {
+  return {
+    ...r,
+    spendToday: Number(r.spendToday || 0),
+    impressions: Number(r.impressions || 0),
+    clicks: Number(r.clicks || 0),
+    ctr: Number(r.ctr || 0),
+    cpc: Number(r.cpc || 0),
+    realSales: Number(r.realSales || 0),
+    cpt: Number(r.cpt || 0),
+    selected: false,
+    newStatus: r.status,
+    newBudgetRs: r.curBudgetRs || '',
+    newBidRs: mode === 'campaigns' ? (r.curAdSetBidRs || '') : (r.curBidRs || ''),
+    aboBudgetOp: 'pct',
+    aboBudgetVal: '',
+    resultMsg: ''
+  };
+}
+
+function getAboTargetSummary(r) {
+  const includePaused = !!document.getElementById('panelIncludePaused')?.checked;
+  if (includePaused || !r.aboActive || r.aboActive.count === 0) {
+    return r.aboAll || { count: 0, setCount: 0, totalRs: 0, minRs: 0, maxRs: 0, uniformRs: 0 };
+  }
+  return r.aboActive;
+}
+
+function formatAboCurBudget(r) {
+  const s = getAboTargetSummary(r);
+  if (!s || s.count === 0) {
+    return { main: '—', sub: `${r.adsetsCount || 0} sets (no daily)` };
+  }
+  const perSet = s.uniformRs > 0 ? `₹${s.uniformRs}/set` : `₹${s.minRs}–₹${s.maxRs}/set`;
+  const includePaused = !!document.getElementById('panelIncludePaused')?.checked;
+  const scopeLbl = (!includePaused && r.aboActive?.count > 0) ? 'active' : 'sets';
+  return {
+    main: perSet,
+    sub: `${s.count} ${scopeLbl} · ₹${s.totalRs} sum${r.aboHasMoreAdsets ? '+' : ''}`
+  };
+}
+
+function formatAboNewPreview(r) {
+  const raw = r.aboBudgetVal;
+  if (raw === '' || raw === null || raw === undefined) return '';
+  const val = Number(raw);
+  if (!Number.isFinite(val) || val === 0) return '';
+  const op = r.aboBudgetOp || 'pct';
+  if (op === 'set' && val <= 0) return '';
+  const s = getAboTargetSummary(r);
+  if (!s || s.count === 0) return 'No daily-budget ad sets found';
+
+  if (op === 'set') {
+    const next = Math.max(1, Math.round(val));
+    return `→ ₹${next}/set (${s.count} sets · ₹${next * s.count} sum)`;
+  }
+  if (op === 'pct') {
+    const nMin = Math.max(100, Math.round(s.minRs * (1 + val / 100)));
+    const nMax = Math.max(100, Math.round(s.maxRs * (1 + val / 100)));
+    const nTot = Math.max(s.count * 100, Math.round(s.totalRs * (1 + val / 100)));
+    return nMin === nMax
+      ? `→ ₹${nMin}/set (₹${nMin * s.count} sum)`
+      : `→ ₹${nMin}–₹${nMax}/set (~₹${nTot} sum)`;
+  }
+  const nMin = Math.max(100, Math.round(s.minRs + val));
+  const nMax = Math.max(100, Math.round(s.maxRs + val));
+  const nTot = Math.max(s.count * 100, Math.round(s.totalRs + val * s.count));
+  return nMin === nMax
+    ? `→ ₹${nMin}/set (₹${nMin * s.count} sum)`
+    : `→ ₹${nMin}–₹${nMax}/set (~₹${nTot} sum)`;
+}
+
+function updatePanelChrome() {
+  const mode = STATE.panelMode;
+  ['campaigns', 'adsets', 'ads'].forEach(m => {
+    const btn = document.getElementById(`panelSubBtn-${m}`);
+    if (btn) {
+      btn.className = m === mode
+        ? 'px-3 py-1.5 rounded-lg bg-white text-indigo-700 shadow-sm inline-flex items-center gap-1.5'
+        : 'px-3 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 inline-flex items-center gap-1.5';
+    }
+    const badge = document.getElementById(`panelTabBadge-${m}`);
+    if (badge) {
+      const cnt = (m === mode ? STATE.panelRows : (STATE.panelCache[m] || [])).length;
+      if (cnt > 0) {
+        badge.textContent = cnt;
+        badge.classList.remove('hidden');
+      } else {
+        badge.classList.add('hidden');
+      }
+    }
+  });
+
+  const isAds = mode === 'ads';
+  const budgetGrp = document.getElementById('panelQuickBudgetGroup');
+  const bidGrp = document.getElementById('panelQuickBidGroup');
+  if (budgetGrp) budgetGrp.classList.toggle('hidden', isAds);
+  if (bidGrp) bidGrp.classList.toggle('hidden', isAds);
+
+  const tickedCount = STATE.panelRows.filter(r => r.selected).length;
+  const drillBtn = document.getElementById('btnPanelDrill');
+  const drillLbl = document.getElementById('btnPanelDrillLabel');
+  if (drillBtn && drillLbl) {
+    if (mode === 'campaigns' && tickedCount > 0) {
+      drillLbl.textContent = `View Ad Sets (${tickedCount}) →`;
+      drillBtn.classList.remove('hidden');
+    } else if (mode === 'adsets' && tickedCount > 0) {
+      drillLbl.textContent = `View Ads (${tickedCount}) →`;
+      drillBtn.classList.remove('hidden');
+    } else {
+      drillBtn.classList.add('hidden');
+    }
+  }
+
+  const pushLbl = document.getElementById('btnPanelPushLabel');
+  if (pushLbl) {
+    pushLbl.textContent = tickedCount > 0 ? `Push Edits (${tickedCount})` : 'Push Edits';
+  }
+
+  // Render Meta-style breadcrumb & active filter chips
+  const bc = document.getElementById('panelBreadcrumbBar');
+  if (bc) {
+    const campChips = STATE.panelFilterCampaigns || [];
+    const asChips = STATE.panelFilterAdSets || [];
+    let leftHtml = '';
+    if (mode === 'campaigns') {
+      leftHtml = `<span class="font-bold text-slate-800">Campaigns</span>
+        ${tickedCount > 0 ? `<span class="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-semibold">${tickedCount} selected · click Ad Sets tab or "View Ad Sets →"</span>` : '<span class="text-slate-400">Click any campaign name or "Ad Sets →" to drill down</span>'}`;
+    } else if (mode === 'adsets') {
+      const filterDesc = campChips.length === 1
+        ? `${campChips[0].name}`
+        : `${campChips.length} Campaigns`;
+      leftHtml = `
+        <button onclick="setPanelMode('campaigns', { keepFilter: true })" class="font-semibold text-indigo-600 hover:underline">← Campaigns</button>
+        <span class="text-slate-300">›</span>
+        <span class="font-bold text-slate-800">Ad Sets</span>
+        ${campChips.length
+          ? `<span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-800 border border-blue-200 font-semibold">
+               <span>Filtered by Campaign: ${esc(filterDesc)}</span>
+               <button onclick="clearPanelHierarchyFilter('campaigns')" class="text-blue-600 hover:text-rose-600 font-bold" title="Show all Ad Sets">✕</button>
+             </span>`
+          : '<span class="text-slate-400">All Ad Sets · click any ad set or "Ads →" to view Ads</span>'}`;
+    } else {
+      const asDesc = asChips.length === 1 ? asChips[0].name : `${asChips.length} Ad Sets`;
+      const campDesc = campChips.length === 1 ? campChips[0].name : `${campChips.length} Campaigns`;
+      leftHtml = `
+        <button onclick="setPanelMode('campaigns', { keepFilter: true })" class="font-semibold text-indigo-600 hover:underline">← Campaigns</button>
+        <span class="text-slate-300">›</span>
+        <button onclick="setPanelMode('adsets', { keepFilter: true })" class="font-semibold text-indigo-600 hover:underline">Ad Sets</button>
+        <span class="text-slate-300">›</span>
+        <span class="font-bold text-slate-800">Ads</span>
+        ${asChips.length
+          ? `<span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-800 border border-blue-200 font-semibold">
+               <span>Ad Set: ${esc(asDesc)}</span>
+               <button onclick="clearPanelHierarchyFilter('adsets')" class="text-blue-600 hover:text-rose-600 font-bold" title="Clear Ad Set filter">✕</button>
+             </span>`
+          : (campChips.length
+            ? `<span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-800 border border-blue-200 font-semibold">
+                 <span>Campaign: ${esc(campDesc)}</span>
+                 <button onclick="clearPanelHierarchyFilter('campaigns')" class="text-blue-600 hover:text-rose-600 font-bold" title="Clear Campaign filter">✕</button>
+               </span>`
+            : '<span class="text-slate-400">All Ads</span>')}`;
+    }
+    bc.innerHTML = `<div class="flex flex-wrap items-center gap-2">${leftHtml}</div>`;
+  }
+}
+
+function getPanelDatePayload() {
+  const preset = document.getElementById('panelDatePreset')?.value || 'today';
+  if (preset === 'custom') {
+    return {
+      datePreset: 'custom',
+      since: document.getElementById('panelDateSince')?.value || '',
+      until: document.getElementById('panelDateUntil')?.value || ''
+    };
+  }
+  return { datePreset: preset, since: '', until: '' };
+}
+
+function getPanelDateShortLabel() {
+  const preset = document.getElementById('panelDatePreset')?.value || 'today';
+  const map = {
+    today: 'Today',
+    yesterday: 'Yest',
+    last_3d: '3d',
+    last_7d: '7d',
+    last_14d: '14d',
+    last_30d: '30d',
+    this_month: 'Month',
+    maximum: 'Max',
+    custom: 'Range'
+  };
+  return map[preset] || 'Today';
+}
+
+function onPanelDatePresetChange() {
+  const preset = document.getElementById('panelDatePreset')?.value || 'today';
+  const customWrap = document.getElementById('panelDateCustomWrap');
+  if (customWrap) customWrap.classList.toggle('hidden', preset !== 'custom');
+  if (preset !== 'custom') {
+    if ((STATE.panelRows || []).length || (STATE.panelCache.campaigns || []).length) {
+      loadPanelData();
+    }
+  }
+}
+
+function setPanelSort(val) {
+  const el = document.getElementById('panelSortBy');
+  if (el && el.value !== val) el.value = val;
+  renderPanelTable();
+}
+
+function onPanelMetricPresetChange() {
+  const p = document.getElementById('panelMetricPreset')?.value || 'all';
+  const maxEl = document.getElementById('panelFilterMaxSpend');
+  const minEl = document.getElementById('panelFilterMinCpt');
+  if (p === 'spend_lt_50') {
+    if (maxEl) maxEl.value = '50';
+    if (minEl) minEl.value = '';
+  } else if (p === 'cpt_gt_300') {
+    if (maxEl) maxEl.value = '';
+    if (minEl) minEl.value = '300';
+  } else if (p === 'cpt_gt_350') {
+    if (maxEl) maxEl.value = '';
+    if (minEl) minEl.value = '350';
+  } else if (p === 'all' || p === 'high_spend_nosale') {
+    if (maxEl) maxEl.value = '';
+    if (minEl) minEl.value = '';
+  }
+  renderPanelTable();
+}
+
+function onPanelCustomThresholdInput() {
+  const pEl = document.getElementById('panelMetricPreset');
+  if (pEl) pEl.value = 'custom';
+  renderPanelTable();
+}
+
+function applyPanelFilterPill(kind) {
+  const stEl = document.getElementById('panelStatusFilter');
+  const pEl = document.getElementById('panelMetricPreset');
+  const maxEl = document.getElementById('panelFilterMaxSpend');
+  const minEl = document.getElementById('panelFilterMinCpt');
+  if (kind === 'active') {
+    if (stEl) stEl.value = (stEl.value === 'ACTIVE') ? 'ALL' : 'ACTIVE';
+  } else if (kind === 'spend_lt_50') {
+    if (pEl) pEl.value = 'spend_lt_50';
+    if (maxEl) maxEl.value = '50';
+    if (minEl) minEl.value = '';
+  } else if (kind === 'cpt_gt_300') {
+    if (pEl) pEl.value = 'cpt_gt_300';
+    if (maxEl) maxEl.value = '';
+    if (minEl) minEl.value = '300';
+  } else if (kind === 'cpt_gt_350') {
+    if (pEl) pEl.value = 'cpt_gt_350';
+    if (maxEl) maxEl.value = '';
+    if (minEl) minEl.value = '350';
+  } else if (kind === 'reset') {
+    if (stEl) stEl.value = 'ALL';
+    if (pEl) pEl.value = 'all';
+    if (maxEl) maxEl.value = '';
+    if (minEl) minEl.value = '';
+    const sEl = document.getElementById('panelSearch');
+    if (sEl) sEl.value = '';
+  }
+  renderPanelTable();
+}
+
+function getPanelScopeKey(mode) {
+  const camps = (STATE.panelFilterCampaigns || []).map(c => String(c.id)).sort().join(',');
+  const adsets = (STATE.panelFilterAdSets || []).map(a => String(a.id)).sort().join(',');
+  const dp = getPanelDatePayload();
+  const dKey = `${dp.datePreset}:${dp.since}:${dp.until}`;
+  if (mode === 'campaigns') return `ALL|${dKey}`;
+  if (mode === 'adsets') return `${camps ? 'CAMP:' + camps : 'ALL'}|${dKey}`;
+  if (adsets) return `AS:${adsets}|${dKey}`;
+  if (camps) return `CAMP:${camps}|${dKey}`;
+  return `ALL|${dKey}`;
+}
+
+async function setPanelMode(mode, opts = {}) {
+  const prevMode = STATE.panelMode;
+  if (prevMode === mode && !opts.force) {
+    updatePanelChrome();
+    renderPanelTable();
+    return;
+  }
+
+  // Persist current tab's rows in cache before switching
+  STATE.panelCache[prevMode] = STATE.panelRows;
+  STATE.panelCacheScope = STATE.panelCacheScope || {};
+
+  // Meta Ads Manager hierarchy rules:
+  // - If rows ARE ticked on parent tab, scope strictly to those rows and auto-fetch.
+  // - If NO rows are ticked on parent tab (and not using a breadcrumb link), clear stale child/parent filters so all items in that tab show cleanly.
+  let shouldAutoFetch = false;
+  if (!opts.keepFilter) {
+    if (prevMode === 'campaigns' && (mode === 'adsets' || mode === 'ads')) {
+      const ticked = (STATE.panelCache.campaigns || []).filter(r => r.selected);
+      if (ticked.length > 0) {
+        STATE.panelFilterCampaigns = ticked.map(c => ({ id: c.id, name: c.name, account: c.account }));
+        STATE.panelFilterAdSets = [];
+        const searchEl = document.getElementById('panelSearch');
+        if (searchEl) searchEl.value = '';
+        shouldAutoFetch = true;
+      } else if (STATE.panelFilterCampaigns.length || STATE.panelFilterAdSets.length) {
+        STATE.panelFilterCampaigns = [];
+        STATE.panelFilterAdSets = [];
+        STATE.panelCache[mode] = [];
+        shouldAutoFetch = true;
+      }
+    } else if (prevMode === 'adsets' && mode === 'ads') {
+      const ticked = (STATE.panelCache.adsets || []).filter(r => r.selected);
+      if (ticked.length > 0) {
+        STATE.panelFilterAdSets = ticked.map(a => ({ id: a.id, name: a.name, account: a.account, campaignId: a.campaignId, campaignName: a.campaignName }));
+        const searchEl = document.getElementById('panelSearch');
+        if (searchEl) searchEl.value = '';
+        shouldAutoFetch = true;
+      } else if (STATE.panelFilterAdSets.length) {
+        STATE.panelFilterAdSets = [];
+        STATE.panelCache.ads = [];
+        shouldAutoFetch = true;
+      }
+    } else if (mode === 'campaigns') {
+      // Moving back to Campaigns keeps campaign list intact
+    } else if (mode === 'adsets' && prevMode === 'ads') {
+      STATE.panelFilterAdSets = [];
+    }
+  }
+
+  const targetScope = getPanelScopeKey(mode);
+  if (mode !== 'campaigns' && STATE.panelCacheScope[mode] && STATE.panelCacheScope[mode] !== targetScope) {
+    STATE.panelCache[mode] = [];
+    shouldAutoFetch = true;
+  }
+  if (!shouldAutoFetch && mode !== 'campaigns' && (!STATE.panelCache[mode] || !STATE.panelCache[mode].length) && targetScope === 'ALL' && (STATE.panelCache.campaigns || []).length > 0) {
+    shouldAutoFetch = true;
+  }
+
+  STATE.panelMode = mode;
+  if (shouldAutoFetch) {
+    STATE.panelRows = [];
+    renderPanelTable();
+    await loadPanelData();
+    return;
+  }
+
+  STATE.panelRows = STATE.panelCache[mode] || [];
+  renderPanelTable();
+}
+
+async function drillPanelCampaignToAdSets(campId) {
+  const camp = STATE.panelRows.find(x => x.id === campId) || (STATE.panelCache.campaigns || []).find(x => x.id === campId);
+  if (!camp) return;
+  if (STATE.panelMode === 'campaigns') STATE.panelCache.campaigns = STATE.panelRows;
+  STATE.panelFilterCampaigns = [{ id: camp.id, name: camp.name, account: camp.account }];
+  STATE.panelFilterAdSets = [];
+  const searchEl = document.getElementById('panelSearch');
+  if (searchEl) searchEl.value = '';
+  STATE.panelMode = 'adsets';
+  STATE.panelRows = [];
+  renderPanelTable();
+  await loadPanelData();
+}
+
+async function drillPanelAdSetToAds(adsetId) {
+  const asRow = STATE.panelRows.find(x => x.id === adsetId) || (STATE.panelCache.adsets || []).find(x => x.id === adsetId);
+  if (!asRow) return;
+  if (STATE.panelMode === 'adsets') STATE.panelCache.adsets = STATE.panelRows;
+  STATE.panelFilterAdSets = [{ id: asRow.id, name: asRow.name, account: asRow.account, campaignId: asRow.campaignId, campaignName: asRow.campaignName }];
+  const searchEl = document.getElementById('panelSearch');
+  if (searchEl) searchEl.value = '';
+  STATE.panelMode = 'ads';
+  STATE.panelRows = [];
+  renderPanelTable();
+  await loadPanelData();
+}
+
+async function drillPanelSelected() {
+  const ticked = STATE.panelRows.filter(r => r.selected);
+  if (!ticked.length) return showErrorBanner('Tick at least one row first.');
+  if (STATE.panelMode === 'campaigns') {
+    await setPanelMode('adsets');
+  } else if (STATE.panelMode === 'adsets') {
+    await setPanelMode('ads');
+  }
+}
+
+async function clearPanelHierarchyFilter(which) {
+  if (which === 'campaigns') {
+    STATE.panelFilterCampaigns = [];
+    STATE.panelFilterAdSets = [];
+  } else if (which === 'adsets') {
+    STATE.panelFilterAdSets = [];
+  }
+  await loadPanelData();
+}
+
+async function loadPanelData(mergeExisting = false) {
+  const acct = document.getElementById('panelAccountFilter').value;
+  const includePaused = document.getElementById('panelIncludePaused').checked;
+  const mode = STATE.panelMode;
+  const label = mode === 'campaigns' ? 'Campaigns' : (mode === 'ads' ? 'Ads' : 'Ad Sets');
+  const scopeCamps = STATE.panelFilterCampaigns || [];
+  const scopeAdsets = STATE.panelFilterAdSets || [];
+  const subLabel = mode === 'adsets' && scopeCamps.length
+    ? `Fetching Ad Sets for ${scopeCamps.length} selected campaign(s)...`
+    : (mode === 'ads' && (scopeAdsets.length || scopeCamps.length)
+      ? `Fetching Ads for selected ${scopeAdsets.length ? 'ad set(s)' : 'campaign(s)'}...`
+      : `Fetching ${acct === 'ALL' ? 'all available accounts' : acct} from Meta. Please wait.`);
+
+  await withBusyAction('panel_load', `Loading Live ${label}...`, subLabel, 'btnPanelLoad', async () => {
+    try {
+      const datePayload = getPanelDatePayload();
+      if (datePayload.datePreset === 'custom' && (!datePayload.since || !datePayload.until)) {
+        showErrorBanner('Select both Start and End dates for Custom date range.');
+        return;
+      }
+      const payload = { view: mode, accounts: [acct], includePaused, ...datePayload };
+      if (mode === 'adsets' && scopeCamps.length) {
+        payload.scopeItems = scopeCamps.map(c => ({ id: c.id, account: c.account }));
+      } else if (mode === 'ads') {
+        if (scopeAdsets.length) payload.adsetScope = scopeAdsets.map(a => ({ id: a.id, account: a.account }));
+        else if (scopeCamps.length) payload.campaignScope = scopeCamps.map(c => ({ id: c.id, account: c.account }));
+      }
+
+      const res = await api('/api/panel/fetch', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      });
+      const freshRows = (res.rows || []).map(r => mapClientPanelRow(r, mode));
+      if (mode === 'ads' && (res.rows || []).length && res.rows[0].impressions === undefined && res.rows[0].effectiveBudgetRs !== undefined) {
+        showToast('Server is running older Panel code — restart START_STUDIO.bat / node server.js so Ads view loads properly.', 'error');
+      }
+      if (mergeExisting && acct !== 'ALL') {
+        STATE.panelRows = [...STATE.panelRows.filter(x => x.account !== acct), ...freshRows];
+      } else {
+        STATE.panelRows = freshRows;
+      }
+      STATE.panelCache[mode] = STATE.panelRows;
+      STATE.panelCacheScope = STATE.panelCacheScope || {};
+      STATE.panelCacheScope[mode] = getPanelScopeKey(mode);
+
+      const rl = res.rateLimitedAccounts || [];
+      if (rl.length) {
+        showRateLimitPopup(rl, 'panel');
+      } else if (!mergeExisting) {
+        hideRateLimitPopup();
+      } else {
+        STATE.rateLimitAlertItems = STATE.rateLimitAlertItems.filter(x => x.account !== acct);
+        if (!STATE.rateLimitAlertItems.length) hideRateLimitPopup();
+        else renderRateLimitPopup();
+      }
+      const skippedTxt = rl.length ? ` · Skipped (API Limit): ${rl.map(x => x.account).join(', ')}` : '';
+      const errTxt = res.errors && res.errors.length ? ` · Errors: ${res.errors.join(', ')}` : '';
+      document.getElementById('panelMetaSummary').textContent = `Loaded ${STATE.panelRows.length} ${label.toLowerCase()}${skippedTxt}${errTxt}`;
+      renderPanelTable();
+      refreshTeamStatusQuiet();
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+
+function clearPanelSearch() {
+  const el = document.getElementById('panelSearch');
+  if (el) el.value = '';
+  renderPanelTable();
+}
+
+function handlePanelSearchEnter() {
+  const q = (document.getElementById('panelSearch').value || '').trim();
+  if (!q) return;
+  const filtered = getFilteredPanelRows();
+  if (!filtered.length && /\d{6,}/.test(q)) {
+    lookupPanelIdFromSearch();
+  }
+}
+
+async function lookupPanelIdFromSearch() {
+  const q = (document.getElementById('panelSearch').value || '').trim();
+  if (!/\d{6,}/.test(q)) {
+    return showErrorBanner('Enter a numeric Campaign ID, Ad Set ID, or Ad ID (6+ digits) to look up on Meta.');
+  }
+  const acct = document.getElementById('panelAccountFilter').value;
+  const mode = STATE.panelMode;
+  const datePayload = getPanelDatePayload();
+  await withBusyAction('panel_lookup', 'Looking up ID on Meta...', `Searching ${acct === 'ALL' ? 'all accounts' : acct} for "${q}"`, null, async () => {
+    try {
+      const res = await api('/api/panel/lookup', {
+        method: 'POST',
+        body: JSON.stringify({ query: q, view: mode, accounts: [acct], ...datePayload })
+      });
+      const freshRows = (res.rows || []).map(r => mapClientPanelRow(r, mode));
+      if (!freshRows.length) {
+        showToast(`No ${mode} found on Meta for ID "${q}"`, 'warn');
+        document.getElementById('panelMetaSummary').textContent = `0 ${mode} matched ID "${q}" on Meta`;
+        return;
+      }
+      // Merge looked-up rows into panelRows without duplicates so user sees them immediately
+      const existingMap = new Map(STATE.panelRows.map(r => [r.id, r]));
+      freshRows.forEach(r => existingMap.set(r.id, r));
+      STATE.panelRows = Array.from(existingMap.values());
+      STATE.panelCache[mode] = STATE.panelRows;
+      document.getElementById('panelMetaSummary').textContent = `Found ${freshRows.length} ${mode} matching ID from Meta`;
+      renderPanelTable();
+      showToast(`Found ${freshRows.length} match(es) on Meta!`, 'success');
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+
+function copyPanelId(id, evt) {
+  if (evt) evt.stopPropagation();
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(String(id)).then(() => showToast(`Copied ID: ${id}`, 'success')).catch(() => {});
+  } else {
+    showToast(`ID: ${id}`, 'info');
+  }
+}
+
+function getFilteredPanelRows() {
+  const mode = STATE.panelMode;
+  let baseRows = (STATE.panelRows || []).slice();
+
+  // 1. Strictly enforce parent hierarchy filters client-side so child tabs never leak unrelated rows
+  if (mode === 'adsets' && (STATE.panelFilterCampaigns || []).length > 0) {
+    const campSet = new Set(STATE.panelFilterCampaigns.map(c => String(c.id)));
+    baseRows = baseRows.filter(r => campSet.has(String(r.campaignId || '')));
+  } else if (mode === 'ads') {
+    if ((STATE.panelFilterAdSets || []).length > 0) {
+      const asSet = new Set(STATE.panelFilterAdSets.map(a => String(a.id)));
+      baseRows = baseRows.filter(r => asSet.has(String(r.adsetId || '')));
+    } else if ((STATE.panelFilterCampaigns || []).length > 0) {
+      const campSet = new Set(STATE.panelFilterCampaigns.map(c => String(c.id)));
+      baseRows = baseRows.filter(r => campSet.has(String(r.campaignId || '')));
+    }
+  }
+
+  // 2. Status filter (Active Campaigns / Active AdSets / Active Ads)
+  const statusFlt = document.getElementById('panelStatusFilter')?.value || 'ALL';
+  if (statusFlt === 'ACTIVE') {
+    baseRows = baseRows.filter(r => {
+      const st = String(r.status || '').toUpperCase();
+      const deliv = String(r.deliveryStatus || st).toUpperCase();
+      return mode === 'ads' ? (st === 'ACTIVE' && deliv === 'ACTIVE') : st === 'ACTIVE';
+    });
+  } else if (statusFlt === 'PAUSED') {
+    baseRows = baseRows.filter(r => String(r.status || '').toUpperCase() === 'PAUSED');
+  } else if (statusFlt === 'ISSUES') {
+    baseRows = baseRows.filter(r => /ISSUE|DISAPPROVED|ERROR|PAUSED/i.test(String(r.deliveryStatus || r.status || '')));
+  }
+
+  // 3. Metric threshold filters (Spend < 50, CPT > 300, CPT > 350, custom)
+  const metricPreset = document.getElementById('panelMetricPreset')?.value || 'all';
+  const maxSpendRaw = document.getElementById('panelFilterMaxSpend')?.value;
+  const minCptRaw = document.getElementById('panelFilterMinCpt')?.value;
+  if (metricPreset === 'high_spend_nosale') {
+    baseRows = baseRows.filter(r => Number(r.spendToday || 0) > 200 && Number(r.realSales || 0) === 0);
+  } else {
+    const maxSpend = maxSpendRaw !== '' && maxSpendRaw != null ? parseFloat(maxSpendRaw) : (metricPreset === 'spend_lt_50' ? 50 : NaN);
+    const minCpt = minCptRaw !== '' && minCptRaw != null ? parseFloat(minCptRaw) : (metricPreset === 'cpt_gt_300' ? 300 : (metricPreset === 'cpt_gt_350' ? 350 : NaN));
+    if (Number.isFinite(maxSpend)) {
+      baseRows = baseRows.filter(r => Number(r.spendToday || 0) < maxSpend);
+    }
+    if (Number.isFinite(minCpt)) {
+      baseRows = baseRows.filter(r => r.cpt != null && Number(r.cpt) > minCpt);
+    }
+  }
+
+  // 4. Text & ID Search filter
+  const raw = (document.getElementById('panelSearch').value || '').trim();
+  const clrBtn = document.getElementById('panelSearchClear');
+  if (clrBtn) clrBtn.classList.toggle('hidden', !raw);
+
+  if (raw) {
+    const q = raw.toLowerCase();
+    const tokens = raw.split(/[\s,;]+/).map(t => t.replace(/^id:/i, '').trim().toLowerCase()).filter(Boolean);
+    const allNumericTokens = tokens.length > 0 && tokens.every(t => /^\d{6,}$/.test(t));
+
+    baseRows = baseRows.filter(r => {
+      const idPool = [
+        String(r.id || '').toLowerCase(),
+        String(r.campaignId || '').toLowerCase(),
+        String(r.adsetId || '').toLowerCase(),
+        ...((r.adsetIds || []).map(x => String(x).toLowerCase()))
+      ];
+      if (allNumericTokens) {
+        return tokens.some(tok => idPool.some(idVal => idVal && idVal.includes(tok)));
+      }
+      const cleanQ = q.replace(/^id:/i, '').trim();
+      return (
+        idPool.some(idVal => idVal && idVal.includes(cleanQ)) ||
+        (r.name || '').toLowerCase().includes(q) ||
+        (r.campaignName || '').toLowerCase().includes(q) ||
+        (r.adsetName || '').toLowerCase().includes(q) ||
+        (r.account || '').toLowerCase().includes(q)
+      );
+    });
+  }
+
+  // 5. Account Series (MA1..MA4 -> FA1..FA5) & Spend / Sales / CPT sorting
+  const acctSeriesRank = name => {
+    const s = String(name || '').trim().toUpperCase();
+    const m = s.match(/^(MA|FA)(\d+)$/);
+    if (m) return { grp: m[1] === 'MA' ? 0 : 1, num: parseInt(m[2], 10), raw: s };
+    return { grp: 2, num: 999999, raw: s };
+  };
+  const cmpAcctSeries = (aName, bName) => {
+    const ra = acctSeriesRank(aName);
+    const rb = acctSeriesRank(bName);
+    if (ra.grp !== rb.grp) return ra.grp - rb.grp;
+    if (ra.num !== rb.num) return ra.num - rb.num;
+    return ra.raw.localeCompare(rb.raw);
+  };
+  const sortBy = document.getElementById('panelSortBy')?.value || 'account_series';
+  const numCpt = (v, fallback) => (v != null && Number.isFinite(Number(v))) ? Number(v) : fallback;
+  baseRows.sort((a, b) => {
+    if (sortBy === 'account_series') {
+      return cmpAcctSeries(a.account, b.account) || (Number(b.spendToday || 0) - Number(a.spendToday || 0));
+    }
+    if (sortBy === 'spend_asc') return (Number(a.spendToday || 0) - Number(b.spendToday || 0)) || cmpAcctSeries(a.account, b.account);
+    if (sortBy === 'sales_desc') return (Number(b.realSales || 0) - Number(a.realSales || 0)) || (Number(b.spendToday || 0) - Number(a.spendToday || 0)) || cmpAcctSeries(a.account, b.account);
+    if (sortBy === 'sales_asc') return (Number(a.realSales || 0) - Number(b.realSales || 0)) || (Number(a.spendToday || 0) - Number(b.spendToday || 0)) || cmpAcctSeries(a.account, b.account);
+    if (sortBy === 'cpt_desc') return (numCpt(b.cpt, -1) - numCpt(a.cpt, -1)) || cmpAcctSeries(a.account, b.account);
+    if (sortBy === 'cpt_asc') return (numCpt(a.cpt, 999999999) - numCpt(b.cpt, 999999999)) || cmpAcctSeries(a.account, b.account);
+    return (Number(b.spendToday || 0) - Number(a.spendToday || 0)) || cmpAcctSeries(a.account, b.account);
+  });
+
+  return baseRows;
+}
+
+function renderPanelTable() {
+  updatePanelChrome();
+  const head = document.getElementById('panelTableHead');
+  const body = document.getElementById('panelTableBody');
+  const mode = STATE.panelMode;
+  const isCamp = mode === 'campaigns';
+  const isAds = mode === 'ads';
+
+  const rows = getFilteredPanelRows();
+  const allTicked = rows.length > 0 && rows.every(r => r.selected);
+  const sortVal = document.getElementById('panelSortBy')?.value || 'account_series';
+  const dateLbl = getPanelDateShortLabel();
+  const inlineSortSelect = `
+    <div class="inline-flex items-center gap-1">
+      <span>Spend (${esc(dateLbl)}) / Sales / CPT</span>
+      <select onchange="setPanelSort(this.value)" title="Sort by Account Series, Spend, Sales, or CPT" class="rounded border border-slate-300 bg-white px-1 py-0.5 text-[10px] font-bold text-slate-700 normal-case">
+        <option value="account_series" ${sortVal === 'account_series' ? 'selected' : ''}>Series (MA→FA)</option>
+        <option value="spend_desc" ${sortVal === 'spend_desc' ? 'selected' : ''}>Spend ↓</option>
+        <option value="spend_asc" ${sortVal === 'spend_asc' ? 'selected' : ''}>Spend ↑</option>
+        <option value="sales_desc" ${sortVal === 'sales_desc' ? 'selected' : ''}>Sales ↓</option>
+        <option value="sales_asc" ${sortVal === 'sales_asc' ? 'selected' : ''}>Sales ↑</option>
+        <option value="cpt_desc" ${sortVal === 'cpt_desc' ? 'selected' : ''}>CPT ↓</option>
+        <option value="cpt_asc" ${sortVal === 'cpt_asc' ? 'selected' : ''}>CPT ↑</option>
+      </select>
+    </div>`;
+
+  if (isCamp) {
+    head.innerHTML = `<th class="p-3 w-8"><input type="checkbox" ${allTicked ? 'checked' : ''} onchange="togglePanelSelectAll(this.checked)" /></th>
+       <th class="p-3">Account</th><th class="p-3">Campaign (Click to view Ad Sets)</th><th class="p-3">Mode</th>
+       <th class="p-3">Status</th><th class="p-3">Cur Budget</th><th class="p-3">New Budget (CBO / ABO Sets)</th>
+       <th class="p-3">Cur AdSet Bid</th><th class="p-3">New AdSet Bid (₹)</th>
+       <th class="p-3">${inlineSortSelect}</th><th class="p-3">Actions</th>`;
+  } else if (isAds) {
+    head.innerHTML = `<th class="p-3 w-8"><input type="checkbox" ${allTicked ? 'checked' : ''} onchange="togglePanelSelectAll(this.checked)" /></th>
+       <th class="p-3">Account</th><th class="p-3">Ad &amp; Hierarchy</th><th class="p-3">Status</th>
+       <th class="p-3">Delivery</th><th class="p-3">Spend (${esc(dateLbl)})</th><th class="p-3">Impr / Clicks</th>
+       <th class="p-3">CTR / CPC</th><th class="p-3">Sales / CPT</th><th class="p-3">Actions</th>`;
+  } else {
+    head.innerHTML = `<th class="p-3 w-8"><input type="checkbox" ${allTicked ? 'checked' : ''} onchange="togglePanelSelectAll(this.checked)" /></th>
+       <th class="p-3">Account</th><th class="p-3">Ad Set (Click to view Ads)</th><th class="p-3">Mode</th>
+       <th class="p-3">Status</th><th class="p-3">Cur Budget</th><th class="p-3">New Budget (₹)</th>
+       <th class="p-3">Cur Bid</th><th class="p-3">New Bid (₹)</th>
+       <th class="p-3">${inlineSortSelect}</th><th class="p-3">Actions</th>`;
+  }
+
+  const colSpan = isAds ? 10 : 11;
+  if (!rows.length) {
+    const q = (document.getElementById('panelSearch').value || '').trim();
+    const hasId = /\d{6,}/.test(q);
+    const hasParentFilter = (!isCamp && ((STATE.panelFilterCampaigns || []).length > 0 || (STATE.panelFilterAdSets || []).length > 0));
+    const includePaused = !!document.getElementById('panelIncludePaused')?.checked;
+    body.innerHTML = `<tr><td colspan="${colSpan}" class="p-8 text-center text-slate-400 space-y-2">
+      <p>No ${mode} match${STATE.panelRows.length ? ' the current filter' : ' (none loaded yet)'}${hasParentFilter && !includePaused ? ' — try ticking "Include Paused" and clicking Load Live if items are paused' : ''}.</p>
+      ${hasId ? `<button onclick="lookupPanelIdFromSearch()" class="mt-2 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700">🔍 Find ID "${esc(q)}" directly on Meta</button>` : ''}
+    </td></tr>`;
+    return;
+  }
+
+  if (isAds) {
+    body.innerHTML = rows.map(r => {
+      const deliv = String(r.deliveryStatus || 'PAUSED').toUpperCase();
+      const delivCls = deliv === 'ACTIVE'
+        ? 'bg-emerald-50 text-emerald-700'
+        : (/ISSUE|DISAPPROVED|ERROR/i.test(deliv) ? 'bg-rose-50 text-rose-700' : 'bg-slate-100 text-slate-600');
+      return `
+        <tr class="hover:bg-slate-50/70">
+          <td class="p-3"><input type="checkbox" ${r.selected ? 'checked' : ''} onchange="panelToggleRow('${esc(r.id)}', this.checked)" /></td>
+          <td class="p-3 font-bold text-slate-900">${esc(r.account)}</td>
+          <td class="p-3 max-w-[300px]">
+            <div class="flex items-center gap-2.5">
+              ${r.thumbUrl ? `<img src="${esc(r.thumbUrl)}" alt="" class="w-9 h-9 rounded-lg object-cover border border-slate-200 shrink-0" />` : `<div class="w-9 h-9 rounded-lg bg-slate-100 text-slate-400 flex items-center justify-center shrink-0 text-[10px] font-bold">AD</div>`}
+              <div class="min-w-0">
+                <p class="font-semibold text-slate-900 truncate" title="${esc(r.name)}">${esc(r.name)}</p>
+                <p class="text-[10px] text-slate-400 truncate">
+                  <button onclick="copyPanelId('${esc(r.id)}', event)" class="hover:text-indigo-600 font-mono" title="Click to copy Ad ID">ID: ${esc(r.id)}</button>
+                </p>
+                <p class="text-[11px] text-slate-500 truncate" title="${esc(r.adsetName)} · ${esc(r.campaignName)}">Set: ${esc(r.adsetName)}</p>
+              </div>
+            </div>
+          </td>
+          <td class="p-3">
+            <select onchange="panelEditField('${esc(r.id)}', 'newStatus', this.value)" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-semibold ${r.newStatus === 'ACTIVE' ? 'text-emerald-700' : 'text-slate-600'}">
+              <option value="ACTIVE" ${r.newStatus === 'ACTIVE' ? 'selected' : ''}>ACTIVE</option>
+              <option value="PAUSED" ${r.newStatus === 'PAUSED' ? 'selected' : ''}>PAUSED</option>
+            </select>
+          </td>
+          <td class="p-3"><span class="px-2 py-0.5 rounded-md text-[10px] font-bold ${delivCls}">${esc(deliv)}</span></td>
+          <td class="p-3 font-semibold whitespace-nowrap">₹${Number(r.spendToday || 0)}</td>
+          <td class="p-3 whitespace-nowrap text-slate-600">${Number(r.impressions || 0).toLocaleString()} / ${Number(r.clicks || 0).toLocaleString()}</td>
+          <td class="p-3 whitespace-nowrap text-slate-600">${Number(r.ctr || 0)}% / ₹${Number(r.cpc || 0)}</td>
+          <td class="p-3 whitespace-nowrap">${Number(r.realSales || 0)}s · ${r.cpt ? '₹' + r.cpt : '—'}</td>
+          <td class="p-3 whitespace-nowrap space-y-1">
+            <button onclick="duplicatePanelRow('${esc(r.id)}')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-[11px] font-semibold">Duplicate</button>
+            ${r.resultMsg ? `<p class="text-[11px] font-semibold">${esc(r.resultMsg)}</p>` : ''}
+          </td>
+        </tr>`;
+    }).join('');
+    return;
+  }
+
+  body.innerHTML = rows.map(r => {
+    const curBid = isCamp ? r.curAdSetBidRs : r.curBidRs;
+    const aboCur = (isCamp && !r.isCbo) ? formatAboCurBudget(r) : null;
+    const aboPrev = (isCamp && !r.isCbo) ? formatAboNewPreview(r) : '';
+
+    const nameBlock = isCamp
+      ? `<div class="flex items-start justify-between gap-2">
+           <button onclick="drillPanelCampaignToAdSets('${esc(r.id)}')" class="text-left font-semibold text-slate-900 hover:text-indigo-600 hover:underline truncate flex-1" title="Click to open Ad Sets inside ${esc(r.name)}">${esc(r.name)}</button>
+           <button onclick="drillPanelCampaignToAdSets('${esc(r.id)}')" class="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-[10px] font-bold shrink-0" title="Open Ad Sets of this campaign">Ad Sets →</button>
+         </div>
+         <div class="flex items-center gap-2 text-[10px] text-slate-400 mt-0.5">
+           <button onclick="copyPanelId('${esc(r.id)}', event)" class="hover:text-indigo-600 font-mono" title="Click to copy Campaign ID">ID: ${esc(r.id)}</button>
+           <span>· ${r.activeAdsetsCount || 0}/${r.adsetsCount || 0} sets</span>
+         </div>`
+      : `<div class="flex items-start justify-between gap-2">
+           <button onclick="drillPanelAdSetToAds('${esc(r.id)}')" class="text-left font-semibold text-slate-900 hover:text-indigo-600 hover:underline truncate flex-1" title="Click to open Ads inside ${esc(r.name)}">${esc(r.name)}</button>
+           <button onclick="drillPanelAdSetToAds('${esc(r.id)}')" class="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-[10px] font-bold shrink-0" title="Open Ads of this ad set">Ads →</button>
+         </div>
+         <p class="text-[10px] text-slate-400 truncate mt-0.5">
+           <button onclick="copyPanelId('${esc(r.id)}', event)" class="hover:text-indigo-600 font-mono" title="Click to copy Ad Set ID">ID: ${esc(r.id)}</button>
+         </p>
+         <p class="text-[11px] text-slate-500 truncate" title="${esc(r.campaignName)} (${esc(r.campaignId)})">${esc(r.campaignName)}</p>`;
+
+    const curBudgetHtml = isCamp
+      ? (r.isCbo
+          ? `<span class="font-semibold">₹${r.curBudgetRs}</span><p class="text-[10px] text-slate-400">Campaign</p>`
+          : `<span class="font-semibold">${esc(aboCur.main)}</span><p class="text-[10px] text-slate-400">${esc(aboCur.sub)}</p>`)
+      : (r.curBudgetRs ? `₹${r.curBudgetRs}` : '—');
+
+    const newBudgetHtml = isCamp
+      ? (r.isCbo
+          ? `<input type="number" value="${esc(r.newBudgetRs)}" onchange="panelEditField('${esc(r.id)}', 'newBudgetRs', this.value)" class="w-24 rounded-lg border border-slate-300 px-2 py-1 font-semibold" />`
+          : `<div class="space-y-1">
+               <div class="flex items-center gap-1">
+                 <select onchange="panelEditAboBudget('${esc(r.id)}', 'op', this.value)" class="rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-semibold">
+                   <option value="pct" ${(r.aboBudgetOp || 'pct') === 'pct' ? 'selected' : ''}>+%</option>
+                   <option value="flat" ${r.aboBudgetOp === 'flat' ? 'selected' : ''}>+₹</option>
+                   <option value="set" ${r.aboBudgetOp === 'set' ? 'selected' : ''}>Set ₹</option>
+                 </select>
+                 <input type="number" value="${esc(r.aboBudgetVal)}" oninput="panelEditAboBudget('${esc(r.id)}', 'val', this.value, true)" onchange="panelEditAboBudget('${esc(r.id)}', 'val', this.value)" placeholder="e.g. 20" class="w-16 rounded-lg border border-slate-300 px-2 py-1 font-semibold text-xs" />
+               </div>
+               <p id="aboPrev_${esc(r.id)}" class="text-[10px] font-semibold text-emerald-700 ${aboPrev ? '' : 'hidden'}">${esc(aboPrev)}</p>
+             </div>`)
+      : (!r.isCbo
+          ? `<input type="number" value="${esc(r.newBudgetRs)}" onchange="panelEditField('${esc(r.id)}', 'newBudgetRs', this.value)" class="w-24 rounded-lg border border-slate-300 px-2 py-1 font-semibold" />`
+          : `<span class="text-[11px] text-slate-400">On Campaign</span>`);
+
+    const drillActionBtn = isCamp
+      ? `<button onclick="drillPanelCampaignToAdSets('${esc(r.id)}')" class="px-2 py-1 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-[11px] font-semibold">Ad Sets →</button>`
+      : `<button onclick="drillPanelAdSetToAds('${esc(r.id)}')" class="px-2 py-1 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-[11px] font-semibold">Ads →</button>`;
+
+    return `
+      <tr class="hover:bg-slate-50/70">
+        <td class="p-3"><input type="checkbox" ${r.selected ? 'checked' : ''} onchange="panelToggleRow('${esc(r.id)}', this.checked)" /></td>
+        <td class="p-3 font-bold text-slate-900">${esc(r.account)}</td>
+        <td class="p-3 max-w-[270px]">${nameBlock}</td>
+        <td class="p-3"><span class="px-2 py-0.5 rounded-md text-[10px] font-bold ${r.isCbo ? 'bg-indigo-50 text-indigo-700' : 'bg-slate-100 text-slate-700'}">${esc(r.budgetMode)}</span></td>
+        <td class="p-3">
+          <select onchange="panelEditField('${esc(r.id)}', 'newStatus', this.value)" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-semibold ${r.newStatus === 'ACTIVE' ? 'text-emerald-700' : 'text-slate-600'}">
+            <option value="ACTIVE" ${r.newStatus === 'ACTIVE' ? 'selected' : ''}>ACTIVE</option>
+            <option value="PAUSED" ${r.newStatus === 'PAUSED' ? 'selected' : ''}>PAUSED</option>
+          </select>
+        </td>
+        <td class="p-3 whitespace-nowrap">${curBudgetHtml}</td>
+        <td class="p-3">${newBudgetHtml}</td>
+        <td class="p-3 font-semibold">${curBid ? '₹' + curBid : '—'}</td>
+        <td class="p-3"><input type="number" value="${esc(r.newBidRs)}" onchange="panelEditField('${esc(r.id)}', 'newBidRs', this.value)" placeholder="Bid ₹" class="w-20 rounded-lg border border-slate-300 px-2 py-1 font-semibold" /></td>
+        <td class="p-3 whitespace-nowrap">₹${r.spendToday} · ${r.realSales}s · ${r.cpt ? '₹' + r.cpt : '—'}</td>
+        <td class="p-3 whitespace-nowrap space-y-1">
+          <div class="flex items-center gap-1">
+            ${drillActionBtn}
+            <button onclick="duplicatePanelRow('${esc(r.id)}')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-[11px] font-semibold">Dup</button>
+          </div>
+          ${r.resultMsg ? `<p class="text-[11px] font-semibold">${esc(r.resultMsg)}</p>` : ''}
+        </td>
+      </tr>`;
+  }).join('');
+}
+
+function panelToggleRow(id, checked) {
+  const r = STATE.panelRows.find(x => x.id === id);
+  if (r) {
+    r.selected = checked;
+    updatePanelChrome();
+  }
+}
+
+function togglePanelSelectAll(checked) {
+  getFilteredPanelRows().forEach(r => { r.selected = checked; });
+  renderPanelTable();
+}
+
+function panelEditField(id, field, val) {
+  const r = STATE.panelRows.find(x => x.id === id);
+  if (!r) return;
+  r[field] = val;
+  r.selected = true;
+  updatePanelChrome();
+}
+
+function panelEditAboBudget(id, key, val, previewOnly = false) {
+  const r = STATE.panelRows.find(x => x.id === id);
+  if (!r) return;
+  if (key === 'op') r.aboBudgetOp = val;
+  else r.aboBudgetVal = val;
+  r.selected = true;
+  if (previewOnly) {
+    const el = document.getElementById(`aboPrev_${id}`);
+    if (el) {
+      const txt = formatAboNewPreview(r);
+      el.textContent = txt;
+      el.classList.toggle('hidden', !txt);
+    }
+    updatePanelChrome();
+  } else {
+    renderPanelTable();
+  }
+}
+
+function applyPanelCustomBudget() {
+  const op = document.getElementById('panelCustomBudgetOp')?.value || 'pct';
+  const raw = document.getElementById('panelCustomBudgetVal')?.value;
+  const amount = parseFloat(raw);
+  if (!Number.isFinite(amount) || (op === 'set' ? amount <= 0 : amount === 0)) {
+    return showErrorBanner('Enter a valid non-zero budget amount to apply.');
+  }
+  applyPanelQuickAdjust('budget', op, amount);
+}
+
+function applyPanelQuickAdjust(kind, mode, amount) {
+  if (STATE.panelMode === 'ads') return;
+  const ticked = STATE.panelRows.filter(r => r.selected);
+  if (!ticked.length) return showErrorBanner('Tick at least one row first.');
+  ticked.forEach(r => {
+    if (kind === 'budget') {
+      if (STATE.panelMode === 'campaigns') {
+        if (r.isCbo) {
+          const base = parseFloat(r.newBudgetRs || r.curBudgetRs) || 0;
+          if (!base && mode !== 'set') return;
+          r.newBudgetRs = mode === 'set'
+            ? Math.max(1, Math.round(amount))
+            : Math.max(100, Math.round(mode === 'pct' ? base * (1 + amount / 100) : base + amount));
+        } else {
+          // ABO Campaign: adjust every Ad Set inside this campaign
+          if (mode === 'pct') {
+            if (r.aboBudgetOp === 'pct' && r.aboBudgetVal !== '' && r.aboBudgetVal != null) {
+              const curPct = Number(r.aboBudgetVal) || 0;
+              r.aboBudgetVal = Math.round(((1 + curPct / 100) * (1 + amount / 100) - 1) * 1000) / 10;
+            } else {
+              r.aboBudgetOp = 'pct';
+              r.aboBudgetVal = amount;
+            }
+          } else if (mode === 'flat') {
+            if (r.aboBudgetOp === 'flat' && r.aboBudgetVal !== '' && r.aboBudgetVal != null) {
+              r.aboBudgetVal = Number(r.aboBudgetVal) + amount;
+            } else {
+              r.aboBudgetOp = 'flat';
+              r.aboBudgetVal = amount;
+            }
+          } else if (mode === 'set') {
+            r.aboBudgetOp = 'set';
+            r.aboBudgetVal = Math.max(1, Math.round(amount));
+          }
+        }
+      } else {
+        if (r.isCbo) return;
+        const base = parseFloat(r.newBudgetRs || r.curBudgetRs) || 0;
+        if (!base && mode !== 'set') return;
+        r.newBudgetRs = mode === 'set'
+          ? Math.max(1, Math.round(amount))
+          : Math.max(100, Math.round(mode === 'pct' ? base * (1 + amount / 100) : base + amount));
+      }
+    } else if (kind === 'bid') {
+      const base = parseFloat(r.newBidRs || (STATE.panelMode === 'campaigns' ? r.curAdSetBidRs : r.curBidRs)) || 0;
+      r.newBidRs = Math.max(1, Math.round(base + amount));
+    }
+  });
+  renderPanelTable();
+}
+
+function applyPanelQuickStatus(stVal) {
+  const ticked = STATE.panelRows.filter(r => r.selected);
+  if (!ticked.length) return showErrorBanner('Tick at least one row first.');
+  ticked.forEach(r => { r.newStatus = stVal; });
+  renderPanelTable();
+}
+
+async function pushPanelSelected() {
+  const ticked = STATE.panelRows.filter(r => r.selected);
+  if (!ticked.length) return showErrorBanner('Tick rows with edits before clicking Push Edits.');
+  const mode = STATE.panelMode;
+  const includePaused = !!document.getElementById('panelIncludePaused')?.checked;
+  const subTxt = mode === 'campaigns'
+    ? 'Updating campaign statuses, CBO budgets, ABO child ad set budgets, and bids on Meta.'
+    : (mode === 'ads' ? 'Updating ad statuses on Meta.' : 'Updating ad set budgets, bids, and statuses on Meta.');
+
+  await withBusyAction('panel_push', `Pushing ${ticked.length} Panel Edit(s)...`, subTxt, 'btnPanelPush', async () => {
+    try {
+      const items = ticked.map(r => ({
+        id: r.id,
+        account: r.account,
+        isCbo: !!r.isCbo,
+        curStatus: r.status,
+        newStatus: r.newStatus,
+        curBudgetRs: r.curBudgetRs,
+        newBudgetRs: parseFloat(r.newBudgetRs) || 0,
+        aboBudgetEdit: (mode === 'campaigns' && !r.isCbo && r.aboBudgetVal !== '' && r.aboBudgetVal != null && Number(r.aboBudgetVal) !== 0)
+          ? { op: r.aboBudgetOp || 'pct', value: Number(r.aboBudgetVal), includePaused }
+          : null,
+        curBidRs: r.curBidRs,
+        newBidRs: parseFloat(r.newBidRs) || 0,
+        curAdSetBidRs: r.curAdSetBidRs,
+        newAdSetBidRs: parseFloat(r.newBidRs) || 0,
+        bidStrategy: r.bidStrategy
+      }));
+      const res = await api('/api/panel/push', { method: 'POST', body: JSON.stringify({ mode, items }) });
+      (res.results || []).forEach(out => {
+        const row = STATE.panelRows.find(x => x.id === out.id);
+        if (row) {
+          row.resultMsg = (out.ok ? '✅ ' : '❌ ') + out.message;
+          if (out.ok) {
+            row.status = row.newStatus;
+            if (mode === 'ads') row.deliveryStatus = row.newStatus;
+            if (row.newBudgetRs && row.isCbo === (mode === 'campaigns')) row.curBudgetRs = Number(row.newBudgetRs);
+            if (out.updatedAboActive) row.aboActive = out.updatedAboActive;
+            if (out.updatedAboAll) row.aboAll = out.updatedAboAll;
+            if (out.updatedAboActive || out.updatedAboAll) row.aboBudgetVal = '';
+            if (row.newBidRs) {
+              if (mode === 'campaigns') row.curAdSetBidRs = Number(row.newBidRs);
+              else if (mode === 'adsets') row.curBidRs = Number(row.newBidRs);
+            }
+            row.selected = false;
+          }
+        }
+      });
+      STATE.panelCache[mode] = STATE.panelRows;
+      renderPanelTable();
+      refreshTeamStatusQuiet();
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+
+async function duplicatePanelRow(id) {
+  const r = STATE.panelRows.find(x => x.id === id);
+  if (!r) return;
+  const dupType = STATE.panelMode === 'campaigns' ? 'campaign' : (STATE.panelMode === 'ads' ? 'ad' : 'adset');
+  await withBusyAction(`panel_dup_${id}`, `Duplicating "${r.name}"...`, 'Creating paused copy with incremented Series name.', null, async () => {
+    try {
+      const res = await api('/api/panel/duplicate', {
+        method: 'POST',
+        body: JSON.stringify({
+          type: dupType,
+          account: r.account,
+          id: r.id,
+          name: r.name,
+          statusOption: 'PAUSED'
+        })
+      });
+      r.resultMsg = `✅ Copied -> ${res.newName}`;
+      renderPanelTable();
+      appendLog(`Duplicated ${r.name} -> ${res.newName} (PAUSED)`, 'success');
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// MODE 3: ANALYZER & AD PUSHER
+// ══════════════════════════════════════════════════════════════════════════════
+function setAnalyzerTab(tab, moduleFilter = null) {
+  STATE.analyzerTab = tab;
+  document.getElementById('anaSubBtn-analyze').className = tab === 'analyze' ? 'px-3.5 py-1.5 rounded-lg bg-white text-emerald-700 shadow-sm' : 'px-3.5 py-1.5 rounded-lg text-slate-600';
+  document.getElementById('anaSubBtn-pusher').className = tab === 'pusher' ? 'px-3.5 py-1.5 rounded-lg bg-white text-violet-700 shadow-sm' : 'px-3.5 py-1.5 rounded-lg text-slate-600';
+  const logBtn = document.getElementById('anaSubBtn-logs');
+  if (logBtn) {
+    logBtn.className = tab === 'logs'
+      ? 'px-3.5 py-1.5 rounded-lg bg-white text-slate-900 shadow-sm inline-flex items-center gap-1.5'
+      : 'px-3.5 py-1.5 rounded-lg text-slate-600 inline-flex items-center gap-1.5';
+  }
+  document.getElementById('anaPanel-analyze').classList.toggle('hidden', tab !== 'analyze');
+  document.getElementById('anaPanel-pusher').classList.toggle('hidden', tab !== 'pusher');
+  const logPanel = document.getElementById('anaPanel-logs');
+  if (logPanel) logPanel.classList.toggle('hidden', tab !== 'logs');
+  document.getElementById('anaControlsAnalyze').classList.toggle('hidden', tab !== 'analyze');
+  document.getElementById('anaControlsPusher').classList.toggle('hidden', tab !== 'pusher');
+  document.getElementById('anaAccountFilter').classList.toggle('hidden', tab === 'logs');
+  if (tab === 'logs') {
+    if (moduleFilter) {
+      STATE.anaLogFilterModule = moduleFilter;
+      const modEl = document.getElementById('anaLogModuleFilter');
+      if (modEl) modEl.value = moduleFilter;
+    }
+    loadRulesState();
+    renderAnalyzerLogs();
+  }
+}
+
+async function runAnalyzerScan(mergeExisting = false) {
+  const acct = document.getElementById('anaAccountFilter').value;
+  await withBusyAction('ana_scan', 'Analyzing Active Ad Sets...', `Scanning ${acct === 'ALL' ? 'all available accounts' : acct} day-wise performance.`, 'btnAnaScan', async () => {
+    try {
+      const res = await api('/api/analyzer/scan', {
+        method: 'POST',
+        body: JSON.stringify({
+          accounts: [acct],
+          nDays: Number(document.getElementById('anaMinDays').value) || 5,
+          targetCpt: Number(document.getElementById('anaTargetCpt').value) || 300
+        })
+      });
+      const freshRows = (res.rows || []).map(r => ({
+        ...r,
+        action: 'Keep', // Safe default: decision belongs to user
+        desiredBudgetRs: r.budgetRs || '',
+        newOffer: r.offer,
+        newLang: r.lang,
+        nAds: 4,
+        resultMsg: ''
+      }));
+      if (mergeExisting && acct !== 'ALL') {
+        STATE.analyzerRows = [...STATE.analyzerRows.filter(x => x.account !== acct), ...freshRows];
+      } else {
+        STATE.analyzerRows = freshRows;
+      }
+      const rl = res.rateLimitedAccounts || [];
+      if (rl.length) showRateLimitPopup(rl, 'analyzer');
+      else if (!mergeExisting) hideRateLimitPopup();
+      else {
+        STATE.rateLimitAlertItems = STATE.rateLimitAlertItems.filter(x => x.account !== acct);
+        if (!STATE.rateLimitAlertItems.length) hideRateLimitPopup();
+        else renderRateLimitPopup();
+      }
+      populateAnalyzerStateOptions();
+      renderAnalyzerFilterChips();
+      renderAnalyzerTable();
+      refreshTeamStatusQuiet();
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+
+function populateAnalyzerStateOptions() {
+  const sel = document.getElementById('anaStateFilter');
+  if (!sel) return;
+  const prev = sel.value || STATE.analyzerStateFilter || 'ALL';
+  const counts = {};
+  (STATE.analyzerRows || []).forEach(r => {
+    const st = String(r.state || 'Unmapped').trim() || 'Unmapped';
+    counts[st] = (counts[st] || 0) + 1;
+  });
+  const states = Object.keys(counts).sort((a, b) => {
+    if (a === 'Unmapped') return 1;
+    if (b === 'Unmapped') return -1;
+    return a.localeCompare(b);
+  });
+  sel.innerHTML = `<option value="ALL">All States (${STATE.analyzerRows.length})</option>` +
+    states.map(st => `<option value="${esc(st)}">${esc(st)} (${counts[st]})</option>`).join('');
+  if (prev !== 'ALL' && counts[prev]) {
+    sel.value = prev;
+    STATE.analyzerStateFilter = prev;
+  } else {
+    sel.value = 'ALL';
+    STATE.analyzerStateFilter = 'ALL';
+  }
+}
+
+function setAnalyzerStateFilter(val) {
+  STATE.analyzerStateFilter = val || 'ALL';
+  renderAnalyzerFilterChips();
+  renderAnalyzerTable();
+}
+
+function setAnalyzerSearch(val) {
+  STATE.analyzerSearch = String(val || '');
+  const clr = document.getElementById('btnAnaSearchClear');
+  if (clr) clr.classList.toggle('hidden', !STATE.analyzerSearch.trim());
+  renderAnalyzerFilterChips();
+  renderAnalyzerTable();
+}
+
+function clearAnalyzerSearch() {
+  const el = document.getElementById('anaSearch');
+  if (el) el.value = '';
+  setAnalyzerSearch('');
+}
+
+function getFilteredAnalyzerRows({ ignoreCategory = false } = {}) {
+  const stateFilter = STATE.analyzerStateFilter || 'ALL';
+  const q = String(STATE.analyzerSearch || '').trim().toLowerCase();
+  return (STATE.analyzerRows || []).filter(r => {
+    if (!ignoreCategory && STATE.analyzerFilter !== 'ALL' && r.suggest !== STATE.analyzerFilter) return false;
+    if (stateFilter !== 'ALL' && (r.state || 'Unmapped') !== stateFilter) return false;
+    if (q) {
+      const hay = `${r.account} ${r.state || ''} ${r.adsetName} ${r.adsetId} ${r.campaignName} ${r.campaignId} ${r.offer} ${r.lang} ${r.product} ${r.reason} ${r.suggest}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function renderAnalyzerFilterChips() {
+  const bar = document.getElementById('anaFilterBar');
+  if (bar) bar.classList.remove('hidden');
+  const baseRows = getFilteredAnalyzerRows({ ignoreCategory: true });
+  const counts = {
+    total: baseRows.length,
+    relaunch: baseRows.filter(x => x.suggest === 'Relaunch').length,
+    stopOrNewRoot: baseRows.filter(x => x.suggest === 'Stop or New Root').length,
+    keep: baseRows.filter(x => x.suggest === 'Keep').length
+  };
+  const chips = [
+    { key: 'ALL', label: `All (${counts.total})` },
+    { key: 'Relaunch', label: `Relaunch (${counts.relaunch})` },
+    { key: 'Stop or New Root', label: `Stop / New Root (${counts.stopOrNewRoot})` },
+    { key: 'Keep', label: `Keep (${counts.keep})` }
+  ];
+  document.getElementById('anaCategoryChips').innerHTML = chips.map(c =>
+    `<button onclick="STATE.analyzerFilter='${c.key}'; renderAnalyzerFilterChips(); renderAnalyzerTable()" class="px-2.5 py-1 rounded-lg font-semibold ${STATE.analyzerFilter === c.key ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700'}">${c.label}</button>`
+  ).join('');
+}
+
+function setAnalyzerAllSuggested() {
+  const rows = getFilteredAnalyzerRows();
+  rows.forEach(r => {
+    if (r.suggest === 'Relaunch') r.action = 'Relaunch';
+    else if (r.suggest === 'Stop or New Root') r.action = 'Stop';
+    else r.action = 'Keep';
+  });
+  renderAnalyzerTable();
+}
+
+function setAnalyzerAllKeep() {
+  getFilteredAnalyzerRows().forEach(r => { r.action = 'Keep'; });
+  renderAnalyzerTable();
+}
+
+function renderAnalyzerTable() {
+  const body = document.getElementById('anaTableBody');
+  const rows = getFilteredAnalyzerRows();
+  const countEl = document.getElementById('anaMatchCount');
+  if (countEl) {
+    countEl.textContent = STATE.analyzerRows.length
+      ? `Showing ${rows.length} of ${STATE.analyzerRows.length}`
+      : '';
+  }
+  if (!rows.length) {
+    body.innerHTML = '<tr><td colspan="9" class="p-8 text-center text-slate-400">No ad sets match current filter/search.</td></tr>';
+    return;
+  }
+  body.innerHTML = rows.map(r => {
+    const badgeCls = r.suggest === 'Relaunch' ? 'bg-blue-100 text-blue-800'
+      : r.suggest === 'Stop or New Root' ? 'bg-rose-100 text-rose-800'
+      : 'bg-emerald-100 text-emerald-800';
+    let offers = (STATE.offersByProduct[r.product] || []).slice();
+    if (r.newRootOffer && !offers.includes(r.newRootOffer)) offers.unshift(r.newRootOffer);
+    return `
+      <tr class="hover:bg-slate-50/70 align-top">
+        <td class="p-3">
+          <div class="font-bold text-slate-900">${esc(r.account)}</div>
+          <span class="inline-block mt-1 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-bold">${esc(r.state || 'Unmapped')}</span>
+        </td>
+        <td class="p-3 max-w-[220px]">
+          <p class="font-semibold text-slate-900">${esc(r.adsetName)}</p>
+          <p class="text-[11px] text-slate-500 truncate">${esc(r.campaignName)}</p>
+        </td>
+        <td class="p-3">${r.ageDays}d</td>
+        <td class="p-3 whitespace-nowrap font-medium">₹${r.totalSpend} · ${r.totalSales}s · ${r.overallCpt ? '₹' + r.overallCpt : '—'}</td>
+        <td class="p-3 max-w-[240px] text-[11px] text-slate-600">${esc(r.daywise)}</td>
+        <td class="p-3">
+          <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${badgeCls}">${esc(r.suggest)}</span>
+          <p class="text-[11px] text-slate-500 mt-1">${esc(r.reason)}</p>
+        </td>
+        <td class="p-3">
+          <select onchange="updateAnaRow('${esc(r.uid)}', 'action', this.value)" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-semibold">
+            <option value="Keep" ${r.action === 'Keep' ? 'selected' : ''}>Keep</option>
+            <option value="Relaunch" ${r.action === 'Relaunch' ? 'selected' : ''}>Relaunch (Top 6)</option>
+            <option value="New Root" ${r.action === 'New Root' ? 'selected' : ''}>New Root</option>
+            <option value="Stop" ${r.action === 'Stop' ? 'selected' : ''}>Stop (Pause)</option>
+          </select>
+        </td>
+        <td class="p-3 space-y-1">
+          <input type="number" value="${esc(r.desiredBudgetRs)}" onchange="updateAnaRow('${esc(r.uid)}', 'desiredBudgetRs', this.value)" placeholder="Budget ₹" class="w-20 rounded-lg border border-slate-300 px-2 py-1 text-xs" />
+          ${r.action === 'New Root' ? `
+            <div class="flex gap-1">
+              <select onchange="updateAnaRow('${esc(r.uid)}', 'newOffer', this.value)" class="rounded-lg border border-slate-300 bg-white px-1.5 py-0.5 text-[11px]">
+                ${offers.map(o => `<option value="${esc(o)}" ${o === r.newOffer ? 'selected' : ''}>${esc(o)}</option>`).join('')}
+              </select>
+              <select onchange="updateAnaRow('${esc(r.uid)}', 'newLang', this.value)" class="rounded-lg border border-slate-300 bg-white px-1.5 py-0.5 text-[11px]">
+                ${STATE.languages.map(l => `<option value="${esc(l)}" ${l === r.newLang ? 'selected' : ''}>${esc(l)}</option>`).join('')}
+              </select>
+            </div>` : ''}
+        </td>
+        <td class="p-3 text-[11px] font-semibold">${esc(r.resultMsg || '')}</td>
+      </tr>`;
+  }).join('');
+}
+
+function updateAnaRow(uid, field, val) {
+  const row = STATE.analyzerRows.find(r => r.uid === uid);
+  if (!row) return;
+  row[field] = val;
+  if (field === 'action') renderAnalyzerTable();
+}
+
+async function applyAnalyzerSelected() {
+  const items = STATE.analyzerRows.filter(r => r.action && r.action !== 'Keep');
+  if (!items.length) return showErrorBanner('Choose at least one Relaunch, New Root, or Stop action first.');
+  await withBusyAction('ana_apply', `Applying ${items.length} Analyzer Action(s)...`, 'Submitting Relaunch / New Root / Stop job.', 'btnAnaApply', async () => {
+    try {
+      const res = await api('/api/analyzer/apply', { method: 'POST', body: JSON.stringify({ items }) });
+      STATE.activeAnalyzerJobId = (res && res.jobId) || null;
+      appendLog(`Started applying ${items.length} Analyzer action(s)...`, 'info');
+      showLiveBanner(15, `Applying ${items.length} Analyzer action(s) on Meta...`);
+      renderApplyBannerProgress('anaApplyStatusBanner', `Applying ${items.length} Analyzer action(s) (${items.map(x => `${x.action}: ${x.adsetName}`).slice(0, 3).join(', ')}${items.length > 3 ? '...' : ''}) — please wait...`);
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+
+async function runPusherScan(mergeExisting = false) {
+  const acct = document.getElementById('anaAccountFilter').value;
+  await withBusyAction('pusher_scan', 'Scanning Ad Sets for Ad Pusher...', `Checking live ad counts & unused Drive creatives on ${acct === 'ALL' ? 'all available accounts' : acct}.`, 'btnPusherScan', async () => {
+    try {
+      const res = await api('/api/pusher/scan', {
+        method: 'POST',
+        body: JSON.stringify({
+          accounts: [acct],
+          targetLiveAds: Number(document.getElementById('pusherTargetAds').value) || 6
+        })
+      });
+      const freshRows = (res.rows || []).map(r => ({ ...r, selected: r.canPush, resultMsg: '' }));
+      if (mergeExisting && acct !== 'ALL') {
+        STATE.pusherRows = [...STATE.pusherRows.filter(x => x.account !== acct), ...freshRows];
+      } else {
+        STATE.pusherRows = freshRows;
+      }
+      const rl = res.rateLimitedAccounts || [];
+      if (rl.length) showRateLimitPopup(rl, 'pusher');
+      else if (!mergeExisting) hideRateLimitPopup();
+      else {
+        STATE.rateLimitAlertItems = STATE.rateLimitAlertItems.filter(x => x.account !== acct);
+        if (!STATE.rateLimitAlertItems.length) hideRateLimitPopup();
+        else renderRateLimitPopup();
+      }
+      renderPusherTable();
+      refreshTeamStatusQuiet();
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+
+function togglePusherSelectAll(checked) {
+  STATE.pusherRows.forEach(r => { if (r.canPush) r.selected = checked; });
+  renderPusherTable();
+}
+
+function renderPusherTable() {
+  const body = document.getElementById('pusherTableBody');
+  if (!STATE.pusherRows.length) {
+    body.innerHTML = '<tr><td colspan="7" class="p-8 text-center text-slate-400">All active ad sets already have enough live ads!</td></tr>';
+    return;
+  }
+  body.innerHTML = STATE.pusherRows.map(r => `
+    <tr class="hover:bg-slate-50/70">
+      <td class="p-3"><input type="checkbox" ${r.selected ? 'checked' : ''} ${!r.canPush ? 'disabled' : ''} onchange="updatePusherSelect('${esc(r.uid)}', this.checked)" /></td>
+      <td class="p-3 font-bold">${esc(r.account)}</td>
+      <td class="p-3 max-w-[240px]">
+        <p class="font-semibold text-slate-900 truncate">${esc(r.adsetName)}</p>
+        <p class="text-[11px] text-slate-500 truncate">${esc(r.campaignName)}</p>
+      </td>
+      <td class="p-3 font-semibold">${r.liveCount} / ${r.targetCount} <span class="text-violet-700">(+${r.needed})</span></td>
+      <td class="p-3">${r.product ? `<span class="px-2 py-0.5 rounded-md bg-slate-100 font-semibold">${esc(`${r.product} / ${r.offer} / ${r.lang}`)}</span>` : '—'}</td>
+      <td class="p-3 text-[11px] text-slate-600">${r.plannedFiles.length ? esc(r.plannedFiles.map(f => f.adName).join(', ')) : esc(r.reason)}</td>
+      <td class="p-3 text-[11px] font-semibold">${esc(r.resultMsg || r.reason)}</td>
+    </tr>`).join('');
+}
+
+function updatePusherSelect(uid, checked) {
+  const r = STATE.pusherRows.find(x => x.uid === uid);
+  if (r) r.selected = checked;
+}
+
+async function applyPusherSelected() {
+  const items = STATE.pusherRows.filter(r => r.selected && r.canPush);
+  if (!items.length) return showErrorBanner('Select at least one ready ad set to top up.');
+  const partnershipMode = document.getElementById('pusherPartnershipMode')?.value || 'block';
+  await withBusyAction('pusher_apply', `Starting Ad Pusher (${items.length} Ad Sets)...`, `Uploading unused Drive creatives (${partnershipMode === 'block' ? 'Own Page Only — Partnership Blocked' : 'Template Mode'}).`, 'btnPusherApply', async () => {
+    try {
+      const res = await api('/api/pusher/apply', { method: 'POST', body: JSON.stringify({ items, partnershipMode }) });
+      STATE.activePusherJobId = (res && res.jobId) || null;
+      appendLog(`Started Ad Pusher top-up for ${items.length} ad set(s) [${partnershipMode === 'block' ? 'Own Page Only' : 'Template'}]...`, 'info');
+      showLiveBanner(15, `Pushing top-up ads to ${items.length} ad set(s)...`);
+      renderApplyBannerProgress('pusherApplyStatusBanner', `Pushing top-up creatives to ${items.length} ad set(s) (${partnershipMode === 'block' ? 'Own Page Only' : 'Template'}) — please wait...`);
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// MODE 4: RULES ENGINE (SIMPLIFIED)
+// ══════════════════════════════════════════════════════════════════════════════
+async function loadRulesState() {
+  try {
+    const data = await api('/api/rules/state');
+    STATE.rulesState = data;
+    renderRulesAll();
+  } catch {}
+}
+
+function renderRulesAll() {
+  const st = STATE.rulesState;
+  if (!st) return;
+
+  const sched = st.schedules || {};
+  const autoOn = !!(sched.autoApply && sched.autoApply.enabled);
+  const bgtOn = !!(sched.budgetAuto && sched.budgetAuto.enabled);
+  const nightOn = !!(sched.nightlyCut && sched.nightlyCut.enabled);
+  const pusherOn = !!(sched.pusherAuto && sched.pusherAuto.enabled);
+
+  document.getElementById('navRulesAutoDot').classList.toggle('hidden', !(autoOn || bgtOn || nightOn || pusherOn));
+  const setToggleBtn = (id, on) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = on ? 'ON' : 'OFF';
+    el.className = `px-3 py-1 rounded-lg text-xs font-bold admin-lockable ${on ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-700'}`;
+  };
+  setToggleBtn('btnToggleAutoApply', autoOn);
+  setToggleBtn('btnToggleBudgetAuto', bgtOn);
+  setToggleBtn('btnToggleNightlyCut', nightOn);
+  setToggleBtn('btnTogglePusherAuto', pusherOn);
+  setToggleBtn('btnTogglePusherAutoRules', pusherOn);
+  document.getElementById('schedIntervalMin').value = (sched.autoApply && sched.autoApply.intervalMin) || 30;
+
+  // Populate Auto Ad Pusher timer UI
+  const pSched = sched.pusherAuto || {};
+  if (document.getElementById('pusherSchedMode')) {
+    document.getElementById('pusherSchedMode').value = pSched.mode || 'hours';
+    document.getElementById('pusherSchedHours').value = Array.isArray(pSched.hours) ? pSched.hours.join(', ') : '0, 9, 14';
+    document.getElementById('pusherSchedIntervalMin').value = pSched.intervalMin || 180;
+    document.getElementById('pusherSchedAccounts').value = pSched.accounts || 'ALL';
+    document.getElementById('pusherSchedTargetAds').value = pSched.targetLiveAds || 6;
+    onPusherSchedModeChange();
+    const lastTxt = pSched.lastRunAt ? `Last: ${new Date(pSched.lastRunAt).toLocaleString()}` : 'Last: Never';
+    const nextTxt = (pusherOn && pSched.nextRunAt) ? `Next: ${new Date(pSched.nextRunAt).toLocaleTimeString()}` : (pusherOn ? 'Scheduled' : 'Timer OFF');
+    const sumTxt = pSched.lastSummary ? ` · ${pSched.lastSummary}` : '';
+    document.getElementById('pusherSchedStatus').textContent = `${lastTxt} · ${nextTxt}${sumTxt}`;
+    const metaEl = document.getElementById('pusherAutoRulesMeta');
+    if (metaEl) {
+      metaEl.textContent = pSched.mode === 'interval'
+        ? `Every ${pSched.intervalMin || 180}m · Own Page`
+        : `${Array.isArray(pSched.hours) ? pSched.hours.join(',') : '0,9,14'} IST · Own Page`;
+    }
+  }
+
+  const sugs = st.lastSuggestions || [];
+  const badge = document.getElementById('navRulesBadge');
+  badge.textContent = sugs.length;
+  badge.classList.toggle('hidden', sugs.length === 0);
+
+  document.getElementById('rulesSugSummary').textContent = st.lastSuggestionsMeta && st.lastSuggestionsMeta.updatedAt
+    ? `${sugs.length} suggestion(s) · Last run ${new Date(st.lastSuggestionsMeta.updatedAt).toLocaleTimeString()}`
+    : 'No scan run yet';
+
+  const body = document.getElementById('rulesSuggestionsBody');
+  body.innerHTML = sugs.length ? sugs.map(s => `
+    <tr>
+      <td class="p-2.5"><input type="checkbox" ${STATE.selectedSugUids.has(s.uid) ? 'checked' : ''} onchange="toggleSug('${esc(s.uid)}', this.checked)" /></td>
+      <td class="p-2.5"><strong>${esc(s.account)}</strong><br><span class="text-[11px] text-slate-500">${esc(s.state)}</span></td>
+      <td class="p-2.5"><p class="font-semibold">${esc(s.ad)}</p><p class="text-[11px] text-slate-500">${esc(s.campaign)}</p></td>
+      <td class="p-2.5"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${s.type === 'pause' ? 'bg-rose-100 text-rose-800' : s.type === 'unpause' ? 'bg-emerald-100 text-emerald-800' : 'bg-blue-100 text-blue-800'}">${esc(s.action)}</span></td>
+      <td class="p-2.5 text-[11px]"><p class="font-medium">${esc(s.why)}</p><p class="text-slate-500">${esc(s.metrics)}</p></td>
+      <td class="p-2.5 text-[11px] font-semibold">${esc(s.result || '')}</td>
+    </tr>`).join('')
+    : '<tr><td colspan="6" class="p-6 text-center text-slate-400">No suggestions. Click Dry Run to scan live accounts.</td></tr>';
+
+  // State Dashboard
+  const dash = st.lastDashboard || { states: [] };
+  document.getElementById('rulesStateDashboardContainer').innerHTML = (dash.states || []).map(row => `
+    <div class="rounded-xl border border-slate-200 p-3 text-xs flex items-center justify-between">
+      <div><p class="font-bold text-slate-900">${esc(row.state)}</p><p class="text-[11px] text-slate-500">${row.adsCount} active ads</p></div>
+      <div class="text-right"><p class="font-bold">₹${Math.round(row.spend)} · ${row.sales}s</p><p class="text-[11px] text-slate-500">CPT ${row.cpt ? '₹' + row.cpt : '—'}</p></div>
+    </div>`).join('') || '<p class="text-xs text-slate-400">Click Refresh Live to load state stats.</p>';
+
+  // Control Panel values
+  const c = st.config || {};
+  document.getElementById('cfgAccounts').value = c.accounts || 'all';
+  document.getElementById('cfgStates').value = c.states || 'all';
+  document.getElementById('cfgRealOrder').value = c.realOrder || 'real purchase, real order';
+  document.getElementById('cfgNoClickSpend').value = c.noClickSpend ?? 25;
+  document.getElementById('cfgNoClickImpr').value = c.noClickImpressions ?? 150;
+  document.getElementById('cfgNoSaleSpend').value = c.noSaleSpend ?? 150;
+  document.getElementById('cfgNoSaleImpr').value = c.noSaleImpressions ?? 1000;
+  document.getElementById('cfgCpcKill').value = c.cpcKill ?? 25;
+  document.getElementById('cfgCptMax').value = c.cptMax ?? 250;
+  document.getElementById('cfgBudgetTrig').value = c.budgetTriggerPct ?? 80;
+  document.getElementById('cfgBudgetInc').value = c.budgetIncreasePct ?? 10;
+  document.getElementById('cfgMinImprRates').value = c.minImprRates ?? 150;
+  document.getElementById('cfgCtrMin').value = c.ctrMin ?? 1;
+  document.getElementById('cfgCpcMax').value = c.cpcMax ?? 22;
+  document.getElementById('cfgBlockSize').value = c.blockSize ?? 1000;
+  document.getElementById('cfgSalesGrace').value = c.salesGrace ?? 500;
+  document.getElementById('cfgUnpauseCpcMax').value = c.unpauseCpcMax ?? 45;
+  document.getElementById('cfgUnpauseCptMax').value = c.unpauseCptMax ?? 260;
+
+  // 24h Budget Table (AM / PM side-by-side)
+  renderHourlyBudgetTable(st);
+
+  // Separated Action Logs: Pause/Budget on Rules panel, Analyzer/Pusher on Analyzing panel
+  renderAutomationLogs();
+  renderAnalyzerLogs();
+  document.getElementById('rulesRunLogsContainer').innerHTML = (st.autoLogs || []).slice(0, 20).map(l => `
+    <div class="rounded-lg border ${l.fail ? 'border-rose-200 bg-rose-50/40' : 'border-slate-200 bg-white'} px-3 py-2 flex flex-wrap justify-between gap-2">
+      <span><strong>${esc(l.mode || l.source)}</strong> (${esc(l.source || '')}) — Paused: ${l.paused || 0}, Unpaused: ${l.unpaused || 0}, Budget: ${l.budgetRaised || 0}, Failed: <strong class="${l.fail ? 'text-rose-700' : ''}">${l.fail || 0}</strong></span>
+      <span class="text-slate-400">${l.at ? new Date(l.at).toLocaleString() : ''}</span>
+    </div>`).join('') || '<p class="text-slate-400">No rule runs logged yet.</p>';
+
+  renderUserAdminBadge();
+}
+
+const ANALYZER_LOG_MODULES = new Set(['analyzer', 'pusher_auto', 'pusher_manual']);
+
+function dismissApplyBanner(id) {
+  const el = document.getElementById(id);
+  if (el) el.classList.add('hidden');
+}
+
+function renderApplyBannerProgress(elId, msg) {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  el.className = 'rounded-2xl border border-blue-200 bg-blue-50/80 p-4 text-xs shadow-sm space-y-1.5';
+  el.innerHTML = `
+    <div class="flex items-center justify-between gap-2">
+      <div class="flex items-center gap-2 font-bold text-blue-900">
+        <span class="inline-block w-3.5 h-3.5 rounded-full border-2 border-blue-600 border-t-transparent animate-spin shrink-0"></span>
+        <span>Working on Meta...</span>
+      </div>
+      <button onclick="dismissApplyBanner('${esc(elId)}')" class="text-blue-500 hover:text-blue-800 font-bold px-1">×</button>
+    </div>
+    <p class="text-blue-800 font-medium">${esc(msg)}</p>`;
+}
+
+function renderApplyBannerResult(elId, title, donePayload, logActionJs) {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  const list = Array.isArray(donePayload && donePayload.results) ? donePayload.results : [];
+  const okItems = list.filter(r => r.ok);
+  const failItems = list.filter(r => !r.ok);
+  const hasTopError = donePayload && !donePayload.ok && donePayload.error;
+  const isSuccessOnly = !hasTopError && failItems.length === 0;
+
+  if (!list.length && !hasTopError && !donePayload.summary) return;
+
+  el.className = isSuccessOnly
+    ? 'rounded-2xl border border-emerald-300 bg-emerald-50/90 p-4 text-xs shadow-sm space-y-2'
+    : 'rounded-2xl border border-rose-300 bg-rose-50/90 p-4 text-xs shadow-sm space-y-2';
+
+  const headline = hasTopError
+    ? `❌ ${title} Failed: ${donePayload.error}`
+    : (donePayload.summary && !list.length)
+      ? `✅ ${title}: ${donePayload.summary}`
+      : isSuccessOnly
+        ? `✅ ${title} Went Through Successfully (${okItems.length}/${list.length} completed)`
+        : `⚠️ ${title} Finished: ${okItems.length} succeeded, ${failItems.length} failed`;
+
+  const rowsHtml = list.map(r => `
+    <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 ${r.ok ? 'bg-white/80 text-emerald-900 border border-emerald-200' : 'bg-white text-rose-900 border border-rose-200'}">
+      <span class="font-semibold">${r.ok ? '✅' : '❌'} ${esc(r.account || '')}${r.action ? ` · ${esc(r.action)}` : ''} — ${esc(r.adsetName || r.adsetId || r.uid || '')}</span>
+      <span class="font-medium break-words max-w-xl text-right">${esc(r.message || '')}</span>
+    </div>`).join('');
+
+  el.innerHTML = `
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <span class="font-bold text-sm ${isSuccessOnly ? 'text-emerald-900' : 'text-rose-900'}">${esc(headline)}</span>
+      <div class="flex items-center gap-2">
+        <button onclick="${esc(logActionJs)}" class="px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-semibold hover:bg-slate-800">Open Analyzer Logs →</button>
+        <button onclick="dismissApplyBanner('${esc(elId)}')" class="px-1.5 py-0.5 rounded text-slate-500 hover:text-slate-900 font-bold">×</button>
+      </div>
+    </div>
+    ${rowsHtml ? `<div class="space-y-1 max-h-48 overflow-y-auto thin-scroll">${rowsHtml}</div>` : ''}`;
+}
+
+function setAutoLogStatusFilter(status) {
+  STATE.autoLogFilterStatus = status || 'ALL';
+  renderAutomationLogs();
+}
+
+function setAutoLogModuleFilter(mod) {
+  STATE.autoLogFilterModule = mod || 'ALL';
+  renderAutomationLogs();
+}
+
+function setAutoLogAccountFilter(acct) {
+  STATE.autoLogFilterAccount = acct || 'ALL';
+  renderAutomationLogs();
+}
+
+function setAutoLogSearch(val) {
+  STATE.autoLogSearch = String(val || '');
+  const clr = document.getElementById('btnAutoLogSearchClear');
+  if (clr) clr.classList.toggle('hidden', !STATE.autoLogSearch.trim());
+  renderAutomationLogs();
+}
+
+function clearAutoLogSearch() {
+  const el = document.getElementById('autoLogSearch');
+  if (el) el.value = '';
+  setAutoLogSearch('');
+}
+
+function setAnaLogStatusFilter(status) {
+  STATE.anaLogFilterStatus = status || 'ALL';
+  renderAnalyzerLogs();
+}
+
+function setAnaLogModuleFilter(mod) {
+  STATE.anaLogFilterModule = mod || 'ALL';
+  renderAnalyzerLogs();
+}
+
+function setAnaLogAccountFilter(acct) {
+  STATE.anaLogFilterAccount = acct || 'ALL';
+  renderAnalyzerLogs();
+}
+
+function setAnaLogSearch(val) {
+  STATE.anaLogSearch = String(val || '');
+  const clr = document.getElementById('btnAnaLogSearchClear');
+  if (clr) clr.classList.toggle('hidden', !STATE.anaLogSearch.trim());
+  renderAnalyzerLogs();
+}
+
+function clearAnaLogSearch() {
+  const el = document.getElementById('anaLogSearch');
+  if (el) el.value = '';
+  setAnaLogSearch('');
+}
+
+function openAutomationLogsView(moduleFilter = 'ALL', statusFilter = 'ALL') {
+  if (ANALYZER_LOG_MODULES.has(moduleFilter)) {
+    STATE.anaLogFilterStatus = statusFilter || 'ALL';
+    switchMode('analyzer');
+    setAnalyzerTab('logs', moduleFilter);
+    return;
+  }
+  STATE.autoLogFilterModule = moduleFilter || 'ALL';
+  STATE.autoLogFilterStatus = statusFilter || 'ALL';
+  const modEl = document.getElementById('autoLogModuleFilter');
+  if (modEl) modEl.value = STATE.autoLogFilterModule;
+  switchMode('rules');
+  switchRulesSubTab('logs');
+  loadRulesState();
+}
+
+async function clearAutomationLogsUi(scope = 'all') {
+  try {
+    const res = await api('/api/rules/clear-logs', { method: 'POST', body: JSON.stringify({ scope }) });
+    STATE.rulesState = res;
+    renderRulesAll();
+    showToast(scope === 'analyzer' ? 'Analyzer & Pusher logs cleared.' : scope === 'rules' ? 'Pause & Budget logs cleared.' : 'Logs cleared.', 'info');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+function renderScopedLogPanel({
+  logs,
+  containerId,
+  summaryId,
+  badgeId,
+  btnPrefix,
+  filterStatus,
+  filterModule,
+  filterAccount,
+  searchQuery,
+  emptyLabel
+}) {
+  const container = document.getElementById(containerId);
+  if (!container) return;
+
+  const totalFailed = logs.filter(x => x.status === 'FAILED').length;
+  const totalSuccess = logs.filter(x => x.status === 'SUCCESS').length;
+  const failBtn = document.getElementById(`${btnPrefix}-FAILED`);
+  if (failBtn) failBtn.textContent = `Failed Only (${totalFailed})`;
+
+  ['ALL', 'FAILED', 'SUCCESS'].forEach(k => {
+    const btn = document.getElementById(`${btnPrefix}-${k}`);
+    if (!btn) return;
+    const active = filterStatus === k;
+    if (k === 'FAILED') {
+      btn.className = active
+        ? 'px-2.5 py-1 rounded-lg font-semibold bg-rose-600 text-white'
+        : 'px-2.5 py-1 rounded-lg font-semibold bg-white border border-rose-200 text-rose-700 hover:bg-rose-50';
+    } else {
+      btn.className = active
+        ? 'px-2.5 py-1 rounded-lg font-semibold bg-slate-900 text-white'
+        : 'px-2.5 py-1 rounded-lg font-semibold bg-white border border-slate-200 text-slate-700 hover:bg-slate-100';
+    }
+  });
+
+  const subBadge = document.getElementById(badgeId);
+  if (subBadge) {
+    subBadge.textContent = totalFailed;
+    subBadge.classList.toggle('hidden', totalFailed === 0);
+  }
+  const summaryEl = document.getElementById(summaryId);
+  if (summaryEl) {
+    summaryEl.textContent = `Showing ${logs.length} record(s) · ${totalSuccess} succeeded · ${totalFailed} failed${totalFailed ? ' — filter "Failed Only" to troubleshoot & solve' : ''}`;
+  }
+
+  const stF = filterStatus || 'ALL';
+  const modF = filterModule || 'ALL';
+  const acctF = filterAccount || 'ALL';
+  const q = String(searchQuery || '').trim().toLowerCase();
+
+  const filtered = logs.filter(item => {
+    if (stF !== 'ALL' && item.status !== stF) return false;
+    if (modF !== 'ALL' && item.module !== modF) return false;
+    if (acctF !== 'ALL' && String(item.account || '').toUpperCase() !== acctF) return false;
+    if (q) {
+      const hay = `${item.moduleLabel} ${item.source} ${item.account} ${item.state} ${item.campaign} ${item.adset} ${item.target} ${item.targetId} ${item.action} ${item.detail} ${item.result} ${item.error} ${item.fixHint}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  if (!filtered.length) {
+    container.innerHTML = `<div class="rounded-xl border border-dashed border-slate-200 p-6 text-center text-slate-400">${logs.length ? 'No log entries match these filters.' : emptyLabel}</div>`;
+    return;
+  }
+
+  container.innerHTML = filtered.slice(0, 150).map(item => {
+    const isFail = item.status === 'FAILED';
+    const isInfo = item.status === 'INFO';
+    const cardCls = isFail
+      ? 'border-rose-200 bg-rose-50/40'
+      : isInfo
+        ? 'border-slate-200 bg-slate-50/50'
+        : 'border-emerald-200/80 bg-white';
+    const statusBadge = isFail
+      ? 'bg-rose-100 text-rose-800 border border-rose-200'
+      : isInfo
+        ? 'bg-slate-200 text-slate-700'
+        : 'bg-emerald-100 text-emerald-800';
+    const timeTxt = item.at ? new Date(item.at).toLocaleString() : '';
+    const subPath = [item.campaign, item.adset].filter(Boolean).join(' → ');
+
+    return `
+      <div class="rounded-xl border ${cardCls} p-3 space-y-1.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${statusBadge}">${esc(item.status)}</span>
+            <span class="px-2 py-0.5 rounded-md bg-slate-900 text-white text-[10px] font-bold">${esc(item.moduleLabel || item.module)}</span>
+            <span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-semibold">${esc(item.source || 'manual')}</span>
+            ${item.account ? `<span class="px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 text-[10px] font-bold">${esc(item.account)}</span>` : ''}
+            ${item.state ? `<span class="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-semibold">${esc(item.state)}</span>` : ''}
+            <span class="px-2 py-0.5 rounded bg-slate-100 text-slate-800 text-[10px] font-bold">${esc(item.action)}</span>
+          </div>
+          <span class="text-[11px] text-slate-400 whitespace-nowrap">${esc(timeTxt)}${item.elapsedSec ? ` · ${item.elapsedSec}s` : ''}</span>
+        </div>
+        <div class="flex flex-wrap items-baseline justify-between gap-2">
+          <div class="min-w-0 flex-1">
+            <p class="font-bold text-slate-900 break-words">${esc(item.target)}${item.targetId ? ` <span class="font-mono text-[10px] font-normal text-slate-400">(${esc(item.targetId)})</span>` : ''}</p>
+            ${subPath && subPath !== item.target ? `<p class="text-[11px] text-slate-500 truncate" title="${esc(subPath)}">${esc(subPath)}</p>` : ''}
+            ${item.detail ? `<p class="text-[11px] text-slate-600 mt-0.5">${esc(item.detail)}</p>` : ''}
+          </div>
+          <div class="text-right text-[11px] font-semibold ${isFail ? 'text-rose-700' : 'text-emerald-700'} max-w-sm break-words">
+            ${esc(isFail ? (item.error || item.result) : item.result)}
+          </div>
+        </div>
+        ${isFail && item.fixHint ? `
+          <div class="rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-1.5 text-[11px] text-amber-900 flex items-start gap-1.5">
+            <span class="font-bold shrink-0">How to solve:</span>
+            <span>${esc(item.fixHint)}</span>
+          </div>` : ''}
+      </div>`;
+  }).join('');
+}
+
+function renderAutomationLogs() {
+  const st = STATE.rulesState || {};
+  const logs = Array.isArray(st.rulesAutomationLogs)
+    ? st.rulesAutomationLogs
+    : ((st.automationLogs || []).filter(x => !ANALYZER_LOG_MODULES.has(x.module)));
+  renderScopedLogPanel({
+    logs,
+    containerId: 'rulesAutomationLogsContainer',
+    summaryId: 'autoLogSummaryStats',
+    badgeId: 'rSubLogsFailBadge',
+    btnPrefix: 'autoLogStatusBtn',
+    filterStatus: STATE.autoLogFilterStatus,
+    filterModule: STATE.autoLogFilterModule,
+    filterAccount: STATE.autoLogFilterAccount,
+    searchQuery: STATE.autoLogSearch,
+    emptyLabel: 'No Pause, Unpause, or Budget actions logged yet.'
+  });
+}
+
+function renderAnalyzerLogs() {
+  const st = STATE.rulesState || {};
+  const logs = Array.isArray(st.analyzerAutomationLogs)
+    ? st.analyzerAutomationLogs
+    : ((st.automationLogs || []).filter(x => ANALYZER_LOG_MODULES.has(x.module)));
+  renderScopedLogPanel({
+    logs,
+    containerId: 'anaLogsContainer',
+    summaryId: 'anaLogSummaryStats',
+    badgeId: 'anaLogsFailBadge',
+    btnPrefix: 'anaLogStatusBtn',
+    filterStatus: STATE.anaLogFilterStatus,
+    filterModule: STATE.anaLogFilterModule,
+    filterAccount: STATE.anaLogFilterAccount,
+    searchQuery: STATE.anaLogSearch,
+    emptyLabel: 'No Analyzer (Relaunch / New Root / Stop) or Ad Pusher logs yet.'
+  });
+}
+
+function formatHourLabel24(h) {
+  const ap = h < 12 ? 'AM' : 'PM';
+  const hr = (h % 12) === 0 ? 12 : (h % 12);
+  return `${hr}:00 ${ap}`;
+}
+
+function initHourlyRangeSelectors() {
+  const sEl = document.getElementById('rangeHourStart');
+  const eEl = document.getElementById('rangeHourEnd');
+  if (!sEl || !eEl || sEl.options.length === 24) return;
+  const opts = Array.from({ length: 24 }, (_, h) => `<option value="${h}">${esc(formatHourLabel24(h))}</option>`).join('');
+  sEl.innerHTML = opts;
+  eEl.innerHTML = opts;
+  sEl.value = '9';
+  eEl.value = '21';
+}
+
+function onHourlyInputChanged(h) {
+  const tVal = parseFloat(document.getElementById(`hrTrig_${h}`)?.value);
+  const iVal = parseFloat(document.getElementById(`hrInc_${h}`)?.value);
+  const prevEl = document.getElementById(`hrPrev_${h}`);
+  if (prevEl) {
+    const trig = Number.isFinite(tVal) && tVal > 0 ? tVal : 80;
+    const inc = Number.isFinite(iVal) && iVal > 0 ? iVal : 10;
+    prevEl.innerHTML = `<span class="text-slate-500">at ₹${Math.round(10 * trig)}</span> <span class="text-emerald-700 font-bold">→ +₹${Math.round(10 * inc)}</span>`;
+  }
+  const badge = document.getElementById('hourlyUnsavedBadge');
+  if (badge) badge.classList.remove('hidden');
+}
+
+function renderHourlyBudgetTable(st) {
+  initHourlyRangeSelectors();
+  const tbodyAM = document.getElementById('hourlyBudgetBodyAM');
+  const tbodyPM = document.getElementById('hourlyBudgetBodyPM');
+  if (!tbodyAM || !tbodyPM) return;
+
+  const rows = (st && Array.isArray(st.hourlyBudgetConfig) && st.hourlyBudgetConfig.length === 24)
+    ? st.hourlyBudgetConfig
+    : Array.from({ length: 24 }, (_, h) => ({ hour: h, triggerPct: 80, increasePct: 10 }));
+  const curH = st && st.istHour != null ? st.istHour : new Date().getHours();
+
+  const buildRows = slice => slice.map(row => {
+    const isNow = row.hour === curH;
+    const trig = Number.isFinite(Number(row.triggerPct)) && row.triggerPct !== null && row.triggerPct !== '' ? Number(row.triggerPct) : 80;
+    const inc = Number.isFinite(Number(row.increasePct)) && row.increasePct !== null && row.increasePct !== '' ? Number(row.increasePct) : 10;
+    return `
+      <tr class="${isNow ? 'bg-blue-50/90' : 'hover:bg-slate-50'}">
+        <td class="px-3 py-1.5 font-semibold text-slate-900 whitespace-nowrap">
+          <span class="font-mono text-[11px] text-slate-400 mr-1">${String(row.hour).padStart(2, '0')}</span>
+          ${esc(formatHourLabel24(row.hour))}
+          ${isNow ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-[#1877F2] text-white text-[9px] font-bold">NOW</span>' : ''}
+        </td>
+        <td class="px-3 py-1.5">
+          <div class="inline-flex items-center gap-1">
+            <input type="number" min="1" max="500" id="hrTrig_${row.hour}" value="${row.triggerPct ?? ''}" oninput="onHourlyInputChanged(${row.hour})" placeholder="80" class="w-16 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-bold text-center admin-lockable" />
+            <span class="text-slate-400 text-[11px]">%</span>
+          </div>
+        </td>
+        <td class="px-3 py-1.5">
+          <div class="inline-flex items-center gap-1">
+            <input type="number" min="1" max="500" id="hrInc_${row.hour}" value="${row.increasePct ?? ''}" oninput="onHourlyInputChanged(${row.hour})" placeholder="10" class="w-16 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-bold text-center text-emerald-700 admin-lockable" />
+            <span class="text-slate-400 text-[11px]">%</span>
+          </div>
+        </td>
+        <td id="hrPrev_${row.hour}" class="px-3 py-1.5 text-[11px] whitespace-nowrap">
+          <span class="text-slate-500">at ₹${Math.round(10 * trig)}</span> <span class="text-emerald-700 font-bold">→ +₹${Math.round(10 * inc)}</span>
+        </td>
+      </tr>`;
+  }).join('');
+
+  tbodyAM.innerHTML = buildRows(rows.slice(0, 12));
+  tbodyPM.innerHTML = buildRows(rows.slice(12, 24));
+  const badge = document.getElementById('hourlyUnsavedBadge');
+  if (badge) badge.classList.add('hidden');
+}
+
+function applyRangeHourlyBudget() {
+  const sH = parseInt(document.getElementById('rangeHourStart')?.value || '0', 10);
+  const eH = parseInt(document.getElementById('rangeHourEnd')?.value || '23', 10);
+  const trig = document.getElementById('bulkHourTrig').value;
+  const inc = document.getElementById('bulkHourInc').value;
+  const lo = Math.min(sH, eH);
+  const hi = Math.max(sH, eH);
+  for (let h = lo; h <= hi; h++) {
+    const tEl = document.getElementById(`hrTrig_${h}`);
+    const iEl = document.getElementById(`hrInc_${h}`);
+    if (tEl) tEl.value = trig;
+    if (iEl) iEl.value = inc;
+    onHourlyInputChanged(h);
+  }
+}
+
+function applyBulkHourlyBudget() {
+  const trig = document.getElementById('bulkHourTrig').value;
+  const inc = document.getElementById('bulkHourInc').value;
+  for (let h = 0; h < 24; h++) {
+    const tEl = document.getElementById(`hrTrig_${h}`);
+    const iEl = document.getElementById(`hrInc_${h}`);
+    if (tEl) tEl.value = trig;
+    if (iEl) iEl.value = inc;
+    onHourlyInputChanged(h);
+  }
+}
+
+function resetHourlyBudgetDefaults() {
+  for (let h = 0; h < 24; h++) {
+    const tEl = document.getElementById(`hrTrig_${h}`);
+    const iEl = document.getElementById(`hrInc_${h}`);
+    if (tEl) tEl.value = 80;
+    if (iEl) iEl.value = 10;
+    onHourlyInputChanged(h);
+  }
+}
+
+function switchRulesSubTab(tab) {
+  ['suggestions', 'budget', 'control', 'logs'].forEach(t => {
+    const view = document.getElementById(`rSubView-${t}`);
+    const btn = document.getElementById(`rSubBtn-${t}`);
+    if (view) view.classList.toggle('hidden', t !== tab);
+    if (btn) {
+      btn.className = t === tab
+        ? 'px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-900 text-white'
+        : 'px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100';
+    }
+  });
+}
+
+function toggleSug(uid, checked) {
+  if (checked) STATE.selectedSugUids.add(uid);
+  else STATE.selectedSugUids.delete(uid);
+}
+
+function toggleAllSugSelection(val) {
+  STATE.selectedSugUids.clear();
+  if (val && STATE.rulesState && STATE.rulesState.lastSuggestions) {
+    STATE.rulesState.lastSuggestions.forEach(s => STATE.selectedSugUids.add(s.uid));
+  }
+  renderRulesAll();
+}
+
+async function triggerRulesDryRun() {
+  await withBusyAction('rules_dry', 'Starting Rules Dry Run...', 'Scanning active ads across accounts (read-only).', null, async () => {
+    try {
+      await api('/api/rules/dry-run', { method: 'POST', body: '{}' });
+      showLiveBanner(10, 'Rules Dry Run running across accounts...');
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+async function triggerBudgetJob(apply) {
+  await withBusyAction('rules_budget', apply ? 'Running Budget Raise...' : 'Budget Dry Run...', 'Scanning ad set spend vs budget.', null, async () => {
+    try {
+      await api(apply ? '/api/rules/budget/apply' : '/api/rules/budget/dry-run', { method: 'POST', body: '{}' });
+      showLiveBanner(10, 'Budget scan running...');
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+async function triggerNightlyJob(apply) {
+  await withBusyAction('rules_nightly', apply ? 'Running 11:30 PM Cut...' : 'Nightly Cut Dry Run...', 'Checking under-spending ad sets.', null, async () => {
+    try {
+      await api(apply ? '/api/rules/nightly/apply' : '/api/rules/nightly/dry-run', { method: 'POST', body: '{}' });
+      showLiveBanner(10, 'Nightly cut scan running...');
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+async function refreshRulesDashboard() {
+  await withBusyAction('rules_dash', 'Refreshing State Dashboard...', 'Fetching today’s active ad stats by state.', null, async () => {
+    try {
+      await api('/api/rules/dashboard/refresh', { method: 'POST', body: '{}' });
+      showLiveBanner(10, 'Refreshing State Dashboard...');
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+async function stopRulesJob() { await api('/api/rules/stop', { method: 'POST', body: '{}' }).catch(e => showErrorBanner(e.message)); }
+
+function confirmRulesAction(action) {
+  STATE.pendingRulesAction = action;
+  document.getElementById('rulesConfirmTitle').textContent = action === 'apply_now' ? 'Apply Rules Live NOW?' : 'Apply Ticked Suggestions?';
+  document.getElementById('rulesConfirmText').textContent = action === 'apply_now'
+    ? 'This will pause weak ads and unpause recovering ads across active Meta accounts.'
+    : `Apply ${STATE.selectedSugUids.size} selected suggestion(s) on Meta.`;
+  document.getElementById('modalRulesConfirm').classList.remove('hidden');
+}
+
+async function executeConfirmedRulesAction() {
+  closeModal('modalRulesConfirm');
+  try {
+    if (STATE.pendingRulesAction === 'apply_now') {
+      await api('/api/rules/apply-now', { method: 'POST', body: '{}' });
+    } else {
+      await api('/api/rules/apply-selected', { method: 'POST', body: JSON.stringify({ uids: Array.from(STATE.selectedSugUids) }) });
+    }
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+async function toggleRulesSchedule(which) {
+  try {
+    const sched = (STATE.rulesState && STATE.rulesState.schedules) || {};
+    const cur = sched[which] && sched[which].enabled;
+    const payload = {};
+    if (which === 'autoApply') payload.autoApply = { enabled: !cur, intervalMin: Number(document.getElementById('schedIntervalMin').value) || 30 };
+    if (which === 'budgetAuto') payload.budgetAuto = { enabled: !cur };
+    if (which === 'nightlyCut') payload.nightlyCut = { enabled: !cur };
+    await api('/api/rules/schedules', { method: 'PUT', body: JSON.stringify(payload) });
+    await loadRulesState();
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+function onPusherSchedModeChange() {
+  const mode = document.getElementById('pusherSchedMode')?.value || 'hours';
+  const hEl = document.getElementById('pusherSchedHours');
+  const iEl = document.getElementById('pusherSchedIntervalMin');
+  if (hEl) hEl.classList.toggle('hidden', mode !== 'hours');
+  if (iEl) iEl.classList.toggle('hidden', mode !== 'interval');
+}
+
+function buildPusherSchedulePayload(enabledOverride = null) {
+  const cur = (STATE.rulesState && STATE.rulesState.schedules && STATE.rulesState.schedules.pusherAuto) || {};
+  return {
+    enabled: enabledOverride !== null ? !!enabledOverride : !!cur.enabled,
+    mode: document.getElementById('pusherSchedMode')?.value || 'hours',
+    hours: document.getElementById('pusherSchedHours')?.value || '0, 9, 14',
+    intervalMin: Number(document.getElementById('pusherSchedIntervalMin')?.value) || 180,
+    accounts: document.getElementById('pusherSchedAccounts')?.value || 'ALL',
+    targetLiveAds: Number(document.getElementById('pusherSchedTargetAds')?.value) || 6,
+    partnershipMode: document.getElementById('pusherPartnershipMode')?.value || 'block'
+  };
+}
+
+async function togglePusherAutoSchedule() {
+  try {
+    const cur = !!(STATE.rulesState && STATE.rulesState.schedules && STATE.rulesState.schedules.pusherAuto && STATE.rulesState.schedules.pusherAuto.enabled);
+    await api('/api/rules/schedules', { method: 'PUT', body: JSON.stringify({ pusherAuto: buildPusherSchedulePayload(!cur) }) });
+    await loadRulesState();
+    showToast(`Auto Ad Pusher Timer turned ${!cur ? 'ON' : 'OFF'} (Own Page Only).`, !cur ? 'success' : 'info');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+async function savePusherSchedule() {
+  try {
+    await api('/api/rules/schedules', { method: 'PUT', body: JSON.stringify({ pusherAuto: buildPusherSchedulePayload(null) }) });
+    await loadRulesState();
+    showToast('Auto Ad Pusher schedule saved!', 'success');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+async function runAutoPusherManual() {
+  const cfg = buildPusherSchedulePayload(null);
+  await withBusyAction('pusher_auto_manual', 'Running Auto Ad Pusher...', `Scanning ${cfg.accounts} & pushing Own-Page creatives.`, null, async () => {
+    try {
+      const res = await api('/api/pusher/auto-run', { method: 'POST', body: JSON.stringify(cfg) });
+      STATE.activePusherJobId = (res && res.jobId) || null;
+      appendLog('Manual Auto-Push cycle started (Partnership Blocked / Own Page Only)...', 'info');
+      showLiveBanner(15, `Running Auto Ad Pusher (${cfg.accounts})...`);
+      renderApplyBannerProgress('pusherApplyStatusBanner', `Auto-Push scanning ${cfg.accounts} (Target ${cfg.targetLiveAds} live ads, Own Page Only)...`);
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+
+async function saveRulesConfig() {
+  try {
+    const config = {
+      accounts: document.getElementById('cfgAccounts').value.trim() || 'all',
+      states: document.getElementById('cfgStates').value.trim() || 'all',
+      realOrder: document.getElementById('cfgRealOrder').value.trim() || 'real purchase, real order',
+      noClickSpend: Number(document.getElementById('cfgNoClickSpend').value),
+      noClickImpressions: Number(document.getElementById('cfgNoClickImpr').value),
+      noSaleSpend: Number(document.getElementById('cfgNoSaleSpend').value),
+      noSaleImpressions: Number(document.getElementById('cfgNoSaleImpr').value),
+      cpcKill: Number(document.getElementById('cfgCpcKill').value),
+      cptMax: Number(document.getElementById('cfgCptMax').value),
+      budgetTriggerPct: Number(document.getElementById('cfgBudgetTrig').value),
+      budgetIncreasePct: Number(document.getElementById('cfgBudgetInc').value),
+      minImprRates: Number(document.getElementById('cfgMinImprRates').value),
+      ctrMin: Number(document.getElementById('cfgCtrMin').value),
+      cpcMax: Number(document.getElementById('cfgCpcMax').value),
+      blockSize: Number(document.getElementById('cfgBlockSize').value),
+      salesGrace: Number(document.getElementById('cfgSalesGrace').value),
+      unpauseCpcMax: Number(document.getElementById('cfgUnpauseCpcMax').value),
+      unpauseCptMax: Number(document.getElementById('cfgUnpauseCptMax').value)
+    };
+    await api('/api/rules/config', { method: 'PUT', body: JSON.stringify({ config }) });
+    await loadRulesState();
+    showToast('Rules Control Panel saved!', 'success');
+    appendLog('Rules Control Panel settings saved.', 'success');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+async function resetRulesConfigDefaults() {
+  try {
+    await api('/api/rules/config', { method: 'PUT', body: JSON.stringify({ reset: true }) });
+    await loadRulesState();
+    showToast('Rules reset to defaults.', 'info');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+async function saveHourlyBudgetConfig() {
+  try {
+    const arr = [];
+    for (let h = 0; h < 24; h++) {
+      const t = document.getElementById(`hrTrig_${h}`).value;
+      const i = document.getElementById(`hrInc_${h}`).value;
+      arr.push({ hour: h, triggerPct: t === '' ? null : Number(t), increasePct: i === '' ? null : Number(i) });
+    }
+    await api('/api/rules/budget-config', { method: 'PUT', body: JSON.stringify({ hourlyBudgetConfig: arr }) });
+    await loadRulesState();
+    showToast('24h Budget Schedule saved!', 'success');
+    appendLog('24h Budget Schedule saved.', 'success');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+async function fetchCustomConversions() {
+  try {
+    const res = await api('/api/rules/conversions');
+    document.getElementById('rulesConversionsContainer').innerHTML = (res.conversions || []).map(c =>
+      `<div class="p-2 rounded-lg bg-slate-50 border border-slate-200 flex justify-between"><span><strong>${esc(c.account)}</strong> · ${esc(c.name)}</span><code class="text-[10px]">${esc(c.actionType)}</code></div>`
+    ).join('');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+async function resetRulesStoredState() {
+  try {
+    await api('/api/rules/reset-state', { method: 'POST', body: '{}' });
+    await loadRulesState();
+    appendLog('Rules cooldown & pause-tracking state reset.', 'info');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// SETTINGS MODAL (ACCOUNTS, LOCATIONS, IGs & TEXTS, TEAM & API LIMITS)
+// ══════════════════════════════════════════════════════════════════════════════
+function openSettingsModal(tab = 'accounts') {
+  document.getElementById('settingsModal').classList.remove('hidden');
+  switchSettingsTab(tab);
+}
+
+function closeSettingsModal() {
+  document.getElementById('settingsModal').classList.add('hidden');
+}
+
+function switchSettingsTab(tab) {
+  ['accounts', 'locations', 'library', 'team'].forEach(t => {
+    document.getElementById(`setView-${t}`).classList.toggle('hidden', t !== tab);
+    document.getElementById(`setTabBtn-${t}`).className = t === tab
+      ? 'px-3 py-1 rounded-lg bg-white text-slate-900 shadow-sm'
+      : 'px-3 py-1 rounded-lg text-slate-600';
+  });
+  if (tab === 'accounts') renderAccountsGrid();
+  if (tab === 'locations') renderLocationsView();
+  if (tab === 'library') renderLibraryView();
+  if (tab === 'team') loadTeamAndLimitsSettings();
+  renderUserAdminBadge();
+}
+
+function renderAccountsGrid() {
+  document.getElementById('accountsGrid').innerHTML = STATE.accounts.map(a => {
+    const h = a.health;
+    const badgeCls = h && h.ok
+      ? 'bg-emerald-100 text-emerald-700'
+      : (h ? 'bg-rose-100 text-rose-700' : 'bg-slate-100 text-slate-600');
+    const badgeTxt = h ? (h.ok ? (h.accountStatus || 'ACTIVE') : (h.status || 'ERROR')) : 'Unchecked';
+    return `
+      <div class="rounded-2xl border border-slate-200 p-4 space-y-2 text-xs">
+        <div class="flex items-center justify-between">
+          <span class="font-bold text-sm text-slate-900">${esc(a.name)}${h && h.metaName && h.metaName !== a.name ? ` <span class="text-xs font-normal text-slate-500">(${esc(h.metaName)})</span>` : ''}</span>
+          <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${badgeCls}">${esc(badgeTxt)}</span>
+        </div>
+        <p class="text-slate-500">ID: ${esc(a.id)} · Pixel: ${esc(a.pixel || 'Auto')}</p>
+        <p class="text-slate-500 truncate">Page: ${esc(a.page)} · IG: ${esc(a.ig || 'None')}</p>
+        <p class="text-[11px] text-slate-400 truncate">Token: ${esc(a.tokenPreview || 'Missing')}</p>
+        ${h && !h.ok && h.message ? `<p class="text-[11px] text-rose-600 font-medium break-words">${esc(h.message)}</p>` : ''}
+        <div class="flex gap-2 pt-1">
+          <button onclick="verifyOneAccount('${esc(a.name)}')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Verify</button>
+          <button onclick="openEditAccountModal('${esc(a.name)}')" class="px-2.5 py-1 rounded-lg bg-blue-50 text-[#1877F2] hover:bg-blue-100 font-semibold admin-lockable">Edit</button>
+        </div>
+      </div>`;
+  }).join('');
+  renderUserAdminBadge();
+}
+
+async function verifyOneAccount(name) {
+  await withBusyAction(`verify_${name}`, `Verifying ${name}...`, 'Checking Meta account status, Pixels, Page & Value Rules.', null, async () => {
+    try {
+      const res = await api('/api/accounts/verify', { method: 'POST', body: JSON.stringify({ name }) });
+      STATE.accounts = res.accounts || STATE.accounts;
+      STATE.accountMap = {};
+      STATE.accounts.forEach(a => { STATE.accountMap[a.name] = a; });
+      renderAccountsGrid();
+      refreshTeamStatusQuiet();
+      if (res.health && res.health.ok) {
+        showToast(`${name} verified (${res.health.metaName} · ${res.health.accountStatus})`, 'success');
+      } else {
+        showToast(`${name} verify failed: ${(res.health && res.health.message) || 'Check token'}`, 'error');
+      }
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+
+async function verifyAllAccounts() {
+  await withBusyAction('verify_all_accts', 'Verifying All 8 Accounts...', 'Checking Pixels, Pages, IG & Value Rules.', 'btnVerifyAllAccts', async () => {
+    try {
+      const res = await api('/api/accounts/verify', { method: 'POST', body: '{}' });
+      STATE.accounts = res.accounts || STATE.accounts;
+      STATE.accountMap = {};
+      STATE.accounts.forEach(a => { STATE.accountMap[a.name] = a; });
+      renderAccountsGrid();
+      refreshTeamStatusQuiet();
+      const okCnt = (res.results || []).filter(r => r && r.ok).length;
+      showToast(`Verified ${okCnt}/${(res.results || []).length} accounts.`, okCnt === (res.results || []).length ? 'success' : 'warn');
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+
+function setAccountModalStatus(msg, type = 'error') {
+  const box = document.getElementById('accModalStatus');
+  if (!box) return;
+  if (!msg) {
+    box.classList.add('hidden');
+    box.textContent = '';
+    return;
+  }
+  box.className = `rounded-xl p-2.5 text-xs font-medium ${type === 'success' ? 'bg-emerald-50 border border-emerald-200 text-emerald-800' : 'bg-rose-50 border border-rose-200 text-rose-800'}`;
+  box.textContent = msg;
+  box.classList.remove('hidden');
+}
+
+function openAddAccountModal() {
+  setAccountModalStatus('');
+  document.getElementById('accName').value = '';
+  document.getElementById('accId').value = '';
+  document.getElementById('accPage').value = '';
+  document.getElementById('accIg').value = '';
+  document.getElementById('accPixel').value = '';
+  document.getElementById('accRealConv').value = 'real purchase';
+  document.getElementById('accDestUrl').value = '';
+  document.getElementById('accToken').value = '';
+  document.getElementById('modalAddAccount').classList.remove('hidden');
+}
+
+function openEditAccountModal(name) {
+  setAccountModalStatus('');
+  const a = STATE.accountMap[name];
+  if (!a) return;
+  document.getElementById('accName').value = a.name;
+  document.getElementById('accId').value = a.id;
+  document.getElementById('accPage').value = a.page;
+  document.getElementById('accIg').value = a.ig;
+  document.getElementById('accPixel').value = a.pixel;
+  document.getElementById('accRealConv').value = a.realConv || 'real purchase';
+  document.getElementById('accDestUrl').value = a.destUrl || '';
+  document.getElementById('accToken').value = '';
+  document.getElementById('modalAddAccount').classList.remove('hidden');
+}
+
+async function saveNewAccountFromModal() {
+  setAccountModalStatus('');
+  const name = document.getElementById('accName').value.trim().toUpperCase();
+  await withBusyAction('save_account_modal', `Saving & Verifying ${name || 'Account'}...`, 'Saving credentials and testing Meta Graph API.', 'btnSaveAccount', async () => {
+    try {
+      const res = await api('/api/accounts', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: document.getElementById('accName').value,
+          id: document.getElementById('accId').value,
+          page: document.getElementById('accPage').value,
+          ig: document.getElementById('accIg').value,
+          pixel: document.getElementById('accPixel').value,
+          realConv: document.getElementById('accRealConv').value,
+          destUrl: document.getElementById('accDestUrl').value,
+          token: document.getElementById('accToken').value
+        })
+      });
+      await refreshBootstrapQuiet();
+      renderAccountsGrid();
+      renderAccountMeterStrip();
+      if (res.health && !res.health.ok) {
+        setAccountModalStatus(`Saved changes, but Meta verification failed: ${res.health.message}`, 'error');
+        showToast(`${name} saved, verify failed: ${res.health.message}`, 'error');
+        return;
+      }
+      closeModal('modalAddAccount');
+      showToast(`${name} saved & verified (${(res.health && res.health.metaName) || 'ACTIVE'})!`, 'success');
+    } catch (e) {
+      setAccountModalStatus(e.message, 'error');
+      showToast(e.message, 'error');
+    }
+  });
+}
+
+async function runToolFreeQuota() {
+  const acct = document.getElementById('toolQuotaAccount').value;
+  await withBusyAction('free_quota', `Freeing Quota on ${acct}...`, 'Deleting 10 oldest paused ads (keeping campaigns intact).', null, async () => {
+    try {
+      const res = await api('/api/tools/free-quota', { method: 'POST', body: JSON.stringify({ account: acct, count: 10 }) });
+      showToast(`Deleted ${res.deletedCount} oldest paused ads on ${acct}.`, 'success');
+      appendLog(`Deleted ${res.deletedCount} oldest paused ads on ${acct}.`, 'success');
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+
+function renderLocationsView() {
+  document.getElementById('locTotalCount').textContent = STATE.locations.length;
+  document.getElementById('locationsListContainer').innerHTML = STATE.locations.map(l => `
+    <div class="rounded-xl border border-slate-200 p-3 text-xs flex items-start justify-between gap-2">
+      <div class="min-w-0">
+        <p class="font-bold text-slate-900">${esc(l.name)}</p>
+        <p class="text-[11px] text-slate-500 truncate">${esc(l.placesText)} (${l.radiusKm || 40}km)</p>
+      </div>
+      ${!l.builtIn ? `<button onclick="deleteCustomLocation('${esc(l.id)}')" class="text-rose-600 font-bold">✕</button>` : ''}
+    </div>`).join('');
+}
+
+function resetLocationForm() {
+  STATE.editingLocationId = null;
+  STATE.locPickedGeoItems = [];
+  document.getElementById('locNameInput').value = '';
+  document.getElementById('locPlacesTextInput').value = '';
+  document.getElementById('locPickedList').innerHTML = '';
+  document.getElementById('locPickedCount').textContent = '0';
+}
+
+async function searchMetaLocations() {
+  const q = document.getElementById('locSearchQuery').value.trim();
+  if (!q) return;
+  try {
+    const res = await api(`/api/locations/search?q=${encodeURIComponent(q)}`);
+    document.getElementById('locSearchResults').innerHTML = (res.results || []).map((item, idx) => `
+      <div class="p-1.5 rounded-lg bg-white border border-slate-200 flex items-center justify-between gap-2">
+        <span>${esc(item.name)} (${esc(item.type)}${item.region ? ', ' + esc(item.region) : ''})</span>
+        <button type="button" onclick='pickGeoLocation(${JSON.stringify(item).replace(/'/g, "&#39;")})' class="px-2 py-0.5 rounded bg-blue-50 text-[#1877F2] font-semibold">+ Add</button>
+      </div>`).join('') || '<p class="text-slate-400">No matches.</p>';
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+function pickGeoLocation(item) {
+  if (!STATE.locPickedGeoItems.some(x => x.key === item.key)) {
+    STATE.locPickedGeoItems.push(item);
+  }
+  document.getElementById('locPickedCount').textContent = STATE.locPickedGeoItems.length;
+  document.getElementById('locPickedList').innerHTML = STATE.locPickedGeoItems.map((g, i) =>
+    `<span class="px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 text-[11px] font-semibold">${esc(g.name)} <button onclick="STATE.locPickedGeoItems.splice(${i},1); pickGeoLocation({key:'__noop'})">✕</button></span>`
+  ).join('');
+  STATE.locPickedGeoItems = STATE.locPickedGeoItems.filter(x => x.key !== '__noop');
+}
+
+async function saveCustomLocation() {
+  const name = document.getElementById('locNameInput').value.trim();
+  if (!name) return showErrorBanner('Location name is required.');
+  try {
+    const res = await api('/api/locations', {
+      method: 'POST',
+      body: JSON.stringify({
+        id: STATE.editingLocationId,
+        name,
+        geoItems: STATE.locPickedGeoItems,
+        placesText: document.getElementById('locPlacesTextInput').value.trim(),
+        radiusKm: Number(document.getElementById('locRadiusInput').value) || 40
+      })
+    });
+    STATE.locations = res.locations || [];
+    resetLocationForm();
+    await refreshBootstrapQuiet();
+    renderLocationsView();
+    showToast(`Location "${name}" saved!`, 'success');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+async function deleteCustomLocation(id) {
+  try {
+    const res = await api('/api/locations/delete', { method: 'POST', body: JSON.stringify({ id }) });
+    STATE.locations = res.locations || [];
+    await refreshBootstrapQuiet();
+    renderLocationsView();
+    showToast('Location deleted.', 'info');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+function renderLibraryView() {
+  document.getElementById('libIgCount').textContent = STATE.igPresets.length;
+  document.getElementById('libraryIgContainer').innerHTML = STATE.igPresets.map(ig => `
+    <div class="rounded-xl border border-slate-200 p-3 text-xs">
+      <p class="font-bold text-slate-900">${esc(ig.name)} ${ig.notes ? '— ' + esc(ig.notes) : ''}</p>
+      <p class="text-[11px] text-slate-500 mt-0.5">${esc((ig.keywords || []).join(', ') || 'Broad')}</p>
+    </div>`).join('');
+
+  const copies = Object.values(STATE.adCopies || {});
+  document.getElementById('libCopyCount').textContent = copies.length;
+  document.getElementById('libraryCopiesContainer').innerHTML = copies.map(c => `
+    <div class="rounded-xl border border-slate-200 p-3 text-xs space-y-1">
+      <p class="font-bold text-slate-900">${esc(c.lang)} · ${esc(c.cta)}</p>
+      <p class="font-medium text-slate-700">${esc(c.headline)}</p>
+      <p class="text-[11px] text-slate-500 line-clamp-2">${esc(c.primaryText)}</p>
+    </div>`).join('');
+}
+
+function openAddIgModal() {
+  document.getElementById('modalAddIg').classList.remove('hidden');
+}
+
+async function saveNewIgPreset() {
+  const name = document.getElementById('igNewName').value.trim();
+  const notes = document.getElementById('igNewNotes').value.trim();
+  const keywords = document.getElementById('igNewKeywords').value.split(',').map(s => s.trim()).filter(Boolean);
+  if (!name) return showErrorBanner('Preset Name is required.');
+  try {
+    const next = [...STATE.igPresets, { name, notes, keywords }];
+    await api('/api/ig-presets', { method: 'PUT', body: JSON.stringify({ igPresets: next }) });
+    closeModal('modalAddIg');
+    await refreshBootstrapQuiet();
+    renderLibraryView();
+    showToast(`IG preset "${name}" saved!`, 'success');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+async function loadTeamAndLimitsSettings() {
+  const lim = (STATE.teamStatus && STATE.teamStatus.limits) || {};
+  document.getElementById('apiCapHourly').value = lim.hourlyCallCap ?? 250;
+  document.getElementById('apiSoftWarnPct').value = lim.softWarnPct ?? 70;
+  document.getElementById('apiHardStopPct').value = lim.hardStopPct ?? 85;
+  document.getElementById('apiCooldownMin').value = lim.cooldownMinutes ?? 5;
+  document.getElementById('apiCooldownMode').value = lim.cooldownMode || 'auto_resume';
+
+  if (STATE.user && STATE.user.adminUnlocked) {
+    try {
+      const res = await api('/api/auth/users');
+      document.getElementById('teamUsersList').innerHTML = (res.users || []).map(u => `
+        <div class="rounded-xl border border-slate-200 p-2.5 flex items-center justify-between">
+          <div><p class="font-bold">${esc(u.displayName)} <span class="text-slate-400">(@${esc(u.username)})</span></p><p class="text-[11px] uppercase font-semibold ${u.role === 'admin' ? 'text-emerald-700' : 'text-slate-500'}">${esc(u.role)}</p></div>
+          <button onclick="deleteTeamUserRow('${esc(u.username)}')" class="text-rose-600 font-bold text-xs">✕</button>
+        </div>`).join('');
+    } catch {}
+  } else {
+    document.getElementById('teamUsersList').innerHTML = '<p class="text-xs text-amber-700">Enter Admin PIN to manage team logins.</p>';
+  }
+}
+
+async function saveApiLimitsConfig() {
+  try {
+    const res = await api('/api/api-limits', {
+      method: 'PUT',
+      body: JSON.stringify({
+        hourlyCallCap: Number(document.getElementById('apiCapHourly').value),
+        softWarnPct: Number(document.getElementById('apiSoftWarnPct').value),
+        hardStopPct: Number(document.getElementById('apiHardStopPct').value),
+        cooldownMinutes: Number(document.getElementById('apiCooldownMin').value),
+        cooldownMode: document.getElementById('apiCooldownMode').value
+      })
+    });
+    STATE.teamStatus.limits = res.limits;
+    renderAccountMeterStrip();
+    showToast('API Call Counter limits saved!', 'success');
+    appendLog('API Call Counter limits updated.', 'success');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+async function saveTeamUser() {
+  try {
+    await api('/api/auth/users', {
+      method: 'POST',
+      body: JSON.stringify({
+        username: document.getElementById('tuUsername').value,
+        displayName: document.getElementById('tuDisplay').value,
+        password: document.getElementById('tuPassword').value,
+        role: document.getElementById('tuRole').value
+      })
+    });
+    document.getElementById('tuUsername').value = '';
+    document.getElementById('tuDisplay').value = '';
+    document.getElementById('tuPassword').value = '';
+    loadTeamAndLimitsSettings();
+    showToast('Team member saved!', 'success');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+async function deleteTeamUserRow(username) {
+  try {
+    await api('/api/auth/users', { method: 'DELETE', body: JSON.stringify({ username }) });
+    loadTeamAndLimitsSettings();
+    showToast(`Removed ${username}`, 'info');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+async function changeAdminPin() {
+  try {
+    await api('/api/auth/admin-pin', { method: 'POST', body: JSON.stringify({ pin: document.getElementById('newAdminPinInput').value }) });
+    document.getElementById('newAdminPinInput').value = '';
+    showToast('Admin PIN updated!', 'success');
+    appendLog('Admin PIN updated.', 'success');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// DRAWERS, MODALS & LOGS HELPERS
+// ══════════════════════════════════════════════════════════════════════════════
+function toggleActivityDrawer(force) {
+  const el = document.getElementById('activityDrawer');
+  const open = force !== undefined ? force : el.classList.contains('hidden');
+  el.classList.toggle('hidden', !open);
+  if (open) renderTeamActivity();
+}
+
+function appendLog(msg, type = 'info') {
+  const cls = type === 'error' ? 'text-rose-700' : type === 'success' ? 'text-emerald-700' : type === 'warn' ? 'text-amber-700' : 'text-slate-700';
+  STATE.logs.unshift(`<div class="${cls}"><span class="text-slate-400 mr-1">[${new Date().toLocaleTimeString()}]</span>${esc(msg)}</div>`);
+  if (STATE.logs.length > 100) STATE.logs.pop();
+  const feed = document.getElementById('activityLogFeed');
+  if (feed) feed.innerHTML = STATE.logs.join('');
+}
+
+function clearActivityLog() {
+  STATE.logs = [];
+  document.getElementById('activityLogFeed').innerHTML = '<div class="text-slate-400 italic">Cleared.</div>';
+}
+
+function renderTeamActivity() {
+  const wrap = document.getElementById('teamActivityFeed');
+  if (!wrap) return;
+  wrap.innerHTML = (STATE.teamActivity || []).slice(0, 25).map(a => `
+    <div class="rounded-lg border border-slate-200 p-2">
+      <div class="flex justify-between text-[11px]"><strong class="text-slate-900">${esc(a.user)} · ${esc(a.module)}</strong><span class="text-slate-400">${esc(a.account)}</span></div>
+      <p class="text-[11px] text-slate-600 mt-0.5">${esc(a.summary)}</p>
+    </div>`).join('') || '<p class="text-slate-400">No team actions recorded yet.</p>';
+}
+
+function showLiveBanner(pct, label) {
+  document.getElementById('liveBannerWrap').classList.remove('hidden');
+  document.getElementById('liveBannerPct').textContent = `${pct || 0}%`;
+  document.getElementById('liveBannerLabel').textContent = label || 'Working...';
+  document.getElementById('liveBannerBar').style.width = `${Math.min(100, pct || 0)}%`;
+}
+
+function hideLiveBanner() {
+  document.getElementById('liveBannerWrap').classList.add('hidden');
+}
+
+function showToast(msg, type = 'info') {
+  const wrap = document.getElementById('toastContainer');
+  if (!wrap) return;
+  const cls = type === 'success'
+    ? 'bg-emerald-600 text-white border-emerald-700'
+    : type === 'error'
+      ? 'bg-rose-600 text-white border-rose-700'
+      : type === 'warn'
+        ? 'bg-amber-600 text-white border-amber-700'
+        : 'bg-slate-900 text-white border-slate-800';
+  const el = document.createElement('div');
+  el.className = `pointer-events-auto rounded-xl border px-4 py-3 text-xs font-semibold shadow-xl flex items-start justify-between gap-3 ${cls}`;
+  el.innerHTML = `<span class="break-words">${esc(msg)}</span><button onclick="this.parentElement.remove()" class="opacity-80 hover:opacity-100 shrink-0">✕</button>`;
+  wrap.appendChild(el);
+  setTimeout(() => { try { el.remove(); } catch {} }, type === 'error' ? 7000 : 4000);
+}
+
+function showErrorBanner(msg) {
+  document.getElementById('errorAlertText').textContent = msg;
+  document.getElementById('errorAlertBanner').classList.remove('hidden');
+  showToast(msg, 'error');
+  appendLog(msg, 'error');
+}
+
+function hideErrorBanner() {
+  document.getElementById('errorAlertBanner').classList.add('hidden');
+}
+
+function closeModal(id) {
+  document.getElementById(id).classList.add('hidden');
+}
