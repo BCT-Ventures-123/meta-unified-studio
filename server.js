@@ -54,7 +54,8 @@ const {
   createCampaignShell,
   createAdSet,
   createAdsForAdSet,
-  auditCatalogAdSets
+  auditCatalogAdSets,
+  adSetHasVideoMedia
 } = require('./lib/meta');
 const {
   DEFAULT_RULES_CONFIG,
@@ -113,7 +114,9 @@ const {
   fetchPanelAds,
   lookupPanelById,
   pushPanelUpdates,
-  duplicatePanelEntity
+  duplicatePanelEntity,
+  scanAdsetsGeoExpansion,
+  disableAdsetsGeoExpansion
 } = require('./lib/panel');
 const {
   analyzeAdSets,
@@ -129,7 +132,8 @@ const {
   deployTopAdsIntoAdSet,
   launchTopAdsIntoTargets,
   fetchExistingCampaigns,
-  launchAdSetsIntoCampaigns
+  launchAdSetsIntoCampaigns,
+  launchTopAdSetsIntoCampaigns
 } = require('./lib/top_ads');
 
 const PORT = process.env.PORT || 3000;
@@ -524,11 +528,14 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job) {
                 }
 
                 const entry = validEntries[slot];
+                const hasVid = adSetHasVideoMedia(entry.topAdsList || entry.groups);
                 const subSpec = {
                   ...entry.subSpec,
                   _preResolvedGeo: preGeo,
                   _preResolvedIG: preIG,
-                  _preResolvedGroups: entry.groups
+                  _preResolvedGroups: entry.groups,
+                  _hasVideo: hasVid,
+                  valueRule: hasVid ? 'None' : entry.subSpec.valueRule
                 };
 
                 updateAccountLock(acctName, `${campSpec.campName} · ${createdAdsets.length + 1}/${validEntries.length}`);
@@ -1468,6 +1475,39 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === 'POST' && pathname === '/api/top-ads/launch-adsets') {
+      const body = await readJsonBody(req);
+      const sourceAdSets = Array.isArray(body.sourceAdSets) ? body.sourceAdSets : [];
+      const targetCampaigns = Array.isArray(body.targetCampaigns) ? body.targetCampaigns : [];
+      if (!sourceAdSets.length) return sendJson(res, 400, { ok: false, error: 'Select at least one Top Ad Set.' });
+      if (!targetCampaigns.length) return sendJson(res, 400, { ok: false, error: 'Select at least one Target Campaign.' });
+
+      const accts = Array.from(new Set(targetCampaigns.map(c => String(c.account || '').toUpperCase()).filter(Boolean)));
+      const preflight = preFlightCheckAccounts(accts, targetCampaigns.length * sourceAdSets.length * 4);
+      if (!preflight.ok) return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
+
+      const job = registerJob({ owner: session.username, task: 'Top Ad Sets Push', accounts: accts });
+      sendJson(res, 202, { ok: true, started: true, jobId: job.jobId });
+      launchTopAdSetsIntoCampaigns({
+        sourceAdSets,
+        targetCampaigns,
+        maxAdsetsPerCamp: parseInt(body.maxAdsetsPerCamp, 10) || 10,
+        budgetRs: body.budgetRs ? parseFloat(body.budgetRs) : null,
+        bidRs: body.bidRs ? parseFloat(body.bidRs) : null,
+        launchStatus: body.launchStatus === 'PAUSED' ? 'PAUSED' : 'ACTIVE',
+        userName: session.displayName,
+        jobId: job.jobId,
+        onProgress: msg => {
+          broadcast('log', { jobId: job.jobId, owner: session.username, type: 'info', msg });
+          broadcast('top_ads_progress', { jobId: job.jobId, owner: session.username, msg });
+        }
+      })
+        .then(resData => broadcast('top_ads_done', { ...resData, jobId: job.jobId, owner: session.username }))
+        .catch(err => broadcast('top_ads_done', { ok: false, jobId: job.jobId, owner: session.username, error: err.message }))
+        .finally(() => finishJob(job.jobId));
+      return;
+    }
+
     if (req.method === 'POST' && pathname === '/api/analyzer/apply') {
       const body = await readJsonBody(req);
       const items = (Array.isArray(body.items) ? body.items : []).filter(i => i.action && i.action !== 'Keep');
@@ -1574,6 +1614,31 @@ const server = http.createServer(async (req, res) => {
       const deletedCount = await freeAccountQuota(acct, parseInt(body.count, 10) || 10);
       appendTeamActivity({ user: session.displayName, module: 'Quota Cleanup', account: name, summary: `Deleted ${deletedCount} oldest paused ads` });
       return sendJson(res, 200, { ok: true, account: name, deletedCount });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/tools/geo-expansion/scan') {
+      const body = await readJsonBody(req);
+      const data = await scanAdsetsGeoExpansion({
+        accounts: body.accounts || ['ALL'],
+        includePaused: !!body.includePaused
+      });
+      return sendJson(res, 200, data);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/tools/geo-expansion/disable') {
+      const body = await readJsonBody(req);
+      const items = Array.isArray(body.items) ? body.items : [];
+      if (!items.length) return sendJson(res, 400, { ok: false, error: 'Select at least one ad set to turn OFF.' });
+      const accts = Array.from(new Set(items.map(i => String(i.account || '').toUpperCase()).filter(Boolean)));
+      const preflight = preFlightCheckAccounts(accts, items.length * 2);
+      if (!preflight.ok) return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
+      const job = registerJob({ owner: session.username, task: 'Geo Cleanup', accounts: accts });
+      try {
+        const data = await disableAdsetsGeoExpansion({ items, userName: session.displayName, jobId: job.jobId });
+        return sendJson(res, 200, data);
+      } finally {
+        finishJob(job.jobId);
+      }
     }
 
     // ── RULES ENGINE & AUTOMATION ROUTES ──

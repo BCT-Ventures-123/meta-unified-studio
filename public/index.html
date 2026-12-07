@@ -110,6 +110,10 @@
               <span id="navRulesAutoDot" class="hidden w-2 h-2 rounded-full bg-emerald-500"></span>
               <span id="navRulesBadge" class="hidden px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">0</span>
             </button>
+            <button onclick="switchMode('tools')" id="modeBtn-tools" class="mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition">
+              <i data-lucide="wrench" class="w-3.5 h-3.5 text-slate-700"></i>
+              <span>Cleanup &amp; Tools</span>
+            </button>
           </nav>
 
           <!-- RIGHT CONTROLS: ACTIVITY LOGS + SETTINGS + USER/ADMIN LOCK -->
@@ -1115,57 +1119,101 @@
           </div>
         </div>
 
-        <!-- LEVER 2: STATE-LEVEL EXISTING AD SETS (SAME ROOT & LANGUAGE) -->
+        <!-- LEVER 2: STATE-LEVEL (2 COLUMNS: TOP ADS -> EXISTING AD SETS | TOP AD SETS -> CAMPAIGNS MAX 10) -->
         <div id="topLeverPanel-state" class="hidden space-y-3">
           <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-end justify-between gap-3 text-xs">
             <div class="flex flex-wrap items-end gap-3">
               <div>
-                <label class="block font-semibold text-slate-700 mb-1">Source State (Has Top Ads)</label>
+                <label class="block font-semibold text-slate-700 mb-1">Source State (Has Winners)</label>
                 <select id="topAdsSrcState" onchange="renderTopAdsLeverState()" class="rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-semibold"></select>
               </div>
               <div>
-                <label class="block font-semibold text-slate-700 mb-1">Target States (Existing Ad Sets of Same Root &amp; Lang)</label>
+                <label class="block font-semibold text-slate-700 mb-1">Target States (Same Root &amp; Lang)</label>
                 <select id="topAdsTgtState" onchange="renderTopAdsLeverState()" class="rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-semibold"></select>
               </div>
               <div>
                 <label class="block font-semibold text-slate-700 mb-1">Focus Target Ad Set (optional preview)</label>
-                <select id="topAdsTgtAdsetSelect" onchange="renderTopAdsLeverState()" class="rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-semibold max-w-[300px]"></select>
+                <select id="topAdsTgtAdsetSelect" onchange="renderTopAdsLeverState()" class="rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-semibold max-w-[260px]"></select>
               </div>
             </div>
             <div class="flex items-center gap-2 flex-wrap">
-              <button type="button" onclick="deploySelectedCrossStateToAllMatching()" class="px-3.5 py-2 rounded-xl bg-rose-600 text-white font-semibold hover:bg-rose-700">Push Missing to All Matching Target Ad Sets</button>
-              <button type="button" onclick="openTopAdsDeployModalFromState()" class="px-3.5 py-2 rounded-xl bg-slate-900 text-white font-semibold hover:bg-slate-800">Pick Specific Existing Ad Sets...</button>
+              <button type="button" onclick="deploySelectedCrossStateToAllMatching()" class="px-3 py-2 rounded-xl bg-rose-600 text-white font-semibold hover:bg-rose-700">Push Top Ads to All Matching Sets</button>
+              <button type="button" onclick="openTopAdsDeployModalFromState()" class="px-3 py-2 rounded-xl bg-slate-900 text-white font-semibold hover:bg-slate-800">Pick Ad Sets...</button>
             </div>
           </div>
-          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            <div class="lg:col-span-5 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-              <div class="px-4 py-2.5 border-b border-slate-200 bg-slate-50 font-bold text-xs text-slate-800">State-Wise Best Ad Sets (Root &amp; Language)</div>
-              <div id="topAdsStateLeaderboard" class="divide-y divide-slate-100 max-h-[460px] overflow-y-auto thin-scroll text-xs"></div>
-            </div>
-            <div class="lg:col-span-7 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-              <div class="px-4 py-2.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between text-xs">
-                <span class="font-bold text-slate-800">Source State Top Ads NOT Yet in Target Existing Ad Set(s)</span>
-                <label class="inline-flex items-center gap-1.5 font-semibold text-slate-700 bg-white px-2.5 py-1 rounded-lg border border-slate-200 cursor-pointer"><input type="checkbox" id="topAdsStateSelectAllChk" onchange="toggleSelectAllTopStateAds(this.checked)" /> Select All Missing</label>
+
+          <div class="grid grid-cols-1 xl:grid-cols-12 gap-4">
+            <!-- COLUMN 1: TOP ADS (CROSS-STATE) -->
+            <div class="xl:col-span-7 space-y-3">
+              <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                <div class="px-4 py-2.5 border-b border-slate-200 bg-slate-50 font-bold text-xs text-slate-800">Column 1 · State-Wise Top Ads (Missing in Target Existing Ad Sets)</div>
+                <div class="divide-y divide-slate-200">
+                  <div class="px-4 py-2 bg-slate-50/70 flex items-center justify-between text-xs">
+                    <span class="font-semibold text-slate-700">Source State Winning Ads Not in Target Ad Set(s)</span>
+                    <label class="inline-flex items-center gap-1.5 font-semibold text-slate-700 bg-white px-2.5 py-1 rounded-lg border border-slate-200 cursor-pointer"><input type="checkbox" id="topAdsStateSelectAllChk" onchange="toggleSelectAllTopStateAds(this.checked)" /> Select All Missing</label>
+                  </div>
+                  <div id="topAdsCrossStateContainer" class="divide-y divide-slate-100 max-h-[340px] overflow-y-auto thin-scroll text-xs"></div>
+                </div>
               </div>
-              <div id="topAdsCrossStateContainer" class="divide-y divide-slate-100 max-h-[460px] overflow-y-auto thin-scroll text-xs"></div>
+              <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                <div class="px-4 py-2 border-b border-slate-200 bg-slate-50 font-bold text-[11px] uppercase text-slate-500">State-Wise Best Ad Sets Summary</div>
+                <div id="topAdsStateLeaderboard" class="divide-y divide-slate-100 max-h-[220px] overflow-y-auto thin-scroll text-xs"></div>
+              </div>
+            </div>
+
+            <!-- COLUMN 2: TOP AD SETS (LEVEL 2 CROSS-STATE -> TARGET CAMPAIGNS, MAX 10 CAP) -->
+            <div class="xl:col-span-5 bg-white rounded-2xl border border-indigo-200 shadow-sm overflow-hidden flex flex-col">
+              <div class="px-4 py-2.5 border-b border-indigo-100 bg-indigo-50/70 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div>
+                  <span class="font-bold text-indigo-950">Column 2 · Top Ad Sets (Cross-State → Campaigns)</span>
+                  <p class="text-[10px] text-indigo-700">Clone winning Ad Sets into Target State Campaigns (Max 10 active ad sets cap)</p>
+                </div>
+                <div class="flex items-center gap-2">
+                  <label class="inline-flex items-center gap-1 font-semibold text-indigo-900 bg-white px-2 py-1 rounded-lg border border-indigo-200 cursor-pointer"><input type="checkbox" id="topAdSetsStateSelectAllChk" onchange="toggleSelectAllTopAdSets('state', this.checked)" /> Select All</label>
+                  <button type="button" onclick="openTopAdSetsDeployModal('state')" class="px-2.5 py-1.5 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-700">Push Top Ad Sets...</button>
+                </div>
+              </div>
+              <div id="topAdSetsStateContainer" class="divide-y divide-slate-100 max-h-[580px] overflow-y-auto thin-scroll text-xs flex-1"></div>
             </div>
           </div>
         </div>
 
-        <!-- LEVER 3: ALL-OVER TOP ADS -> EXISTING AD SETS BY ROOT & LANGUAGE -->
+        <!-- LEVER 3: ALL-OVER (2 COLUMNS: TOP ADS BY ROOT/LANG | TOP AD SETS BY ROOT/LANG -> CAMPAIGNS MAX 10) -->
         <div id="topLeverPanel-global" class="hidden space-y-3">
-          <div class="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div class="flex items-center gap-3 flex-wrap">
-              <span class="font-bold text-slate-800">Lever 3: Global Top Ads Differentiated by Root &amp; Language</span>
-              <label class="inline-flex items-center gap-1.5 font-semibold text-slate-700 bg-slate-50 px-2.5 py-1 rounded-lg border border-slate-200 cursor-pointer">
-                <input type="checkbox" id="topAdsGlobalSelectAllChk" onchange="toggleSelectAllVisibleTopAds(this.checked)" class="rounded border-slate-300" />
-                <span>Select All Visible</span>
-              </label>
+          <div class="grid grid-cols-1 xl:grid-cols-12 gap-4">
+            <!-- COLUMN 1: TOP ADS GLOBAL -->
+            <div class="xl:col-span-7 space-y-3">
+              <div class="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div class="flex items-center gap-3 flex-wrap">
+                  <span class="font-bold text-slate-800">Column 1 · Global Top Ads (Push to Existing Ad Sets)</span>
+                  <label class="inline-flex items-center gap-1.5 font-semibold text-slate-700 bg-slate-50 px-2.5 py-1 rounded-lg border border-slate-200 cursor-pointer">
+                    <input type="checkbox" id="topAdsGlobalSelectAllChk" onchange="toggleSelectAllVisibleTopAds(this.checked)" class="rounded border-slate-300" />
+                    <span>Select All Visible</span>
+                  </label>
+                </div>
+                <button type="button" onclick="openTopAdsDeployModalGlobal()" class="px-3.5 py-1.5 rounded-xl bg-rose-600 text-white font-semibold hover:bg-rose-700">Push Checked Ads...</button>
+              </div>
+              <div id="topAdsGlobalGroupsContainer" class="space-y-4">
+                <div class="bg-white rounded-2xl border border-slate-200 p-8 text-center text-xs text-slate-400">Click <strong>Refresh Top Ads</strong> to rank winning ads separately by Root Name and Language.</div>
+              </div>
             </div>
-            <button type="button" onclick="openTopAdsDeployModalGlobal()" class="px-3.5 py-1.5 rounded-xl bg-rose-600 text-white font-semibold hover:bg-rose-700">Push Checked to Existing Ad Sets...</button>
-          </div>
-          <div id="topAdsGlobalGroupsContainer" class="space-y-4">
-            <div class="bg-white rounded-2xl border border-slate-200 p-8 text-center text-xs text-slate-400">Click <strong>Scan Top Ads</strong> to rank winning ads separately by Root Name and Language.</div>
+
+            <!-- COLUMN 2: TOP AD SETS GLOBAL -> CAMPAIGNS (MAX 10 CAP) -->
+            <div class="xl:col-span-5 space-y-3">
+              <div class="bg-white rounded-2xl border border-indigo-200 p-3.5 shadow-sm flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div class="flex items-center gap-2.5 flex-wrap">
+                  <span class="font-bold text-indigo-950">Column 2 · Global Top Ad Sets → Campaigns</span>
+                  <label class="inline-flex items-center gap-1 font-semibold text-indigo-900 bg-indigo-50 px-2 py-1 rounded-lg border border-indigo-200 cursor-pointer">
+                    <input type="checkbox" id="topAdSetsGlobalSelectAllChk" onchange="toggleSelectAllTopAdSets('global', this.checked)" class="rounded border-indigo-300" />
+                    <span>Select All</span>
+                  </label>
+                </div>
+                <button type="button" onclick="openTopAdSetsDeployModal('global')" class="px-3 py-1.5 rounded-xl bg-indigo-600 text-white font-semibold hover:bg-indigo-700">Push Top Ad Sets (Max 10)...</button>
+              </div>
+              <div id="topAdSetsGlobalContainer" class="space-y-3">
+                <div class="bg-white rounded-2xl border border-slate-200 p-8 text-center text-xs text-slate-400">Top winning Ad Sets grouped by Root &amp; Language will appear here.</div>
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -1475,6 +1523,90 @@
           </details>
 
           <div id="rulesConversionsContainer" class="space-y-1.5 max-h-48 overflow-y-auto thin-scroll text-xs"></div>
+        </div>
+      </section>
+
+      <!-- ══════════════════════════════════════════════════════════════════════
+           MODE 6: CLEANUP & TOOLS (LOCATION EXPANSION OFF + DELETE OLDEST ADS)
+           ══════════════════════════════════════════════════════════════════════ -->
+      <section id="view-tools" class="hidden space-y-5">
+        <!-- SECTION A: REACH MORE PEOPLE LIKELY TO RESPOND (LOCATION EXPANSION OFF) -->
+        <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="text-sm sm:text-base font-bold text-slate-900">1. Location Expansion Check ("Reach more people likely to respond")</h2>
+              <p class="text-xs text-slate-500">Scan all Ad Sets across accounts to see where Meta's location expansion (<code>individual_setting.geo</code>) is ON or Default, and turn it OFF cleanly.</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 text-xs">
+              <select id="geoCleanupAccountFilter" class="rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 font-semibold"></select>
+              <label class="inline-flex items-center gap-1.5 font-semibold text-slate-600 cursor-pointer">
+                <input type="checkbox" id="geoCleanupIncludePaused" class="rounded border-slate-300" />
+                <span>Include Paused</span>
+              </label>
+              <button type="button" onclick="scanGeoExpansionAdsets()" id="btnScanGeoExp" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1877F2] text-white font-semibold hover:bg-[#1565D8]">
+                <i data-lucide="search" class="w-3.5 h-3.5"></i>
+                <span>Scan Ad Sets</span>
+              </button>
+              <button type="button" onclick="disableSelectedGeoExpansion()" id="btnDisableGeoExp" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-600 text-white font-semibold hover:bg-rose-700">
+                <span>Turn OFF Selected</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div class="flex items-center gap-2 flex-wrap">
+              <input id="geoCleanupSearch" type="text" oninput="renderGeoCleanupTable()" placeholder="Multi-search Account, Campaign, Ad Set, Location..." class="w-64 rounded-xl border border-slate-300 px-3 py-1.5" />
+              <select id="geoCleanupStateFilter" onchange="renderGeoCleanupTable()" class="rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 font-semibold">
+                <option value="ALL">All Statuses</option>
+                <option value="ON_OR_DEFAULT">ON + Default/Unset Only</option>
+                <option value="ON">Strictly ON Only</option>
+                <option value="OFF">Already OFF</option>
+              </select>
+              <button type="button" onclick="selectGeoExpansionRows('ON')" class="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 font-semibold hover:bg-rose-100">Select All ON</button>
+              <button type="button" onclick="selectGeoExpansionRows('ON_OR_DEFAULT')" class="px-2.5 py-1.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 font-semibold hover:bg-amber-100">Select ON + Default</button>
+              <button type="button" onclick="selectGeoExpansionRows('NONE')" class="px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-600 font-semibold hover:bg-slate-200">Clear</button>
+            </div>
+            <div id="geoCleanupSummaryPill" class="px-3 py-1 rounded-full bg-slate-100 font-semibold text-slate-600">Not scanned yet</div>
+          </div>
+
+          <div class="overflow-x-auto border border-slate-200 rounded-xl">
+            <table class="w-full text-left text-xs">
+              <thead class="bg-slate-50 text-slate-600 border-b border-slate-200">
+                <tr>
+                  <th class="p-3 w-8"><input type="checkbox" id="geoCleanupMasterChk" onchange="toggleGeoExpansionAllVisible(this.checked)" /></th>
+                  <th class="p-3 font-semibold">Account</th>
+                  <th class="p-3 font-semibold">Ad Set &amp; Campaign</th>
+                  <th class="p-3 font-semibold">Locations</th>
+                  <th class="p-3 font-semibold">Delivery</th>
+                  <th class="p-3 font-semibold">Reach More Likely</th>
+                  <th class="p-3 font-semibold">Result</th>
+                </tr>
+              </thead>
+              <tbody id="geoCleanupTableBody" class="divide-y divide-slate-100">
+                <tr><td colspan="7" class="p-8 text-center text-slate-400">Select Account(s) above and click <strong>Scan Ad Sets</strong> to check Location Expansion status.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- SECTION B: DELETE OLDEST PAUSED ADS (FREE 51K ACCOUNT QUOTA) -->
+        <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="text-sm sm:text-base font-bold text-slate-900">2. Free Account Ad Quota (Delete Oldest Paused Ads)</h2>
+              <p class="text-xs text-slate-500">Frees up Meta's 51,000 ad object limit safely. Only deletes ads inside strictly <strong>PAUSED</strong> campaigns (oldest first) — never deletes active ads or campaigns.</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 text-xs">
+              <select id="cleanupQuotaAccount" class="rounded-xl border border-slate-300 bg-white px-3 py-2 font-bold"></select>
+              <select id="cleanupQuotaCount" class="rounded-xl border border-slate-300 bg-white px-2.5 py-2 font-semibold">
+                <option value="10">Delete 10 Ads</option>
+                <option value="25">Delete 25 Ads</option>
+                <option value="50">Delete 50 Ads</option>
+              </select>
+              <button type="button" onclick="runCleanupQuotaTool()" id="btnCleanupFreeQuota" class="px-4 py-2 rounded-xl bg-amber-600 text-white font-semibold hover:bg-amber-700 admin-lockable">🗑️ Delete Oldest Paused Ads</button>
+            </div>
+          </div>
+          <div id="cleanupQuotaResult" class="hidden rounded-xl border p-3 text-xs font-semibold"></div>
         </div>
       </section>
 
@@ -1905,6 +2037,41 @@
       <div class="flex justify-end gap-2 pt-2">
         <button onclick="closeModal('modalPanelDuplicate')" class="px-4 py-2 rounded-xl font-semibold bg-slate-100">Cancel</button>
         <button onclick="confirmPanelDuplicateCampaign()" class="px-4 py-2 rounded-xl font-semibold bg-[#1877F2] text-white hover:bg-[#1565D8]">Duplicate Campaign</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- DEPLOY TOP AD SETS (LEVEL 2 & LEVEL 3) INTO TARGET CAMPAIGNS (MAX 10 CAP) -->
+  <div id="modalTopAdSetsDeploy" class="hidden fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+    <div class="w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-slate-200 p-5 space-y-3 text-xs">
+      <div class="flex items-center justify-between">
+        <h3 id="topAdSetsDeployTitle" class="text-sm font-bold text-slate-900">Push Top Ad Sets into Target Campaigns</h3>
+        <button onclick="closeModal('modalTopAdSetsDeploy')" class="p-1 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+      <p id="topAdSetsDeploySub" class="text-[11px] text-slate-600"></p>
+      <div class="grid grid-cols-3 gap-2">
+        <div>
+          <label class="block font-semibold text-indigo-900 mb-1">Max Active Ad Sets / Camp</label>
+          <input id="topAdSetsMaxPerCamp" type="number" value="10" min="1" max="20" oninput="renderTopAdSetsDeployCampaigns()" class="w-full rounded-lg border border-indigo-300 bg-indigo-50/40 px-2.5 py-1.5 font-bold text-indigo-900" />
+        </div>
+        <div>
+          <label class="block font-semibold mb-1">ABO Ad Set Budget (₹, optional)</label>
+          <input id="topAdSetsBudget" type="number" min="100" step="50" placeholder="Inherit Camp / 500" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold" />
+        </div>
+        <div>
+          <label class="block font-semibold mb-1">Bid Cap (₹, optional)</label>
+          <input id="topAdSetsBid" type="number" min="0" step="5" placeholder="Inherit" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold" />
+        </div>
+      </div>
+      <div class="grid grid-cols-12 gap-2 items-center">
+        <select id="topAdSetsTgtAcctFilter" onchange="renderTopAdSetsDeployCampaigns()" class="col-span-4 rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-semibold"></select>
+        <input id="topAdSetsTgtSearch" type="text" oninput="renderTopAdSetsDeployCampaigns()" placeholder="Multi-search campaigns (e.g. APTS, MH)..." class="col-span-6 rounded-lg border border-slate-300 px-2.5 py-1.5" />
+        <button type="button" onclick="toggleTopAdSetsDeployAllVisible()" class="col-span-2 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Select All</button>
+      </div>
+      <div id="topAdSetsDeployCampList" class="space-y-1 max-h-64 overflow-y-auto thin-scroll border border-slate-200 rounded-xl p-2 bg-slate-50"></div>
+      <div class="flex justify-end gap-2 pt-1">
+        <button onclick="closeModal('modalTopAdSetsDeploy')" class="px-4 py-2 rounded-xl font-semibold bg-slate-100">Cancel</button>
+        <button onclick="confirmTopAdSetsDeployExecution()" class="px-4 py-2 rounded-xl font-semibold bg-indigo-600 text-white hover:bg-indigo-700">Push Top Ad Sets Now</button>
       </div>
     </div>
   </div>

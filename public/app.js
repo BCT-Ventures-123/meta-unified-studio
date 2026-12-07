@@ -66,10 +66,13 @@ const STATE = {
   topAdsData: null,
   topAdsLever: 'adset',
   topAdsSelectedUids: new Set(),
+  topAdSetsSelectedIds: new Set(),
+  topAdSetsDeployCtx: null,
   activeTopAdsJobId: null,
   pickTopAdsCtx: null,
   topDeployCtx: null,
-  cachedTopAdsAll: []
+  cachedTopAdsAll: [],
+  geoCleanupRows: []
 };
 
 function matchesMultiSearch(rawQuery, haystackFields) {
@@ -712,6 +715,9 @@ function populateDropdowns() {
 
   preserveSelect('topAdsAccountFilter', allAcctOpts, 'ALL');
   preserveSelect('aslAccountFilter', allAcctOpts, 'ALL');
+  preserveSelect('geoCleanupAccountFilter', allAcctOpts, 'ALL');
+  preserveSelect('cleanupQuotaAccount', acctOpts);
+  preserveSelect('topAdSetsTgtAcctFilter', allAcctOpts, 'ALL');
   preserveSelect('aslState', STATE.states.map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join(''), STATE.states.includes('APTS') ? 'APTS' : '');
   preserveSelect('aslIG', igHtml);
 
@@ -723,7 +729,7 @@ function populateDropdowns() {
 function switchMode(mode) {
   STATE.activeMode = mode;
   localStorage.setItem('studio_mode', mode);
-  ['launch', 'panel', 'analyzer', 'topads', 'rules'].forEach(m => {
+  ['launch', 'panel', 'analyzer', 'topads', 'rules', 'tools'].forEach(m => {
     const el = document.getElementById(`view-${m}`);
     if (el) el.classList.toggle('hidden', m !== mode);
     const btn = document.getElementById(`modeBtn-${m}`);
@@ -5263,7 +5269,92 @@ function renderTopAdsLeverState(filteredPre) {
         </div>
         <span class="shrink-0 font-bold text-emerald-700">₹${a.cpt} CPT · ${a.sales}s</span>
       </label>`).join('') || '<div class="p-6 text-center text-slate-400">No missing Top Ads to push across states under these filters.</div>');
+
+  renderTopAdSetsLeverState(srcAds);
   updateTopAdsSelectionChrome();
+}
+
+function buildTopAdSetsList(adsList) {
+  const byAs = new Map();
+  for (const r of (adsList || [])) {
+    if (!r.adsetId) continue;
+    if (!byAs.has(r.adsetId)) {
+      byAs.set(r.adsetId, {
+        account: r.account,
+        adsetId: r.adsetId,
+        adsetName: r.adsetName,
+        campaignId: r.campaignId,
+        campaignName: r.campaignName,
+        state: r.state,
+        product: r.product,
+        offer: r.offer,
+        lang: r.lang,
+        ads: [],
+        totalSpend: 0,
+        totalSales: 0,
+        bestCpt: r.cpt
+      });
+    }
+    const g = byAs.get(r.adsetId);
+    g.ads.push(r);
+    g.totalSpend += Number(r.spend || 0);
+    g.totalSales += Number(r.sales || 0);
+    if (r.cpt < g.bestCpt) g.bestCpt = r.cpt;
+  }
+  return Array.from(byAs.values()).map(g => ({
+    ...g,
+    topCount: g.ads.length,
+    totalSales: Math.round(g.totalSales * 100) / 100,
+    avgCpt: g.totalSales > 0 ? Math.round(g.totalSpend / g.totalSales) : g.bestCpt
+  })).sort((a, b) => (a.bestCpt - b.bestCpt) || (b.totalSales - a.totalSales));
+}
+
+function renderTopAdSetsLeverState(srcAds) {
+  const wrap = document.getElementById('topAdSetsStateContainer');
+  if (!wrap) return;
+  const sets = buildTopAdSetsList(srcAds);
+  wrap.innerHTML = sets.map(g => `
+    <label class="p-3 flex items-center justify-between gap-2 hover:bg-indigo-50/40 cursor-pointer">
+      <div class="flex items-center gap-2 min-w-0">
+        <input type="checkbox" ${STATE.topAdSetsSelectedIds.has(g.adsetId) ? 'checked' : ''} onchange="STATE.topAdSetsSelectedIds[this.checked ? 'add' : 'delete']('${esc(g.adsetId)}'); syncTopAdSetSelectAll('state');" class="top-adset-state-chk rounded border-slate-300" data-asid="${esc(g.adsetId)}" />
+        <div class="min-w-0">
+          <div class="flex items-center gap-1.5 flex-wrap">
+            <span class="px-1.5 py-0.5 rounded bg-slate-900 text-white text-[9px] font-bold">${esc(g.account)}</span>
+            <span class="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[9px] font-bold">${esc(g.state)}</span>
+            <span class="font-bold text-slate-900 truncate">${esc(g.adsetName)}</span>
+          </div>
+          <p class="text-[11px] text-slate-500 truncate mt-0.5">${esc(`${g.product} / ${g.offer} / ${g.lang}`)} · ${esc(g.campaignName)}</p>
+        </div>
+      </div>
+      <div class="text-right shrink-0">
+        <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold">₹${g.bestCpt} best</span>
+        <p class="text-[10px] text-slate-500 mt-0.5">${g.topCount} top ads · ${g.totalSales}s</p>
+      </div>
+    </label>`).join('') || '<div class="p-6 text-center text-slate-400">No winning Source State Top Ad Sets under current filters.</div>';
+  syncTopAdSetSelectAll('state');
+}
+
+function syncTopAdSetSelectAll(kind) {
+  const chk = document.getElementById(kind === 'global' ? 'topAdSetsGlobalSelectAllChk' : 'topAdSetsStateSelectAllChk');
+  const cls = kind === 'global' ? '.top-adset-global-chk' : '.top-adset-state-chk';
+  if (!chk) return;
+  const boxes = Array.from(document.querySelectorAll(cls));
+  chk.checked = boxes.length > 0 && boxes.every(b => b.checked);
+}
+
+function toggleSelectAllTopAdSets(kind, checked) {
+  const cls = kind === 'global' ? '.top-adset-global-chk' : '.top-adset-state-chk';
+  document.querySelectorAll(cls).forEach(el => {
+    el.checked = !!checked;
+    const asid = el.getAttribute('data-asid');
+    if (asid) STATE.topAdSetsSelectedIds[checked ? 'add' : 'delete'](asid);
+  });
+  syncTopAdSetSelectAll(kind);
+}
+
+function toggleTopAdSetsGroup(asIds, checked) {
+  (asIds || []).forEach(id => STATE.topAdSetsSelectedIds[checked ? 'add' : 'delete'](id));
+  renderTopAdsCurrentLever();
 }
 
 function toggleSelectAllTopStateAds(checked) {
@@ -5366,7 +5457,308 @@ function renderTopAdsLeverGlobal(filtered) {
       </div>
     </div>`;
   }).join('');
+
+  renderTopAdSetsLeverGlobal(filtered);
   updateTopAdsSelectionChrome();
+}
+
+function renderTopAdSetsLeverGlobal(filtered) {
+  const wrap = document.getElementById('topAdSetsGlobalContainer');
+  if (!wrap) return;
+  const allSets = buildTopAdSetsList(filtered);
+  const gMap = new Map();
+  for (const s of allSets) {
+    const k = `${s.product}::${s.offer}::${s.lang}`;
+    if (!gMap.has(k)) gMap.set(k, { product: s.product, offer: s.offer, lang: s.lang, sets: [] });
+    gMap.get(k).sets.push(s);
+  }
+  const groups = Array.from(gMap.values()).sort((a, b) => a.sets[0].bestCpt - b.sets[0].bestCpt);
+  wrap.innerHTML = groups.map(g => {
+    const shown = g.sets.slice(0, 12);
+    const allChk = shown.length > 0 && shown.every(x => STATE.topAdSetsSelectedIds.has(x.adsetId));
+    return `
+    <div class="bg-white rounded-2xl border border-indigo-200 shadow-sm overflow-hidden">
+      <div class="px-3.5 py-2 border-b border-indigo-100 bg-indigo-50/50 flex items-center justify-between gap-2 text-xs">
+        <div class="flex items-center gap-2 min-w-0">
+          <label class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-indigo-200 font-semibold cursor-pointer">
+            <input type="checkbox" ${allChk ? 'checked' : ''} onchange='toggleTopAdSetsGroup(${JSON.stringify(shown.map(x => x.adsetId)).replace(/'/g, "&#39;")}, this.checked)' class="rounded border-slate-300" />
+            <span>All</span>
+          </label>
+          <span class="px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[10px] font-bold">${esc(g.product)}</span>
+          <span class="font-bold text-slate-900 truncate">${esc(g.offer)} — ${esc(g.lang)}</span>
+        </div>
+        <span class="text-[11px] text-slate-500 shrink-0">${g.sets.length} sets · Best ₹${g.sets[0].bestCpt}</span>
+      </div>
+      <div class="divide-y divide-slate-100 text-xs">
+        ${shown.map(s => `
+          <label class="px-3.5 py-2 flex items-center justify-between gap-2 hover:bg-indigo-50/30 cursor-pointer">
+            <div class="flex items-center gap-2 min-w-0">
+              <input type="checkbox" ${STATE.topAdSetsSelectedIds.has(s.adsetId) ? 'checked' : ''} onchange="STATE.topAdSetsSelectedIds[this.checked ? 'add' : 'delete']('${esc(s.adsetId)}'); syncTopAdSetSelectAll('global');" class="top-adset-global-chk rounded border-slate-300" data-asid="${esc(s.adsetId)}" />
+              <div class="min-w-0">
+                <p class="font-bold text-slate-900 truncate">${esc(s.adsetName)} <span class="font-normal text-slate-500">(${esc(s.account)} · ${esc(s.state)})</span></p>
+                <p class="text-[10px] text-slate-500 truncate">${esc(s.campaignName)}</p>
+              </div>
+            </div>
+            <div class="text-right shrink-0">
+              <span class="font-bold text-emerald-700">₹${s.bestCpt}</span>
+              <span class="text-[10px] text-slate-500 block">${s.topCount} ads · ${s.totalSales}s</span>
+            </div>
+          </label>`).join('')}
+      </div>
+    </div>`;
+  }).join('') || '<div class="bg-white rounded-2xl border border-slate-200 p-8 text-center text-xs text-slate-400">No winning Top Ad Sets match your filters.</div>';
+  syncTopAdSetSelectAll('global');
+}
+
+async function openTopAdSetsDeployModal(leverKind) {
+  const allSets = buildTopAdSetsList(getFilteredTopAds());
+  const sourceAdSets = allSets.filter(s => STATE.topAdSetsSelectedIds.has(s.adsetId));
+  if (!sourceAdSets.length) return showErrorBanner('Tick at least one Top Ad Set in Column 2 first.');
+  STATE.topAdSetsDeployCtx = {
+    leverKind,
+    sourceAdSets,
+    campaigns: null,
+    selectedCampIds: new Set()
+  };
+  document.getElementById('topAdSetsDeployTitle').textContent = `Push ${sourceAdSets.length} Top Ad Set(s) into Target Campaigns`;
+  document.getElementById('topAdSetsDeploySub').textContent = 'Target campaigns at or above Max Active Ad Sets (default 10) are automatically skipped; existing Root/Lang ad sets are never duplicated.';
+  document.getElementById('topAdSetsMaxPerCamp').value = '10';
+  document.getElementById('topAdSetsBudget').value = '';
+  document.getElementById('topAdSetsBid').value = '';
+  document.getElementById('modalTopAdSetsDeploy').classList.remove('hidden');
+  document.getElementById('topAdSetsDeployCampList').innerHTML = '<div class="p-6 text-center text-slate-500">Loading active campaigns & ad set counts...</div>';
+  try {
+    const campRes = await api('/api/campaigns/existing', { method: 'POST', body: JSON.stringify({ accounts: ['ALL'], includePaused: false }) });
+    if (STATE.topAdSetsDeployCtx) {
+      STATE.topAdSetsDeployCtx.campaigns = campRes.campaigns || [];
+      if (leverKind === 'state') {
+        const tgtState = document.getElementById('topAdsTgtState')?.value || 'ALL_OTHER';
+        const srcState = document.getElementById('topAdsSrcState')?.value || '';
+        STATE.topAdSetsDeployCtx.campaigns.forEach(c => {
+          if (tgtState === 'ALL_OTHER') {
+            if (srcState && c.state !== srcState) STATE.topAdSetsDeployCtx.selectedCampIds.add(c.campaignId);
+          } else if (c.state === tgtState) {
+            STATE.topAdSetsDeployCtx.selectedCampIds.add(c.campaignId);
+          }
+        });
+      }
+      renderTopAdSetsDeployCampaigns();
+    }
+  } catch (e) {
+    document.getElementById('topAdSetsDeployCampList').innerHTML = `<div class="p-4 text-rose-600">${esc(e.message)}</div>`;
+  }
+}
+
+function renderTopAdSetsDeployCampaigns() {
+  const ctx = STATE.topAdSetsDeployCtx;
+  if (!ctx || !ctx.campaigns) return;
+  const acct = document.getElementById('topAdSetsTgtAcctFilter')?.value || 'ALL';
+  const q = document.getElementById('topAdSetsTgtSearch')?.value || '';
+  const maxCap = Math.max(1, Math.min(20, parseInt(document.getElementById('topAdSetsMaxPerCamp')?.value || '10', 10) || 10));
+  const list = ctx.campaigns.filter(c => {
+    if (acct !== 'ALL' && c.account !== acct) return false;
+    if (q && !matchesMultiSearch(q, [c.account, c.state, c.campaignName, c.campaignId])) return false;
+    return true;
+  });
+  document.getElementById('topAdSetsDeployCampList').innerHTML = list.map(c => {
+    const activeCnt = Number(c.activeAdsetCount !== undefined ? c.activeAdsetCount : (c.adsetCount || 0));
+    const slotsLeft = Math.max(0, maxCap - activeCnt);
+    const capTxt = slotsLeft <= 0 ? `${activeCnt}/${maxCap} active (At Cap)` : `${activeCnt}/${maxCap} active (+${slotsLeft} slots)`;
+    const capCls = slotsLeft <= 0 ? 'text-rose-600 font-bold' : 'text-emerald-700 font-bold';
+    return `
+      <label class="flex items-center justify-between gap-2 p-1.5 rounded hover:bg-white cursor-pointer">
+        <span class="flex items-center gap-2 min-w-0">
+          <input type="checkbox" ${ctx.selectedCampIds.has(c.campaignId) ? 'checked' : ''} onchange="STATE.topAdSetsDeployCtx.selectedCampIds[this.checked ? 'add' : 'delete']('${esc(c.campaignId)}')" class="top-adsets-camp-chk" data-cid="${esc(c.campaignId)}" />
+          <strong class="shrink-0">${esc(c.account)}</strong>
+          <span class="text-indigo-700 font-semibold shrink-0">${esc(c.state)}</span>
+          <span class="truncate">${esc(c.campaignName)}</span>
+        </span>
+        <span class="text-[10px] shrink-0 ${capCls}">${esc(capTxt)}</span>
+      </label>`;
+  }).join('') || '<p class="p-4 text-center text-slate-400">No active campaigns match filters.</p>';
+}
+
+function toggleTopAdSetsDeployAllVisible() {
+  const chks = Array.from(document.querySelectorAll('.top-adsets-camp-chk'));
+  const all = chks.length > 0 && chks.every(c => c.checked);
+  chks.forEach(c => {
+    c.checked = !all;
+    const cid = c.getAttribute('data-cid');
+    if (cid && STATE.topAdSetsDeployCtx) STATE.topAdSetsDeployCtx.selectedCampIds[!all ? 'add' : 'delete'](cid);
+  });
+}
+
+async function confirmTopAdSetsDeployExecution() {
+  const ctx = STATE.topAdSetsDeployCtx;
+  if (!ctx || !ctx.campaigns) return;
+  const maxAdsetsPerCamp = Math.max(1, Math.min(20, parseInt(document.getElementById('topAdSetsMaxPerCamp')?.value || '10', 10) || 10));
+  const bgt = parseFloat(document.getElementById('topAdSetsBudget')?.value || '');
+  const bid = parseFloat(document.getElementById('topAdSetsBid')?.value || '');
+  const targetCampaigns = ctx.campaigns.filter(c => ctx.selectedCampIds.has(c.campaignId));
+  if (!targetCampaigns.length) return showErrorBanner('Select at least one target campaign.');
+
+  closeModal('modalTopAdSetsDeploy');
+  try {
+    const res = await api('/api/top-ads/launch-adsets', {
+      method: 'POST',
+      body: JSON.stringify({
+        sourceAdSets: ctx.sourceAdSets,
+        targetCampaigns,
+        maxAdsetsPerCamp,
+        budgetRs: (Number.isFinite(bgt) && bgt > 0) ? bgt : null,
+        bidRs: (Number.isFinite(bid) && bid > 0) ? bid : null
+      })
+    });
+    STATE.activeTopAdsJobId = res.jobId || null;
+    showLiveBanner(15, `Pushing ${ctx.sourceAdSets.length} Top Ad Set(s) into ${targetCampaigns.length} campaign(s) (Max ${maxAdsetsPerCamp})...`);
+    renderApplyBannerProgress('topAdsStatusBanner', `Pushing Top Ad Sets into ${targetCampaigns.length} campaign(s) (strictly capped at ${maxAdsetsPerCamp} active ad sets per campaign)...`);
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// MODE 6: CLEANUP & TOOLS (GEO EXPANSION OFF + DELETE OLDEST PAUSED ADS)
+// ══════════════════════════════════════════════════════════════════════════════
+async function scanGeoExpansionAdsets() {
+  const acct = document.getElementById('geoCleanupAccountFilter')?.value || 'ALL';
+  const includePaused = !!document.getElementById('geoCleanupIncludePaused')?.checked;
+  await withBusyAction('geo_scan', 'Scanning Location Expansion...', `Checking "Reach more people likely to respond" across ${acct}...`, 'btnScanGeoExp', async () => {
+    try {
+      const res = await api('/api/tools/geo-expansion/scan', {
+        method: 'POST',
+        body: JSON.stringify({ accounts: [acct], includePaused })
+      });
+      STATE.geoCleanupRows = (res.rows || []).map(r => ({ ...r, selected: r.geoState === 'ON', resultMsg: '' }));
+      renderGeoCleanupTable();
+      if ((res.rateLimitedAccounts || []).length) showRateLimitPopup(res.rateLimitedAccounts, 'geo_cleanup');
+      const sum = res.summary || {};
+      showToast(`Scanned ${sum.total || 0} ad sets — ${sum.onCount || 0} ON, ${sum.defaultCount || 0} Default, ${sum.offCount || 0} OFF.`, 'success');
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+
+function getFilteredGeoCleanupRows() {
+  const stFilter = document.getElementById('geoCleanupStateFilter')?.value || 'ALL';
+  const q = document.getElementById('geoCleanupSearch')?.value || '';
+  return (STATE.geoCleanupRows || []).filter(r => {
+    if (stFilter === 'ON' && r.geoState !== 'ON') return false;
+    if (stFilter === 'ON_OR_DEFAULT' && r.geoState === 'OFF') return false;
+    if (stFilter === 'OFF' && r.geoState !== 'OFF') return false;
+    if (q && !matchesMultiSearch(q, [r.account, r.adsetName, r.campaignName, r.adsetId, r.locationsSummary])) return false;
+    return true;
+  });
+}
+
+function renderGeoCleanupTable() {
+  const body = document.getElementById('geoCleanupTableBody');
+  const pill = document.getElementById('geoCleanupSummaryPill');
+  if (!body) return;
+  const all = STATE.geoCleanupRows || [];
+  if (pill) {
+    const onCnt = all.filter(r => r.geoState === 'ON').length;
+    const defCnt = all.filter(r => r.geoState === 'DEFAULT').length;
+    const offCnt = all.filter(r => r.geoState === 'OFF').length;
+    pill.textContent = all.length ? `${all.length} Ad Sets · ${onCnt} ON · ${defCnt} Default · ${offCnt} OFF` : 'Not scanned yet';
+  }
+  const rows = getFilteredGeoCleanupRows();
+  if (!rows.length) {
+    body.innerHTML = `<tr><td colspan="7" class="p-8 text-center text-slate-400">${all.length ? 'No Ad Sets match these filters.' : 'Select Account(s) above and click <strong>Scan Ad Sets</strong>.'}</td></tr>`;
+    return;
+  }
+  body.innerHTML = rows.map(r => {
+    const badgeCls = r.geoState === 'ON'
+      ? 'bg-rose-100 text-rose-800'
+      : (r.geoState === 'DEFAULT' ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800');
+    const badgeTxt = r.geoState === 'ON' ? 'ON (geo: 1)' : (r.geoState === 'DEFAULT' ? 'Default / Unset' : 'OFF (geo: 0)');
+    return `
+    <tr class="hover:bg-slate-50/70">
+      <td class="p-3"><input type="checkbox" ${r.selected ? 'checked' : ''} onchange="toggleGeoExpansionRow('${esc(r.uid)}', this.checked)" /></td>
+      <td class="p-3 font-bold text-slate-900">${esc(r.account)}</td>
+      <td class="p-3 max-w-[280px]">
+        <p class="font-semibold text-slate-900 truncate" title="${esc(r.adsetName)}">${esc(r.adsetName)}</p>
+        <p class="text-[11px] text-slate-500 truncate" title="${esc(r.campaignName)}">${esc(r.campaignName)}</p>
+      </td>
+      <td class="p-3 text-slate-600">${esc(r.locationsSummary || '—')}</td>
+      <td class="p-3"><span class="px-2 py-0.5 rounded text-[10px] font-bold ${r.effectiveStatus === 'ACTIVE' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'}">${esc(r.effectiveStatus)}</span></td>
+      <td class="p-3"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${badgeCls}">${esc(badgeTxt)}</span></td>
+      <td class="p-3 text-[11px] font-semibold">${esc(r.resultMsg || '')}</td>
+    </tr>`;
+  }).join('');
+}
+
+function toggleGeoExpansionRow(uid, checked) {
+  const r = (STATE.geoCleanupRows || []).find(x => x.uid === uid);
+  if (r) r.selected = !!checked;
+}
+
+function toggleGeoExpansionAllVisible(checked) {
+  const vis = new Set(getFilteredGeoCleanupRows().map(r => r.uid));
+  (STATE.geoCleanupRows || []).forEach(r => { if (vis.has(r.uid)) r.selected = !!checked; });
+  renderGeoCleanupTable();
+}
+
+function selectGeoExpansionRows(mode) {
+  (STATE.geoCleanupRows || []).forEach(r => {
+    if (mode === 'NONE') r.selected = false;
+    else if (mode === 'ON') r.selected = (r.geoState === 'ON');
+    else if (mode === 'ON_OR_DEFAULT') r.selected = (r.geoState !== 'OFF');
+  });
+  renderGeoCleanupTable();
+}
+
+async function disableSelectedGeoExpansion() {
+  const items = (STATE.geoCleanupRows || []).filter(r => r.selected);
+  if (!items.length) return showErrorBanner('Select at least one Ad Set to turn OFF Location Expansion.');
+  await withBusyAction('geo_disable', `Turning OFF on ${items.length} Ad Set(s)...`, 'Patching targeting_automation.individual_setting.geo = 0.', 'btnDisableGeoExp', async () => {
+    try {
+      const res = await api('/api/tools/geo-expansion/disable', {
+        method: 'POST',
+        body: JSON.stringify({ items: items.map(x => ({ uid: x.uid, account: x.account, adsetId: x.adsetId, adsetName: x.adsetName })) })
+      });
+      const resMap = new Map((res.results || []).map(x => [x.uid, x]));
+      let okCnt = 0;
+      (STATE.geoCleanupRows || []).forEach(r => {
+        const hit = resMap.get(r.uid);
+        if (hit) {
+          if (hit.ok) {
+            r.geoState = 'OFF';
+            r.selected = false;
+            r.resultMsg = '✅ Turned OFF';
+            okCnt++;
+          } else {
+            r.resultMsg = `❌ ${hit.message}`;
+          }
+        }
+      });
+      renderGeoCleanupTable();
+      showToast(`Turned OFF Location Expansion on ${okCnt}/${items.length} Ad Set(s).`, okCnt ? 'success' : 'error');
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+
+async function runCleanupQuotaTool() {
+  const acct = document.getElementById('cleanupQuotaAccount')?.value || '';
+  const count = parseInt(document.getElementById('cleanupQuotaCount')?.value || '10', 10) || 10;
+  if (!acct) return;
+  const outEl = document.getElementById('cleanupQuotaResult');
+  await withBusyAction('cleanup_quota', `Freeing Quota on ${acct}...`, `Deleting up to ${count} oldest paused ads (keeping campaigns intact).`, 'btnCleanupFreeQuota', async () => {
+    try {
+      const res = await api('/api/tools/free-quota', { method: 'POST', body: JSON.stringify({ account: acct, count }) });
+      if (outEl) {
+        outEl.className = 'rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-800 p-3 text-xs font-semibold';
+        outEl.textContent = `✅ Deleted ${res.deletedCount} oldest paused ads on ${acct} (all active ads and campaigns untouched).`;
+        outEl.classList.remove('hidden');
+      }
+      showToast(`Deleted ${res.deletedCount} oldest paused ads on ${acct}.`, 'success');
+      appendLog(`Deleted ${res.deletedCount} oldest paused ads on ${acct}.`, 'success');
+    } catch (e) {
+      if (outEl) {
+        outEl.className = 'rounded-xl border border-rose-200 bg-rose-50 text-rose-800 p-3 text-xs font-semibold';
+        outEl.textContent = `❌ ${e.message}`;
+        outEl.classList.remove('hidden');
+      }
+      showErrorBanner(e.message);
+    }
+  });
 }
 
 async function openTopAdsDeployModal(sourceAds, defaultMode = 'existing_adset', preCheckedId = '') {
