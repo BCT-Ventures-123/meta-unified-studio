@@ -15,7 +15,8 @@ const {
   makeLocationSlug,
   computeCampName,
   computeAdsetName,
-  extractNumericId
+  extractNumericId,
+  keywordsToString
 } = require('./lib/presets');
 const {
   loadStore,
@@ -37,6 +38,11 @@ const {
 const {
   verifyAccountHealth,
   searchLocationsInMeta,
+  clearGeoCache,
+  verifyLocationDetails,
+  verifyIGKeywords,
+  metaRequest,
+  parseMetaError,
   resolveGeo,
   resolveIGTargeting,
   resolveAccountPageId,
@@ -969,6 +975,20 @@ const server = http.createServer(async (req, res) => {
       const token = String(body.token || '').trim() || existing.token || '';
       if (!token) return sendJson(res, 400, { ok: false, error: 'Access Token is required for a new account.' });
 
+      // Cross-check credentials against Meta before saving if this is a new account or a new token/ID was provided
+      const isNewAcct = !st.accounts[name];
+      const tokenChanged = !!String(body.token || '').trim();
+      const idChanged = existing.id && existing.id !== actId;
+      if (isNewAcct || tokenChanged || idChanged) {
+        const preCheck = await metaRequest(`/${actId}?fields=name,currency,account_status`, 'GET', null, token, 1, { accountName: name }).catch(e => ({ error: { message: e.message } }));
+        if (!preCheck || preCheck.error) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: `Meta verification failed for ${name} (${actId}): ${parseMetaError(preCheck)}`
+          });
+        }
+      }
+
       let partnerPolicy = 'auto';
       if (/^MA[12]$/i.test(name)) partnerPolicy = 'always_on';
       else if (/^FA/i.test(name)) partnerPolicy = false;
@@ -1093,11 +1113,22 @@ const server = http.createServer(async (req, res) => {
       const name = String(body.name || '').trim();
       if (!name) return sendJson(res, 400, { ok: false, error: 'Location name is required.' });
 
-      const geoItems = Array.isArray(body.geoItems) ? body.geoItems : [];
-      const placesText = String(body.placesText || '').trim()
-        || (geoItems.length ? geoItems.map(g => g.name).join(', ') : name);
       const radiusKm = Math.max(17, Math.min(80, parseInt(body.radiusKm, 10) || 40));
-      const kind = String(body.kind || (geoItems.length === 1 && geoItems[0].type === 'city' ? 'city' : 'cluster'));
+      let verified;
+      try {
+        verified = await verifyLocationDetails({
+          name,
+          geoItems: Array.isArray(body.geoItems) ? body.geoItems : [],
+          placesText: body.placesText || '',
+          radiusKm
+        });
+      } catch (verErr) {
+        return sendJson(res, 400, { ok: false, error: verErr.message || 'Location verification failed in Meta.' });
+      }
+
+      const geoItems = verified.geoItems;
+      const placesText = verified.placesText;
+      const kind = String(body.kind || (geoItems.length === 1 && geoItems[0].type === 'city' ? 'city' : (geoItems.length === 1 && geoItems[0].type === 'country' ? 'country' : 'cluster')));
 
       st.locations = Array.isArray(st.locations) ? st.locations : [];
       const editId = body.id ? String(body.id) : '';
@@ -1112,6 +1143,7 @@ const server = http.createServer(async (req, res) => {
         placesText,
         radiusKm,
         geoItems,
+        verified: true,
         builtIn: idx >= 0 ? !!st.locations[idx].builtIn : false,
         updatedAt: new Date().toISOString()
       };
@@ -1119,7 +1151,14 @@ const server = http.createServer(async (req, res) => {
       if (idx >= 0) st.locations[idx] = entry;
       else st.locations.unshift(entry);
       saveStore(st);
-      return sendJson(res, 200, { ok: true, location: entry, locations: st.locations, states: st.locations.map(l => l.name) });
+      clearGeoCache();
+      return sendJson(res, 200, {
+        ok: true,
+        location: entry,
+        locations: st.locations,
+        states: st.locations.map(l => l.name),
+        verification: { verified: true, count: verified.verifiedCount, summary: verified.summary }
+      });
     }
 
     if (req.method === 'POST' && pathname === '/api/locations/delete') {
@@ -1133,6 +1172,7 @@ const server = http.createServer(async (req, res) => {
         return true;
       });
       saveStore(st);
+      clearGeoCache();
       return sendJson(res, 200, { ok: true, locations: st.locations, states: st.locations.map(l => l.name) });
     }
 
@@ -1140,11 +1180,21 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const st = loadStore();
       if (Array.isArray(body.igPresets)) {
-        st.igPresets = body.igPresets;
+        st.igPresets = body.igPresets
+          .filter(p => p && String(p.name || '').trim())
+          .map(p => ({
+            name: String(p.name).trim(),
+            notes: String(p.notes || '').trim(),
+            keywords: keywordsToString(p.keywords)
+          }));
         st.igTargetingCache = {};
         saveStore(st);
       }
-      return sendJson(res, 200, { ok: true, igPresets: st.igPresets });
+      let verification = null;
+      if (body.verifyKeywords) {
+        verification = await verifyIGKeywords(body.verifyKeywords).catch(() => null);
+      }
+      return sendJson(res, 200, { ok: true, igPresets: st.igPresets, verification });
     }
 
     if (req.method === 'PUT' && pathname === '/api/ad-copies') {
@@ -1269,15 +1319,20 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && pathname === '/api/panel/duplicate') {
       const body = await readJsonBody(req);
-      const preflight = preFlightCheckAccounts([body.account], 4);
+      const dupType = body.type === 'campaign' ? 'campaign' : (body.type === 'ad' ? 'ad' : 'adset');
+      const tgtAcct = String(body.targetAccount || body.account || '').toUpperCase();
+      const preflight = preFlightCheckAccounts([tgtAcct], dupType === 'campaign' && tgtAcct !== String(body.account || '').toUpperCase() ? 12 : 4);
       if (!preflight.ok) return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
-      const job = registerJob({ owner: session.username, task: 'Panel Duplicate', accounts: [body.account] });
+      const job = registerJob({ owner: session.username, task: 'Panel Duplicate', accounts: [tgtAcct] });
       try {
         const data = await duplicatePanelEntity({
-          type: body.type === 'campaign' ? 'campaign' : (body.type === 'ad' ? 'ad' : 'adset'),
+          type: dupType,
           account: body.account,
+          targetAccount: tgtAcct,
           id: body.id,
           name: body.name || '',
+          customName: body.customName || '',
+          budgetOverrideRs: body.budgetOverrideRs || null,
           statusOption: body.statusOption || 'PAUSED',
           userName: session.displayName,
           jobId: job.jobId
@@ -1397,6 +1452,7 @@ const server = http.createServer(async (req, res) => {
         relaunchStyle: body.relaunchStyle === 'fresh_copy' ? 'fresh_copy' : 'unpause',
         targets,
         maxAds: body.maxAds || 20,
+        matchSameRootLang: body.matchSameRootLang !== false,
         launchStatus: body.launchStatus === 'PAUSED' ? 'PAUSED' : 'ACTIVE',
         partnershipMode: body.partnershipMode || 'Auto',
         userName: session.displayName,
