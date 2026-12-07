@@ -28,6 +28,8 @@ const STATE = {
   // Panel Control (Meta Ads Manager-style hierarchy: campaigns -> adsets -> ads)
   panelMode: 'campaigns',
   panelRows: [],
+  panelDupCampaigns: [],
+  activePanelDupJobId: null,
   panelDupRow: null,
   panelCache: { campaigns: [], adsets: [], ads: [] },
   panelFilterCampaigns: [],
@@ -523,6 +525,47 @@ function connectSSE() {
     const okCount = list.filter(r => r.ok).length;
     if (!d.ok && d.error) showToast(`Top Ads Launch failed: ${d.error}`, 'error');
     else if (list.length) showToast(`Top Ads: ${okCount}/${list.length} target(s) completed`, okCount === list.length ? 'success' : 'error');
+    setTimeout(hideLiveBanner, 1200);
+    refreshTeamStatusQuiet();
+  });
+
+  es.addEventListener('panel_dup_progress', e => {
+    const d = JSON.parse(e.data || '{}');
+    if (STATE.activePanelDupJobId && d.jobId && d.jobId !== STATE.activePanelDupJobId) return;
+    if (d.msg) {
+      showLiveBanner(55, d.msg);
+      renderApplyBannerProgress('panelDupStatusBanner', d.msg);
+    }
+  });
+
+  es.addEventListener('panel_dup_done', e => {
+    const d = JSON.parse(e.data || '{}');
+    STATE.activePanelDupJobId = null;
+    if (!d.ok && d.error) showErrorBanner(d.error);
+    const list = Array.isArray(d.results) ? d.results : [];
+    if (list.length) {
+      const bySrc = new Map();
+      list.forEach(r => {
+        if (!bySrc.has(r.sourceId)) bySrc.set(r.sourceId, { ok: [], fail: [] });
+        const bucket = bySrc.get(r.sourceId);
+        if (r.ok) bucket.ok.push(r.targetAccount);
+        else bucket.fail.push(r.targetAccount);
+      });
+      bySrc.forEach((b, srcId) => {
+        const row = (STATE.panelRows || []).find(x => x.id === srcId);
+        if (row) {
+          const parts = [];
+          if (b.ok.length) parts.push(`✅ Copied -> ${b.ok.join(', ')}`);
+          if (b.fail.length) parts.push(`❌ Failed -> ${b.fail.join(', ')}`);
+          row.resultMsg = parts.join(' · ');
+        }
+      });
+      renderPanelTable();
+    }
+    renderApplyBannerResult('panelDupStatusBanner', 'Campaign Duplicate', d);
+    const okCount = list.filter(r => r.ok).length;
+    if (!d.ok && d.error) showToast(`Duplicate failed: ${d.error}`, 'error');
+    else if (list.length) showToast(`Duplicated ${okCount}/${list.length} campaign copy(ies)!`, okCount === list.length ? 'success' : 'info');
     setTimeout(hideLiveBanner, 1200);
     refreshTeamStatusQuiet();
   });
@@ -1697,6 +1740,16 @@ function updatePanelChrome() {
   if (bidGrp) bidGrp.classList.toggle('hidden', isAds);
 
   const tickedCount = STATE.panelRows.filter(r => r.selected).length;
+  const bulkDupBtn = document.getElementById('btnPanelBulkDup');
+  const bulkDupLbl = document.getElementById('btnPanelBulkDupLabel');
+  if (bulkDupBtn && bulkDupLbl) {
+    if (mode === 'campaigns' && tickedCount > 0) {
+      bulkDupLbl.textContent = `Duplicate Checked (${tickedCount})`;
+      bulkDupBtn.classList.remove('hidden');
+    } else {
+      bulkDupBtn.classList.add('hidden');
+    }
+  }
   const drillBtn = document.getElementById('btnPanelDrill');
   const drillLbl = document.getElementById('btnPanelDrillLabel');
   if (drillBtn && drillLbl) {
@@ -2576,71 +2629,133 @@ async function duplicatePanelRow(id) {
   });
 }
 
+function openPanelDuplicateCheckedCampaigns() {
+  if (STATE.panelMode !== 'campaigns') return showErrorBanner('Switch to the Campaigns tab to duplicate campaigns.');
+  const selected = (STATE.panelRows || []).filter(r => r.selected);
+  if (!selected.length) return showErrorBanner('Tick at least one campaign checkbox first.');
+  openPanelDuplicateCampaignModalForList(selected);
+}
+
 function openPanelDuplicateCampaignModal(row) {
-  STATE.panelDupRow = row;
-  document.getElementById('panelDupSub').textContent = `Source: ${row.account} · "${row.name}" (${row.budgetMode || 'ABO'}, ${row.adsetsCount || 0} ad sets). Pick any account to duplicate into:`;
-  const sel = document.getElementById('panelDupTargetAcct');
-  sel.innerHTML = STATE.accounts.map(a =>
-    `<option value="${esc(a.name)}" ${a.name === row.account ? 'selected' : ''}>${esc(a.name)}${a.name === row.account ? ' (Same Account — Fast Copy)' : ' (Cross-Account Clone)'}</option>`
-  ).join('');
+  if (!row) return;
+  openPanelDuplicateCampaignModalForList([row]);
+}
+
+function openPanelDuplicateCampaignModalForList(rows) {
+  const list = Array.isArray(rows) ? rows.filter(Boolean) : [];
+  if (!list.length) return;
+  STATE.panelDupCampaigns = list;
+  STATE.panelDupRow = list[0];
+
+  const srcAccts = new Set(list.map(r => String(r.account || '').toUpperCase()));
+  document.getElementById('panelDupSub').textContent = list.length === 1
+    ? `Source: ${list[0].account} · "${list[0].name}" (${list[0].budgetMode || 'ABO'}, ${list[0].adsetsCount || 0} ad sets). Check one or more target accounts:`
+    : `${list.length} source campaign(s) selected across ${Array.from(srcAccts).join(', ')}. Check one or more target accounts:`;
+
+  document.getElementById('panelDupSourceSummary').innerHTML = list.map(r => `
+    <div class="flex items-center justify-between gap-2">
+      <span class="font-semibold truncate"><span class="px-1.5 py-0.5 rounded bg-slate-200 text-slate-800 text-[10px] mr-1">${esc(r.account)}</span>${esc(r.name)}</span>
+      <span class="shrink-0 text-slate-500">${esc(r.budgetMode || 'ABO')} · ${r.adsetsCount || 0} sets</span>
+    </div>`).join('');
+
+  const grid = document.getElementById('panelDupTargetGrid');
+  grid.innerHTML = STATE.accounts.map(a => {
+    const isDefaultChecked = list.length === 1 && a.name === list[0].account;
+    const isSame = srcAccts.size === 1 && srcAccts.has(a.name);
+    const badge = isSame ? 'Same Acct' : 'Cross';
+    return `
+      <label class="flex items-center gap-1.5 px-2 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 cursor-pointer">
+        <input type="checkbox" value="${esc(a.name)}" ${isDefaultChecked ? 'checked' : ''} onchange="onPanelDupTargetChange()" class="panel-dup-acct-chk rounded border-slate-300" />
+        <span class="font-bold text-slate-800">${esc(a.name)}</span>
+        <span class="text-[9px] text-slate-400 ml-auto">${badge}</span>
+      </label>`;
+  }).join('');
+
   document.getElementById('panelDupStatus').value = 'PAUSED';
   document.getElementById('panelDupBudget').value = '';
   onPanelDupTargetChange();
   document.getElementById('modalPanelDuplicate').classList.remove('hidden');
 }
 
+function togglePanelDupAllAccounts(checked) {
+  document.querySelectorAll('.panel-dup-acct-chk').forEach(el => { el.checked = !!checked; });
+  onPanelDupTargetChange();
+}
+
+function getSelectedPanelDupAccounts() {
+  return Array.from(document.querySelectorAll('.panel-dup-acct-chk:checked')).map(el => el.value);
+}
+
 function onPanelDupTargetChange() {
-  const row = STATE.panelDupRow;
-  if (!row) return;
-  const tgt = document.getElementById('panelDupTargetAcct').value;
+  const list = STATE.panelDupCampaigns || (STATE.panelDupRow ? [STATE.panelDupRow] : []);
+  const tgts = getSelectedPanelDupAccounts();
+  const totalCopies = list.length * tgts.length;
+
+  const allChk = document.getElementById('panelDupSelectAllChk');
+  const boxes = Array.from(document.querySelectorAll('.panel-dup-acct-chk'));
+  if (allChk) allChk.checked = boxes.length > 0 && boxes.every(b => b.checked);
+
+  const countEl = document.getElementById('panelDupPairCount');
+  if (countEl) {
+    countEl.textContent = tgts.length
+      ? `${list.length} campaign(s) × ${tgts.length} account(s) = ${totalCopies} duplicate(s)`
+      : 'Select at least 1 target account.';
+  }
+
+  const nameLbl = document.getElementById('panelDupNameLabel');
   const nameEl = document.getElementById('panelDupNewName');
-  if (tgt === row.account) {
-    nameEl.value = `${row.name} (Copy)`;
+  if (totalCopies === 1 && list.length === 1 && tgts.length === 1) {
+    if (nameLbl) nameLbl.textContent = 'New Campaign Name';
+    if (nameEl) {
+      nameEl.placeholder = 'Enter campaign name';
+      nameEl.value = tgts[0] === list[0].account ? `${list[0].name} (Copy)` : `${list[0].name} (${tgts[0]})`;
+    }
   } else {
-    nameEl.value = `${row.name} (${tgt})`;
+    if (nameLbl) nameLbl.textContent = 'Optional Name Suffix / Tag (applied to each copy)';
+    if (nameEl) {
+      nameEl.value = '';
+      nameEl.placeholder = 'Leave blank to keep "{Original Name} ({TargetAccount})"';
+    }
   }
 }
 
 async function confirmPanelDuplicateCampaign() {
-  const row = STATE.panelDupRow;
-  if (!row) return;
-  const targetAccount = document.getElementById('panelDupTargetAcct').value || row.account;
-  const customName = document.getElementById('panelDupNewName').value.trim();
+  const list = STATE.panelDupCampaigns || (STATE.panelDupRow ? [STATE.panelDupRow] : []);
+  if (!list.length) return;
+  const targetAccounts = getSelectedPanelDupAccounts();
+  if (!targetAccounts.length) return showErrorBanner('Select at least one Target Account.');
+
+  const nameVal = document.getElementById('panelDupNewName').value.trim();
+  const totalCopies = list.length * targetAccounts.length;
+  const customName = totalCopies === 1 ? nameVal : '';
+  const nameSuffix = totalCopies > 1 ? nameVal : '';
   const statusOption = document.getElementById('panelDupStatus').value || 'PAUSED';
   const budgetVal = parseFloat(document.getElementById('panelDupBudget').value || '');
   const budgetOverrideRs = (Number.isFinite(budgetVal) && budgetVal > 0) ? budgetVal : null;
-  const isCross = targetAccount !== row.account;
 
   closeModal('modalPanelDuplicate');
   await withBusyAction(
-    `panel_dup_camp_${row.id}`,
-    isCross ? `Cross-Cloning "${row.name}" -> ${targetAccount}...` : `Duplicating "${row.name}"...`,
-    isCross ? `Transferring campaign, ad sets & Advantage+ creatives from ${row.account} to ${targetAccount}.` : 'Creating campaign copy via Meta API.',
-    null,
+    `panel_dup_batch`,
+    `Starting ${totalCopies} Campaign Duplicate(s)...`,
+    `Duplicating ${list.length} campaign(s) into ${targetAccounts.join(', ')}.`,
+    'btnConfirmPanelDup',
     async () => {
       try {
-        const res = await api('/api/panel/duplicate', {
+        const res = await api('/api/panel/duplicate-batch', {
           method: 'POST',
           body: JSON.stringify({
-            type: 'campaign',
-            account: row.account,
-            targetAccount,
-            id: row.id,
-            name: row.name,
+            campaigns: list.map(r => ({ id: r.id, account: r.account, name: r.name })),
+            targetAccounts,
             customName,
+            nameSuffix,
             budgetOverrideRs,
             statusOption
           })
         });
-        const extra = isCross ? ` (${res.createdAdsets || 0} sets, ${res.createdAds || 0} ads)` : '';
-        row.resultMsg = `✅ Copied -> ${res.targetAccount}: ${res.newName}${extra}`;
-        renderPanelTable();
-        appendLog(`Duplicated campaign "${row.name}" (${row.account}) -> ${res.targetAccount}: "${res.newName}"${extra} (${statusOption})`, 'success');
-        if (Array.isArray(res.warnings) && res.warnings.length) {
-          showToast(`Copied with ${res.warnings.length} partial note(s): ${res.warnings[0]}`, 'info');
-        } else {
-          showToast(`Campaign duplicated into ${res.targetAccount}!`, 'success');
-        }
+        STATE.activePanelDupJobId = res.jobId || null;
+        showLiveBanner(15, `Duplicating ${list.length} campaign(s) across ${targetAccounts.length} account(s) (${totalCopies} total)...`);
+        renderApplyBannerProgress('panelDupStatusBanner', `Starting ${totalCopies} duplicate(s) across ${targetAccounts.join(', ')}...`);
+        showToast(`Started ${totalCopies} campaign duplicate(s) across ${targetAccounts.length} account(s).`, 'info');
       } catch (e) { showErrorBanner(e.message); }
     }
   );

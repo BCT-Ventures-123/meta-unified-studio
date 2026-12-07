@@ -695,6 +695,10 @@
             </div>
 
             <div class="flex items-center gap-2 flex-wrap">
+              <button onclick="openPanelDuplicateCheckedCampaigns()" id="btnPanelBulkDup" class="hidden inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-[#1877F2]/10 text-[#1877F2] border border-[#1877F2]/30 hover:bg-[#1877F2]/20 transition">
+                <i data-lucide="copy" class="w-3.5 h-3.5"></i>
+                <span id="btnPanelBulkDupLabel">Duplicate Checked</span>
+              </button>
               <button onclick="drillPanelSelected()" id="btnPanelDrill" class="hidden inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 transition">
                 <span id="btnPanelDrillLabel">View Ad Sets →</span>
               </button>
@@ -796,7 +800,8 @@
           </div>
         </div>
 
-        <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-x-auto thin-scroll">
+          <div id="panelDupStatusBanner" class="hidden"></div>
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-x-auto thin-scroll">
           <table class="w-full text-left text-xs">
             <thead class="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase text-[11px]">
               <tr id="panelTableHead"></tr>
@@ -897,6 +902,7 @@
           <div id="anaParallelLanes" class="hidden grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs"></div>
           <div id="anaApplyStatusBanner" class="hidden rounded-2xl border p-4 text-xs shadow-sm space-y-2"></div>
 
+            <div id="panelDupStatusBanner" class="hidden"></div>
           <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-x-auto thin-scroll">
             <table class="w-full text-left text-xs">
               <thead class="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase text-[11px]">
@@ -948,6 +954,7 @@
 
           <div id="pusherApplyStatusBanner" class="hidden rounded-2xl border p-4 text-xs shadow-sm space-y-2"></div>
 
+            <div id="panelDupStatusBanner" class="hidden"></div>
           <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-x-auto thin-scroll">
             <table class="w-full text-left text-xs">
               <thead class="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase text-[11px]">
@@ -2010,22 +2017,33 @@
     </div>
   </div>
 
-  <!-- PANEL CONTROL CROSS-ACCOUNT CAMPAIGN DUPLICATE MODAL -->
+  <!-- PANEL CONTROL MULTI-CAMPAIGN CROSS-ACCOUNT DUPLICATE MODAL -->
   <div id="modalPanelDuplicate" class="hidden fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-    <div class="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 p-5 space-y-3 text-xs">
+    <div class="w-full max-w-lg bg-white rounded-2xl shadow-2xl border border-slate-200 p-5 space-y-3 text-xs">
       <div class="flex items-center justify-between">
-        <h3 class="text-sm font-bold text-slate-900">Duplicate Campaign (Same or Cross-Account)</h3>
+        <h3 class="text-sm font-bold text-slate-900">Duplicate Campaign(s) (Same or Cross-Account)</h3>
         <button onclick="closeModal('modalPanelDuplicate')" class="p-1 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
       </div>
       <p id="panelDupSub" class="text-[11px] text-slate-600"></p>
+      <div id="panelDupSourceSummary" class="max-h-24 overflow-y-auto thin-scroll rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 space-y-1 text-[11px] text-slate-700"></div>
       <div class="space-y-2.5">
         <div>
-          <label class="block font-semibold text-slate-700 mb-1">Target Account</label>
-          <select id="panelDupTargetAcct" onchange="onPanelDupTargetChange()" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-bold"></select>
+          <div class="flex items-center justify-between mb-1">
+            <label class="font-semibold text-slate-700">Target Accounts</label>
+            <div class="flex items-center gap-2">
+              <label class="inline-flex items-center gap-1 font-semibold text-slate-700 cursor-pointer">
+                <input type="checkbox" id="panelDupSelectAllChk" onchange="togglePanelDupAllAccounts(this.checked)" class="rounded border-slate-300" />
+                <span>Select All</span>
+              </label>
+              <button type="button" onclick="togglePanelDupAllAccounts(false)" class="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-[10px] font-semibold text-slate-600">Clear</button>
+            </div>
+          </div>
+          <div id="panelDupTargetGrid" class="grid grid-cols-2 sm:grid-cols-4 gap-1.5 max-h-40 overflow-y-auto thin-scroll p-2 rounded-xl border border-slate-200 bg-white"></div>
+          <p id="panelDupPairCount" class="mt-1 text-[11px] font-semibold text-indigo-700"></p>
         </div>
         <div>
-          <label class="block font-semibold text-slate-700 mb-1">New Campaign Name</label>
-          <input id="panelDupNewName" type="text" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-semibold" />
+          <label id="panelDupNameLabel" class="block font-semibold text-slate-700 mb-1">New Campaign Name</label>
+          <input id="panelDupNewName" type="text" placeholder="Leave blank for automatic naming" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-semibold" />
         </div>
         <div class="grid grid-cols-2 gap-2">
           <div>
@@ -2043,7 +2061,7 @@
       </div>
       <div class="flex justify-end gap-2 pt-2">
         <button onclick="closeModal('modalPanelDuplicate')" class="px-4 py-2 rounded-xl font-semibold bg-slate-100">Cancel</button>
-        <button onclick="confirmPanelDuplicateCampaign()" class="px-4 py-2 rounded-xl font-semibold bg-[#1877F2] text-white hover:bg-[#1565D8]">Duplicate Campaign</button>
+        <button onclick="confirmPanelDuplicateCampaign()" id="btnConfirmPanelDup" class="px-4 py-2 rounded-xl font-semibold bg-[#1877F2] text-white hover:bg-[#1565D8]">Duplicate Campaign(s)</button>
       </div>
     </div>
   </div>

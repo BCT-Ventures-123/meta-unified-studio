@@ -115,6 +115,7 @@ const {
   lookupPanelById,
   pushPanelUpdates,
   duplicatePanelEntity,
+  duplicateCampaignsBatch,
   scanAdsetsGeoExpansion,
   disableAdsetsGeoExpansion
 } = require('./lib/panel');
@@ -1348,6 +1349,38 @@ const server = http.createServer(async (req, res) => {
       } finally {
         finishJob(job.jobId);
       }
+    }
+
+    if (req.method === 'POST' && pathname === '/api/panel/duplicate-batch') {
+      const body = await readJsonBody(req);
+      const campaigns = Array.isArray(body.campaigns) ? body.campaigns : [];
+      const targetAccounts = Array.from(new Set((Array.isArray(body.targetAccounts) ? body.targetAccounts : []).map(a => String(a || '').trim().toUpperCase()).filter(Boolean)));
+      if (!campaigns.length) return sendJson(res, 400, { ok: false, error: 'Select at least one campaign.' });
+      if (!targetAccounts.length) return sendJson(res, 400, { ok: false, error: 'Select at least one target account.' });
+
+      const preflight = preFlightCheckAccounts(targetAccounts, campaigns.length * 8);
+      if (!preflight.ok) return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
+
+      const job = registerJob({ owner: session.username, task: 'Panel Duplicate Batch', accounts: targetAccounts });
+      sendJson(res, 202, { ok: true, started: true, jobId: job.jobId, total: campaigns.length * targetAccounts.length });
+      duplicateCampaignsBatch({
+        campaigns,
+        targetAccounts,
+        customName: body.customName || '',
+        nameSuffix: body.nameSuffix || '',
+        budgetOverrideRs: body.budgetOverrideRs || null,
+        statusOption: body.statusOption === 'ACTIVE' ? 'ACTIVE' : 'PAUSED',
+        userName: session.displayName,
+        jobId: job.jobId,
+        onProgress: msg => {
+          broadcast('log', { jobId: job.jobId, owner: session.username, type: 'info', msg });
+          broadcast('panel_dup_progress', { jobId: job.jobId, owner: session.username, msg });
+        }
+      })
+        .then(resData => broadcast('panel_dup_done', { ...resData, jobId: job.jobId, owner: session.username }))
+        .catch(err => broadcast('panel_dup_done', { ok: false, jobId: job.jobId, owner: session.username, error: err.message }))
+        .finally(() => finishJob(job.jobId));
+      return;
     }
 
     // ── ADSET ANALYZER & AD PUSHER ROUTES ──
