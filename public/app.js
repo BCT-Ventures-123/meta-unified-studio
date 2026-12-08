@@ -4615,6 +4615,56 @@ async function changeAdminPin() {
   } catch (e) { showErrorBanner(e.message); }
 }
 
+async function copyLiveRailwayEnvJson() {
+  try {
+    const res = await api('/api/admin/export-railway-env');
+    const txt = JSON.stringify(res.railwayEnv || {}, null, 2);
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(txt);
+      showToast('Copied Live Railway .env JSON (includes URLs, Rules & hashed users)!', 'success');
+    } else {
+      const blob = new Blob([txt], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'studio-railway-env.json';
+      a.click();
+      showToast('Downloaded studio-railway-env.json!', 'success');
+    }
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+async function downloadStudioBackup() {
+  try {
+    const res = await api('/api/admin/backup');
+    const txt = JSON.stringify(res, null, 2);
+    const blob = new Blob([txt], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `meta-studio-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    showToast('Downloaded full Studio backup!', 'success');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+async function restoreStudioBackupFile(inputEl) {
+  const file = inputEl?.files?.[0];
+  if (!file) return;
+  try {
+    const txt = await file.text();
+    const parsed = JSON.parse(txt);
+    if (!confirm('Restore saved accounts, URLs, Rules, and Team users from this backup?')) return;
+    await api('/api/admin/restore', { method: 'POST', body: JSON.stringify(parsed) });
+    await refreshBootstrapQuiet();
+    await loadRulesState();
+    loadTeamAndLimitsSettings();
+    showToast('Studio state restored cleanly!', 'success');
+  } catch (e) {
+    showErrorBanner(`Restore failed: ${e.message}`);
+  } finally {
+    if (inputEl) inputEl.value = '';
+  }
+}
+
 // ══════════════════════════════════════════════════════════════════════════════
 // DRAWERS, MODALS & LOGS HELPERS
 // ══════════════════════════════════════════════════════════════════════════════

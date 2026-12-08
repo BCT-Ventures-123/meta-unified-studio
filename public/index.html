@@ -1893,6 +1893,24 @@
               </div>
             </div>
           </div>
+
+          <!-- PERSISTENT BACKUP & LIVE RAILWAY ENV SYNC -->
+          <div class="rounded-2xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-2 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 class="text-sm font-bold text-slate-900">Persistent Backup &amp; Live Config Sync</h4>
+                <p class="text-[11px] text-slate-600">Saves &amp; restores your dashboard URLs, Rules, Schedules, Custom IGs/Locations, and hashed Team Passwords (zero plain-text passwords).</p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <button type="button" onclick="copyLiveRailwayEnvJson()" class="px-3 py-1.5 rounded-xl bg-indigo-600 text-white font-semibold hover:bg-indigo-700 admin-lockable">Copy Live Railway .env JSON</button>
+                <button type="button" onclick="downloadStudioBackup()" class="px-3 py-1.5 rounded-xl bg-slate-900 text-white font-semibold hover:bg-slate-800 admin-lockable">Download Backup</button>
+                <label class="px-3 py-1.5 rounded-xl bg-white border border-slate-300 font-semibold cursor-pointer hover:bg-slate-50 admin-lockable">
+                  <span>Restore Backup</span>
+                  <input type="file" accept="application/json,.json" onchange="restoreStudioBackupFile(this)" class="hidden" />
+                </label>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </div>

@@ -20,6 +20,8 @@ const {
   keywordsToString
 } = require('./lib/presets');
 const {
+  DATA_DIR,
+  USING_EXTERNAL_VOLUME,
   loadStore,
   saveStore,
   upsertQueueItem,
@@ -108,7 +110,8 @@ const {
   upsertTeamUser,
   deleteTeamUser,
   updateAdminPin,
-  loadUsersStore
+  loadUsersStore,
+  saveUsersStore
 } = require('./lib/auth');
 const {
   fetchPanelCampaigns,
@@ -1892,6 +1895,68 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, clearAutomationLogs((body && body.scope) || 'all'));
     }
 
+    if (req.method === 'GET' && pathname === '/api/admin/export-railway-env') {
+      if (!requireAdmin()) return;
+      const st = loadStore();
+      const rs = loadRulesStore();
+      const us = loadUsersStore();
+      const payload = {
+        PORT: String(process.env.PORT || '3000'),
+        HOST: String(process.env.HOST || '0.0.0.0'),
+        TZ: String(process.env.TZ || 'Asia/Kolkata'),
+        SESSION_SECRET: us.sessionSecret || process.env.SESSION_SECRET || '',
+        DEFAULT_ADMIN_USER: process.env.DEFAULT_ADMIN_USER || ((us.users && us.users[0] && us.users[0].username) || 'admin'),
+        DEFAULT_ADMIN_DISPLAY: process.env.DEFAULT_ADMIN_DISPLAY || ((us.users && us.users[0] && us.users[0].displayName) || 'Admin'),
+        GOOGLE_DRIVE_API_KEY: process.env.GOOGLE_DRIVE_API_KEY || '',
+        STUDIO_AUTH_DISABLED: String(process.env.STUDIO_AUTH_DISABLED || '0'),
+        DEFAULT_SPONSOR_PAGE: process.env.DEFAULT_SPONSOR_PAGE || '704124499656040',
+        DEFAULT_DEST_URL: process.env.DEFAULT_DEST_URL || DEFAULT_LINK,
+        DRIVE_ROOT_AT: process.env.DRIVE_ROOT_AT || '',
+        DRIVE_ROOT_MT: process.env.DRIVE_ROOT_MT || '',
+        META_API_VERSION: String(process.env.META_API_VERSION || 'v22.0'),
+        META_ACCOUNTS_JSON: JSON.stringify(st.accounts || {}),
+        KNOWN_ACCOUNT_PIXELS_JSON: JSON.stringify(st.pixelsByAccount || {}),
+        VALUE_RULE_CACHE_JSON: JSON.stringify(st.valueRulesByAccount || {}),
+        DEFAULT_AD_COPIES_JSON: JSON.stringify(st.adCopies || {}),
+        CUSTOM_LOCATIONS_JSON: JSON.stringify(st.locations || []),
+        CUSTOM_IG_PRESETS_JSON: JSON.stringify(st.igPresets || []),
+        RULES_CONFIG_JSON: JSON.stringify(rs.config || {}),
+        HOURLY_BUDGET_CONFIG_JSON: JSON.stringify(rs.hourlyBudgetConfig || []),
+        RULES_SCHEDULES_JSON: JSON.stringify(rs.schedules || {}),
+        USERS_BOOTSTRAP_JSON: JSON.stringify({
+          sessionSecret: us.sessionSecret,
+          adminPinHash: us.adminPinHash,
+          isDefaultSetup: !!us.isDefaultSetup,
+          users: us.users || []
+        })
+      };
+      return sendJson(res, 200, { ok: true, railwayEnv: payload });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/admin/backup') {
+      if (!requireAdmin()) return;
+      const st = loadStore();
+      const rs = loadRulesStore();
+      const us = loadUsersStore();
+      return sendJson(res, 200, {
+        ok: true,
+        exportedAt: new Date().toISOString(),
+        store: st,
+        rules: rs,
+        users: us
+      });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/admin/restore') {
+      if (!requireAdmin()) return;
+      const body = await readJsonBody(req);
+      if (body.store && typeof body.store === 'object') saveStore(body.store);
+      if (body.rules && typeof body.rules === 'object') saveRulesStore(body.rules);
+      if (body.users && typeof body.users === 'object' && Array.isArray(body.users.users)) saveUsersStore(body.users);
+      appendTeamActivity({ user: session.displayName, module: 'Admin Backup', account: 'ALL', summary: 'Restored saved accounts, URLs, rules & team credentials' });
+      return sendJson(res, 200, { ok: true });
+    }
+
     if (req.method === 'POST' && pathname === '/api/rules/stop') {
       return sendJson(res, 200, requestRulesStop());
     }
@@ -1929,5 +1994,5 @@ server.listen(PORT, HOST, () => {
   startRulesScheduler(broadcast);
   console.log(`\n🚀 Meta Unified Studio running at: http://localhost:${PORT}`);
   console.log(`   Multi-user Locks, Per-Account API Counter & Rules Auto-Pilot active.`);
-  console.log(`   Credentials & Ad Account configs are loaded from .env (see .env.example).\n`);
+  console.log(`   Storage DATA_DIR: ${DATA_DIR} (${USING_EXTERNAL_VOLUME ? 'Persistent Volume' : 'Local ./data'})\n`);
 });
