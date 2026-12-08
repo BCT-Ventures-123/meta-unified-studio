@@ -436,7 +436,6 @@
                   <div>
                     <label class="block text-xs font-semibold text-slate-700 mb-1">Partnership</label>
                     <select id="fPartnership" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs outline-none">
-                      <option value="Auto">Auto (Policy)</option>
                       <option value="ON">ON (Sponsor Partnership)</option>
                       <option value="OFF">OFF (Direct Own Page)</option>
                     </select>
@@ -597,8 +596,8 @@
                     <div>
                       <label class="block font-semibold text-slate-700 mb-1">Partnership</label>
                       <select id="aslPartnership" class="w-full rounded-xl border border-slate-300 bg-white px-2 py-1.5">
-                        <option value="Auto">Auto (Policy)</option>
-                        <option value="ON">ON (Sponsor)</option>
+                        <option value="CONFIG" selected>Follow Account Config (ON / OFF)</option>
+                        <option value="ON">ON (Config Permitting)</option>
                         <option value="OFF">OFF (Own Page)</option>
                       </select>
                     </div>
@@ -939,14 +938,9 @@
                 <span>Target Live Ads</span>
                 <input id="pusherTargetAds" type="number" value="6" min="1" max="15" class="w-14 rounded-lg border border-slate-300 px-2 py-1 text-xs font-semibold" />
               </label>
-              <label class="inline-flex items-center gap-1 text-xs text-slate-600" title="Follows each Account's Partnership config (ON = Partnership Ad ON, OFF = Own Page Only)">
-                <span>Push Identity</span>
-                <select id="pusherPartnershipMode" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-semibold">
-                  <option value="config" selected>Account Config (ON = Partnership, OFF = Own)</option>
-                  <option value="block">Force Own Page Only (Block)</option>
-                  <option value="template">Template Only</option>
-                </select>
-              </label>
+              <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700" title="Follows each Account's Partnership Config toggle (ON / OFF)">
+                Partnership: Account Config (ON / OFF)
+              </span>
               <button onclick="runPusherScan()" id="btnPusherScan" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 transition">
                 <i data-lucide="scan-line" class="w-3.5 h-3.5"></i>
                 <span>Scan Short Ad Sets</span>
@@ -1982,9 +1976,8 @@
         <div>
           <label class="block font-semibold mb-1">Partnership Config (Relaunch &amp; Pusher)</label>
           <select id="accPartner" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-semibold">
-            <option value="always_on">ON — Partnership Ad ON (Single Ad)</option>
+            <option value="always_on">ON — Partnership Ad ON</option>
             <option value="off">OFF — Own FB / IG Account Only</option>
-            <option value="auto">Auto (Match Existing Template)</option>
           </select>
         </div>
         <div><label class="block font-semibold mb-1">Partner Sponsor Page ID</label><input id="accSponsor" type="text" placeholder="Optional sponsor page ID" class="w-full rounded-xl border border-slate-300 px-3 py-2" /></div>

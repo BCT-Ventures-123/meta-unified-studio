@@ -1308,12 +1308,14 @@ const server = http.createServer(async (req, res) => {
       if (/^MA[12]$/i.test(name)) partnerPolicy = 'always_on';
       else if (/^FA/i.test(name)) partnerPolicy = false;
 
-      let resolvedPartner = existing.partner !== undefined ? existing.partner : partnerPolicy;
+      let resolvedPartner = (existing.partner === true || /^(always_on|on|true|1)$/i.test(String(existing.partner || '').trim()))
+        ? 'always_on'
+        : false;
       if (body.partner !== undefined) {
         const pv = String(body.partner).trim().toLowerCase();
-        if (body.partner === true || pv === 'on' || pv === 'always_on' || pv === 'true') resolvedPartner = 'always_on';
-        else if (body.partner === false || pv === 'off' || pv === 'false') resolvedPartner = false;
-        else if (pv === 'auto') resolvedPartner = 'auto';
+        resolvedPartner = (body.partner === true || pv === 'on' || pv === 'always_on' || pv === 'true' || pv === '1')
+          ? 'always_on'
+          : false;
       }
 
       st.accounts[name] = {
@@ -1353,12 +1355,12 @@ const server = http.createServer(async (req, res) => {
       const name = String(body.name || '').trim().toUpperCase();
       if (!name || !st.accounts[name]) return sendJson(res, 404, { ok: false, error: `Account "${name}" not found.` });
       const pv = String(body.partner ?? '').trim().toLowerCase();
-      if (body.partner === true || pv === 'on' || pv === 'always_on' || pv === 'true') st.accounts[name].partner = 'always_on';
-      else if (body.partner === false || pv === 'off' || pv === 'false') st.accounts[name].partner = false;
-      else st.accounts[name].partner = 'auto';
+      st.accounts[name].partner = (body.partner === true || pv === 'on' || pv === 'always_on' || pv === 'true' || pv === '1')
+        ? 'always_on'
+        : false;
       saveStore(st);
       const acct = getAccountPublicList().find(a => a.name === name);
-      appendTeamActivity({ user: session.displayName, module: 'Accounts', account: name, summary: `Set Partnership -> ${st.accounts[name].partner === 'always_on' ? 'ON (Sponsor Partnership)' : (st.accounts[name].partner === false ? 'OFF (Own Only)' : 'Auto')}` });
+      appendTeamActivity({ user: session.displayName, module: 'Accounts', account: name, summary: `Set Partnership -> ${st.accounts[name].partner === 'always_on' ? 'ON' : 'OFF'}` });
       return sendJson(res, 200, { ok: true, account: acct, accounts: getAccountPublicList() });
     }
 

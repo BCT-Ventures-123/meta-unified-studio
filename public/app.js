@@ -834,25 +834,18 @@ async function stopMyActiveJobs() {
 function syncPartnershipControlForAccount(acct, preferredVal = null) {
   const pSel = document.getElementById('fPartnership');
   if (!pSel || !acct) return;
-  const noPartner = acct.partner === false;
+  const isConfigOn = (acct.partner === true || acct.partner === 'always_on' || String(acct.partner || '').toLowerCase() === 'on');
   const optOn = Array.from(pSel.options).find(o => o.value === 'ON');
-  const optAuto = Array.from(pSel.options).find(o => o.value === 'Auto');
   if (optOn) {
-    optOn.disabled = noPartner;
-    optOn.textContent = noPartner ? 'ON (No Partner Permission)' : 'ON (Sponsor Partnership)';
+    optOn.disabled = !isConfigOn;
+    optOn.textContent = isConfigOn ? 'ON (Sponsor Partnership)' : 'ON (OFF in Account Config)';
   }
-  if (optAuto) {
-    optAuto.textContent = noPartner
-      ? 'Auto (OFF — Direct Only)'
-      : (acct.partner === 'always_on' ? 'Auto (ON — Sponsor)' : 'Auto (Policy)');
-  }
-  const normalizedPref = preferredVal === 'BOTH' ? 'ON' : preferredVal;
-  if (noPartner) {
+  if (!isConfigOn) {
     pSel.value = 'OFF';
-  } else if (normalizedPref && ['Auto', 'ON', 'OFF'].includes(normalizedPref)) {
-    pSel.value = normalizedPref;
-  } else if (STATE.lastBuilderAccount !== acct.name) {
-    pSel.value = 'Auto';
+  } else if (preferredVal === 'OFF') {
+    pSel.value = 'OFF';
+  } else {
+    pSel.value = 'ON';
   }
   STATE.lastBuilderAccount = acct.name;
 }
@@ -860,7 +853,8 @@ function syncPartnershipControlForAccount(acct, preferredVal = null) {
 function onBuilderAccountChange() {
   const acct = STATE.accountMap[document.getElementById('fAccount').value];
   if (!acct) return;
-  const partnerLbl = acct.partner === false ? 'Direct Own Page' : (acct.partner === 'always_on' ? 'Sponsor Auto-ON' : 'Partnership Auto');
+  const isConfigOn = (acct.partner === true || acct.partner === 'always_on' || String(acct.partner || '').toLowerCase() === 'on');
+  const partnerLbl = isConfigOn ? 'Partnership ON' : 'Partnership OFF (Direct)';
   document.getElementById('fAccountPixelHint').textContent = `Page: ${acct.page || 'Auto'} · Pixel: ${acct.pixel || 'Auto'} · ${partnerLbl}`;
   const keepDupUrl = !!(STATE.duplicatingMode && document.getElementById('fDupKeepUrl')?.checked);
   if (!STATE.editingQueueId) {
@@ -1343,7 +1337,7 @@ function buildQueueItemFromBuilder() {
     bid: parseFloat(document.getElementById('fBid').value) || 0,
     attribution: document.getElementById('fAttribution').value,
     valueRule: document.getElementById('fValueRule').value,
-    partnership: (STATE.accountMap[document.getElementById('fAccount').value]?.partner === false) ? 'OFF' : document.getElementById('fPartnership').value,
+    partnership: ((acct => acct && (acct.partner === true || acct.partner === 'always_on' || String(acct.partner || '').toLowerCase() === 'on'))(STATE.accountMap[document.getElementById('fAccount').value])) ? document.getElementById('fPartnership').value : 'OFF',
     placements: document.getElementById('fPlacements').value,
     gender: document.getElementById('fGender').value,
     ageMin: parseInt(document.getElementById('fAgeMin').value, 10) || 24,
@@ -3396,13 +3390,10 @@ function updatePusherSelect(uid, checked) {
 async function applyPusherSelected() {
   const items = STATE.pusherRows.filter(r => r.selected && r.canPush);
   if (!items.length) return showErrorBanner('Select at least one ready ad set to top up.');
-  const partnershipMode = document.getElementById('pusherPartnershipMode')?.value || 'config';
-  const modeLabel = partnershipMode === 'config'
-    ? 'Account Config (ON = Partnership, OFF = Own)'
-    : (partnershipMode === 'block' ? 'Own Page Only — Partnership Blocked' : 'Template Mode');
+  const modeLabel = 'Account Config (ON / OFF)';
   await withBusyAction('pusher_apply', `Starting Ad Pusher (${items.length} Ad Sets)...`, `Uploading unused Drive creatives (${modeLabel}).`, 'btnPusherApply', async () => {
     try {
-      const res = await api('/api/pusher/apply', { method: 'POST', body: JSON.stringify({ items, partnershipMode }) });
+      const res = await api('/api/pusher/apply', { method: 'POST', body: JSON.stringify({ items, partnershipMode: 'config' }) });
       STATE.activePusherJobId = (res && res.jobId) || null;
       appendLog(`Started Ad Pusher top-up for ${items.length} ad set(s) [${modeLabel}]...`, 'info');
       showLiveBanner(15, `Pushing top-up ads to ${items.length} ad set(s)...`);
@@ -4200,11 +4191,11 @@ function renderAccountsGrid() {
       ? 'bg-emerald-100 text-emerald-700'
       : (h ? 'bg-rose-100 text-rose-700' : 'bg-slate-100 text-slate-600');
     const badgeTxt = h ? (h.ok ? (h.accountStatus || 'ACTIVE') : (h.status || 'ERROR')) : 'Unchecked';
-    const partnerState = (a.partner === 'always_on' || a.partner === true) ? 'always_on' : (a.partner === false ? 'off' : 'auto');
-    const pBadgeCls = partnerState === 'always_on'
+    const partnerOn = (a.partner === 'always_on' || a.partner === true || String(a.partner || '').toLowerCase() === 'on');
+    const pBadgeCls = partnerOn
       ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
-      : (partnerState === 'off' ? 'bg-slate-100 border-slate-300 text-slate-700' : 'bg-indigo-50 border-indigo-200 text-indigo-700');
-    const pBadgeTxt = partnerState === 'always_on' ? 'Partnership ON (Sponsor)' : (partnerState === 'off' ? 'Partnership OFF (Own Only)' : 'Partnership Auto');
+      : 'bg-slate-100 border-slate-300 text-slate-600';
+    const pBadgeTxt = partnerOn ? 'Partnership ON' : 'Partnership OFF';
     return `
       <div class="rounded-2xl border border-slate-200 p-4 space-y-2 text-xs">
         <div class="flex items-center justify-between">
@@ -4216,11 +4207,11 @@ function renderAccountsGrid() {
         <p class="text-[11px] text-slate-400 truncate">Token: ${esc(a.tokenPreview || 'Missing')}</p>
         <div class="flex items-center justify-between gap-2 pt-0.5">
           <span class="px-2 py-0.5 rounded-md border text-[10px] font-bold ${pBadgeCls}">${esc(pBadgeTxt)}</span>
-          <select onchange="toggleAccountPartner('${esc(a.name)}', this.value)" class="rounded-md border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold admin-lockable" title="Partnership Setting for Relaunch & Pusher">
-            <option value="always_on" ${partnerState === 'always_on' ? 'selected' : ''}>ON (Sponsor)</option>
-            <option value="off" ${partnerState === 'off' ? 'selected' : ''}>OFF (Own Only)</option>
-            <option value="auto" ${partnerState === 'auto' ? 'selected' : ''}>Auto</option>
-          </select>
+          <label class="inline-flex items-center gap-1.5 cursor-pointer select-none" title="Partnership Ad ON/OFF across Launch, Ad Pusher &amp; Relaunch">
+            <span class="text-[10px] font-bold ${partnerOn ? 'text-[#1877F2]' : 'text-slate-400'}">${partnerOn ? 'ON' : 'OFF'}</span>
+            <input type="checkbox" ${partnerOn ? 'checked' : ''} onchange="toggleAccountPartner('${esc(a.name)}', this.checked ? 'always_on' : 'off')" class="sr-only peer admin-lockable" />
+            <div class="relative w-9 h-5 bg-slate-300 peer-checked:bg-[#1877F2] peer-disabled:opacity-50 peer-disabled:cursor-not-allowed rounded-full transition-colors after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-4"></div>
+          </label>
         </div>
         ${h && !h.ok && h.message ? `<p class="text-[11px] text-rose-600 font-medium break-words">${esc(h.message)}</p>` : ''}
         <div class="flex gap-2 pt-1">
@@ -4243,8 +4234,8 @@ async function toggleAccountPartner(name, partner) {
       await refreshBootstrapQuiet();
       renderAccountsGrid();
     }
-    const lbl = partner === 'always_on' ? 'ON (Sponsor Partnership)' : (partner === 'off' ? 'OFF (Own FB/IG Only)' : 'Auto');
-    showToast(`${name} Partnership set to ${lbl}.`, 'success');
+    const isOn = (partner === 'always_on' || partner === true || String(partner || '').toLowerCase() === 'on');
+    showToast(`${name} Partnership set to ${isOn ? 'ON' : 'OFF'}.`, 'success');
   } catch (e) { showErrorBanner(e.message); }
 }
 
@@ -4319,7 +4310,7 @@ function openEditAccountModal(name) {
   document.getElementById('accIg').value = a.ig;
   document.getElementById('accPixel').value = a.pixel;
   document.getElementById('accRealConv').value = a.realConv || 'real purchase';
-  document.getElementById('accPartner').value = (a.partner === 'always_on' || a.partner === true) ? 'always_on' : (a.partner === false ? 'off' : 'auto');
+  document.getElementById('accPartner').value = (a.partner === 'always_on' || a.partner === true) ? 'always_on' : 'off';
   document.getElementById('accSponsor').value = a.partnerSponsor || '';
   document.getElementById('accDestUrl').value = a.destUrl || '';
   document.getElementById('accToken').value = '';
@@ -4340,7 +4331,7 @@ async function saveNewAccountFromModal() {
           ig: document.getElementById('accIg').value,
           pixel: document.getElementById('accPixel').value,
           realConv: document.getElementById('accRealConv').value,
-          partner: document.getElementById('accPartner')?.value || 'auto',
+          partner: document.getElementById('accPartner')?.value || 'off',
           partnerSponsor: document.getElementById('accSponsor')?.value || '',
           destUrl: document.getElementById('accDestUrl').value,
           token: document.getElementById('accToken').value
