@@ -23,6 +23,44 @@
     .thin-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
     .thin-scroll::-webkit-scrollbar-track { background: #F1F5F9; }
     .thin-scroll::-webkit-scrollbar-thumb { background: #CBD5E1; border-radius: 9999px; }
+
+    /* Mobile Responsive Polish */
+    @media (max-width: 640px) {
+      header .mode-nav-scroll { flex-wrap: nowrap !important; overflow-x: auto; -webkit-overflow-scrolling: touch; max-width: 100%; }
+      header .mode-btn { white-space: nowrap; flex-shrink: 0; padding: 0.375rem 0.625rem; font-size: 11px; }
+      table { font-size: 11px; }
+      th, td { padding: 0.45rem 0.5rem !important; }
+      [id^="modal"] > div { max-width: 96vw !important; max-height: 92vh; overflow-y: auto; }
+    }
+
+    /* Clean Studio Dark Mode */
+    html.dark body { background-color: #0B1120; color: #E2E8F0; }
+    html.dark .thin-scroll::-webkit-scrollbar-track { background: #0F172A; }
+    html.dark .thin-scroll::-webkit-scrollbar-thumb { background: #334155; }
+    html.dark header { background-color: rgba(15, 23, 42, 0.95) !important; border-color: #1E293B !important; }
+    html.dark .bg-white, html.dark .bg-white\/95 { background-color: #111827 !important; color: #E2E8F0; }
+    html.dark .bg-slate-50, html.dark .bg-slate-50\/70 { background-color: #0F172A !important; }
+    html.dark .bg-slate-100 { background-color: #1E293B !important; color: #E2E8F0; }
+    html.dark .bg-slate-200 { background-color: #334155 !important; color: #F1F5F9; }
+    html.dark .border-slate-100, html.dark .border-slate-200, html.dark .border-slate-300 { border-color: #273449 !important; }
+    html.dark .divide-slate-100 > :not([hidden]) ~ :not([hidden]),
+    html.dark .divide-slate-200 > :not([hidden]) ~ :not([hidden]) { border-color: #1E293B !important; }
+    html.dark .text-slate-900, html.dark .text-slate-800 { color: #F1F5F9 !important; }
+    html.dark .text-slate-700, html.dark .text-slate-600 { color: #CBD5E1 !important; }
+    html.dark .text-slate-500, html.dark .text-slate-400 { color: #94A3B8 !important; }
+    html.dark input:not([type="checkbox"]):not([type="radio"]),
+    html.dark select,
+    html.dark textarea { background-color: #0F172A !important; color: #F1F5F9 !important; border-color: #334155 !important; }
+    html.dark .hover\:bg-slate-50:hover, html.dark .hover\:bg-slate-100:hover, html.dark .hover\:bg-white:hover { background-color: #1E293B !important; }
+    html.dark .bg-indigo-50, html.dark .bg-indigo-50\/70, html.dark .bg-indigo-50\/40 { background-color: rgba(49, 46, 129, 0.35) !important; }
+    html.dark .text-indigo-950, html.dark .text-indigo-900, html.dark .text-indigo-700 { color: #C7D2FE !important; }
+    html.dark .bg-emerald-50 { background-color: rgba(6, 78, 59, 0.35) !important; }
+    html.dark .text-emerald-800, html.dark .text-emerald-700 { color: #6EE7B7 !important; }
+    html.dark .bg-rose-50, html.dark .bg-rose-50\/40 { background-color: rgba(136, 19, 55, 0.32) !important; }
+    html.dark .text-rose-800, html.dark .text-rose-700 { color: #FDA4AF !important; }
+    html.dark .bg-amber-50 { background-color: rgba(120, 53, 15, 0.35) !important; }
+    html.dark .text-amber-900, html.dark .text-amber-800, html.dark .text-amber-700 { color: #FCD34D !important; }
+    html.dark .bg-violet-50\/60 { background-color: rgba(76, 29, 149, 0.3) !important; }
   </style>
 </head>
 <body class="min-h-screen flex flex-col">
@@ -87,7 +125,7 @@
           </div>
 
           <!-- 4 CLEAR MODE PILLS -->
-          <nav class="flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200 flex-wrap">
+          <nav class="mode-nav-scroll flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200 flex-wrap">
             <button onclick="switchMode('launch')" id="modeBtn-launch" class="mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition">
               <i data-lucide="rocket" class="w-3.5 h-3.5 text-[#1877F2]"></i>
               <span>Launch</span>
@@ -116,8 +154,12 @@
             </button>
           </nav>
 
-          <!-- RIGHT CONTROLS: ACTIVITY LOGS + SETTINGS + USER/ADMIN LOCK -->
-          <div class="flex items-center gap-2 flex-wrap">
+          <!-- RIGHT CONTROLS: THEME + ACTIVITY LOGS + SETTINGS + USER/ADMIN LOCK -->
+          <div class="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+            <button onclick="toggleThemeMode()" id="btnThemeToggle" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 transition" title="Toggle Dark / Light Mode">
+              <span id="themeToggleIcon">🌙</span>
+              <span class="hidden sm:inline" id="themeToggleText">Dark</span>
+            </button>
             <button onclick="toggleActivityDrawer()" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 transition">
               <i data-lucide="terminal" class="w-3.5 h-3.5"></i>
               <span>Logs</span>
@@ -1292,7 +1334,7 @@
           </div>
 
           <!-- 4 Auto-Pilot Toggles (Admin Locked if operator) -->
-          <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
             <div class="rounded-xl border border-slate-200 bg-slate-50 p-3 flex items-center justify-between gap-2">
               <div>
                 <p class="text-xs font-bold text-slate-900">Auto-Apply Pause/Unpause</p>
@@ -1306,7 +1348,7 @@
             <div class="rounded-xl border border-slate-200 bg-slate-50 p-3 flex items-center justify-between gap-2">
               <div>
                 <p class="text-xs font-bold text-slate-900">Budget Auto-Raise</p>
-                <p id="budgetAutoMeta" class="text-[11px] text-slate-500">3h cooldown · +10%</p>
+                <p id="budgetAutoMeta" class="text-[11px] text-slate-500">₹300/order · 3h gap · +10%</p>
               </div>
               <div class="flex items-center gap-1.5">
                 <button onclick="triggerBudgetJob(false)" class="px-2 py-1 rounded-lg text-[11px] font-semibold bg-white border border-slate-300 hover:bg-slate-100">Dry</button>
@@ -1321,6 +1363,16 @@
               <div class="flex items-center gap-1.5">
                 <button onclick="triggerNightlyJob(false)" class="px-2 py-1 rounded-lg text-[11px] font-semibold bg-white border border-slate-300 hover:bg-slate-100">Dry</button>
                 <button onclick="toggleRulesSchedule('nightlyCut')" id="btnToggleNightlyCut" class="px-3 py-1 rounded-lg text-xs font-bold bg-slate-200 text-slate-700 admin-lockable">OFF</button>
+              </div>
+            </div>
+            <div class="rounded-xl border border-amber-200 bg-amber-50/70 p-3 flex items-center justify-between gap-2">
+              <div>
+                <p class="text-xs font-bold text-slate-900">Manual Sales Cut</p>
+                <p class="text-[11px] text-slate-600">0/1→₹300 · 2→₹600 · +₹300/ord</p>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <button onclick="triggerSalesCutJob(false)" class="px-2 py-1 rounded-lg text-[11px] font-semibold bg-white border border-slate-300 hover:bg-slate-100">Dry</button>
+                <button onclick="triggerSalesCutJob(true)" class="px-2.5 py-1 rounded-lg text-xs font-bold bg-amber-600 text-white hover:bg-amber-700 admin-lockable">Cut Now</button>
               </div>
             </div>
             <div class="rounded-xl border border-violet-200 bg-violet-50/60 p-3 flex items-center justify-between gap-2">
@@ -2114,7 +2166,7 @@
         <button onclick="closeModal('modalTopAdSetsDeploy')" class="p-1 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
       </div>
       <p id="topAdSetsDeploySub" class="text-[11px] text-slate-600"></p>
-      <div class="grid grid-cols-3 gap-2">
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
         <div>
           <label class="block font-semibold text-indigo-900 mb-1">Max Active Ad Sets / Camp</label>
           <input id="topAdSetsMaxPerCamp" type="number" value="10" min="1" max="20" oninput="renderTopAdSetsDeployCampaigns()" class="w-full rounded-lg border border-indigo-300 bg-indigo-50/40 px-2.5 py-1.5 font-bold text-indigo-900" />
@@ -2128,10 +2180,17 @@
           <input id="topAdSetsBid" type="number" min="0" step="5" placeholder="Inherit" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold" />
         </div>
       </div>
-      <div class="grid grid-cols-12 gap-2 items-center">
-        <select id="topAdSetsTgtAcctFilter" onchange="renderTopAdSetsDeployCampaigns()" class="col-span-4 rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-semibold"></select>
-        <input id="topAdSetsTgtSearch" type="text" oninput="renderTopAdSetsDeployCampaigns()" placeholder="Multi-search campaigns (e.g. APTS, MH)..." class="col-span-6 rounded-lg border border-slate-300 px-2.5 py-1.5" />
-        <button type="button" onclick="toggleTopAdSetsDeployAllVisible()" class="col-span-2 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Select All</button>
+      <div class="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-indigo-50/60 border border-indigo-200 text-[11px]">
+        <span id="topAdSetsLangPolicySummary" class="text-indigo-900 font-semibold">State ↔ Language Rule ON (Native per state · South + English · UP/Bihar + Bhojpuri · MH + Hindi/Eng/Marathi)</span>
+        <label class="inline-flex items-center gap-1.5 font-semibold text-slate-700 cursor-pointer shrink-0">
+          <input type="checkbox" id="topAdSetsIgnoreLangLock" onchange="renderTopAdSetsDeployCampaigns()" class="rounded border-slate-300" />
+          <span>Override Lock</span>
+        </label>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+        <select id="topAdSetsTgtAcctFilter" onchange="renderTopAdSetsDeployCampaigns()" class="sm:col-span-4 rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-semibold"></select>
+        <input id="topAdSetsTgtSearch" type="text" oninput="renderTopAdSetsDeployCampaigns()" placeholder="Multi-search campaigns (e.g. APTS, MH)..." class="sm:col-span-6 rounded-lg border border-slate-300 px-2.5 py-1.5" />
+        <button type="button" onclick="toggleTopAdSetsDeployAllVisible()" class="sm:col-span-2 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Select All</button>
       </div>
       <div id="topAdSetsDeployCampList" class="space-y-1 max-h-64 overflow-y-auto thin-scroll border border-slate-200 rounded-xl p-2 bg-slate-50"></div>
       <div class="flex justify-end gap-2 pt-1">

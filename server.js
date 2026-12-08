@@ -10,6 +10,7 @@ loadDotEnv();
 
 const {
   LOCATION_PRESETS,
+  STATE_ALLOWED_LANGS,
   DEFAULT_LINK,
   DEFAULT_SPONSOR_PAGE,
   makeLocationSlug,
@@ -67,6 +68,7 @@ const {
   applySelectedSuggestions,
   runBudgetJob,
   runNightlyBudgetJob,
+  runSalesBudgetCutJob,
   refreshStateDashboard,
   listCustomConversions,
   resetStoredRulesState,
@@ -219,6 +221,7 @@ async function buildBootstrapPayload(session) {
     attributions: ['7-1-1', '1-1-1'],
     placements: ['Feed + Story + Reels (Dominant)', 'Feed + Reels', 'Feed Only', 'Automatic (Advantage+)'],
     partnerships: ['Auto', 'ON', 'OFF'],
+    stateAllowedLangs: STATE_ALLOWED_LANGS,
     stagedQueue: st.stagedQueue || [],
     launchHistory: (st.launchHistory || []).slice(-25).reverse(),
     teamActivity: (st.teamActivity || []).slice(0, 40)
@@ -1541,6 +1544,7 @@ const server = http.createServer(async (req, res) => {
         budgetRs: body.budgetRs ? parseFloat(body.budgetRs) : null,
         bidRs: body.bidRs ? parseFloat(body.bidRs) : null,
         launchStatus: body.launchStatus === 'PAUSED' ? 'PAUSED' : 'ACTIVE',
+        ignoreLangLock: !!body.ignoreLangLock,
         userName: session.displayName,
         jobId: job.jobId,
         onProgress: msg => {
@@ -1845,6 +1849,22 @@ const server = http.createServer(async (req, res) => {
       if (st.isRulesRunning) return sendJson(res, 409, { ok: false, error: `Already running: ${st.currentTaskName}` });
       sendJson(res, 202, { ok: true, started: true });
       runNightlyBudgetJob({ apply: true, source: `manual:${session.displayName}` }).catch(err => broadcast('rules_done', { ok: false, error: err.message }));
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/rules/sales-cut/dry-run') {
+      const st = getRulesStatePayload();
+      if (st.isRulesRunning) return sendJson(res, 409, { ok: false, error: `Already running: ${st.currentTaskName}` });
+      sendJson(res, 202, { ok: true, started: true });
+      runSalesBudgetCutJob({ apply: false, source: `manual:${session.displayName}` }).catch(err => broadcast('rules_done', { ok: false, error: err.message }));
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/rules/sales-cut/apply') {
+      const st = getRulesStatePayload();
+      if (st.isRulesRunning) return sendJson(res, 409, { ok: false, error: `Already running: ${st.currentTaskName}` });
+      sendJson(res, 202, { ok: true, started: true });
+      runSalesBudgetCutJob({ apply: true, source: `manual:${session.displayName}` }).catch(err => broadcast('rules_done', { ok: false, error: err.message }));
       return;
     }
 
