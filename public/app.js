@@ -1516,9 +1516,22 @@ function getVisibleQueue() {
   return STATE.queue;
 }
 
+function isQueueItemResumable(q) {
+  if (!q || q.status === 'published' || q.status === 'launching') return false;
+  if (['warning', 'error', 'stopped'].includes(q.status)) return true;
+  return !!(q.launchCheckpoint && q.launchCheckpoint.campaignId && !q.launchCheckpoint.completed);
+}
+
 function renderQueue() {
   const wrap = document.getElementById('stagingQueueContainer');
   const list = getVisibleQueue();
+  const resumableList = list.filter(isQueueItemResumable);
+  const resumeAllBtn = document.getElementById('btnResumeAllInterrupted');
+  const resumeAllCount = document.getElementById('resumeAllCount');
+  if (resumeAllBtn && resumeAllCount) {
+    resumeAllCount.textContent = String(resumableList.length);
+    resumeAllBtn.classList.toggle('hidden', resumableList.length === 0);
+  }
   if (!list.length) {
     wrap.innerHTML = `<div class="p-8 text-center text-xs text-slate-400">No campaigns staged in ${STATE.queueScope === 'mine' ? 'your queue' : 'team queue'} yet.</div>`;
     return;
@@ -1526,10 +1539,14 @@ function renderQueue() {
   wrap.innerHTML = list.map(q => {
     const stColor = q.status === 'published' ? 'bg-emerald-100 text-emerald-800'
       : q.status === 'error' ? 'bg-rose-100 text-rose-800'
-      : q.status === 'warning' ? 'bg-amber-100 text-amber-800'
+      : (q.status === 'warning' || q.status === 'stopped') ? 'bg-amber-100 text-amber-800'
       : q.status === 'launching' ? 'bg-blue-100 text-blue-800'
       : q.status === 'validated' ? 'bg-emerald-50 text-emerald-700'
       : 'bg-slate-100 text-slate-700';
+    const cp = q.launchCheckpoint;
+    const cpDone = cp && Array.isArray(cp.completedAdsets) ? cp.completedAdsets.length : 0;
+    const cpTot = (cp && cp.totalAdsets) ? cp.totalAdsets : (q.adsets || []).length;
+    const canContinue = isQueueItemResumable(q);
     return `
       <div class="rounded-xl border border-slate-200 p-3.5 space-y-2 hover:border-slate-300 transition">
         <div class="flex items-start justify-between gap-2">
@@ -1543,12 +1560,14 @@ function renderQueue() {
                 ${q.owner ? `<span class="text-[10px] text-slate-400">by ${esc(q.owner)}</span>` : ''}
               </div>
               <p class="text-[11px] text-slate-500 mt-1">${q.budgetMode} ₹${q.budget}/day · ${q.bidStrategy}${q.bid ? ` ₹${q.bid}` : ''} · ${(q.adsets || []).length} ad set(s)</p>
+              ${cp && cp.campaignId && !cp.completed ? `<p class="text-[11px] text-amber-700 font-medium mt-1">Checkpoint: Camp <code>${esc(cp.campaignId)}</code> · ${cpDone}/${cpTot} Ad Set(s) saved${cp.activeAdset && cp.activeAdset.asName ? ` · Interrupted in "${esc(cp.activeAdset.asName)}" (auto-deletes partial set &amp; restarts cleanly)` : ''}</p>` : ''}
               ${q.validation && q.validation.errors && q.validation.errors.length ? `<p class="text-[11px] text-rose-600 mt-1">${esc(q.validation.errors.join(' | '))}</p>` : ''}
               ${q.validation && q.validation.warnings && q.validation.warnings.length ? `<p class="text-[11px] text-amber-700 mt-1">⚠ ${esc(q.validation.warnings.join(' | '))}</p>` : ''}
               ${q.result && q.result.adsManagerUrl ? `<a href="${esc(q.result.adsManagerUrl)}" target="_blank" class="inline-block text-[11px] font-semibold text-[#1877F2] hover:underline mt-1">Open in Ads Manager ↗</a>` : ''}
             </div>
           </label>
-          <div class="flex items-center gap-1 text-xs shrink-0">
+          <div class="flex items-center gap-1 text-xs shrink-0 flex-wrap justify-end">
+            ${canContinue ? `<button onclick="resumeQueueItems(['${esc(q.uid)}'])" class="px-2.5 py-1 rounded-lg bg-amber-500 text-white hover:bg-amber-600 font-semibold shadow-sm" title="Continue from last completed Ad Set (deletes any incomplete mid-way Ad Set automatically)">Continue</button>` : ''}
             <button onclick="duplicateQueueItem('${esc(q.uid)}')" class="px-2 py-1 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-semibold" title="Duplicate campaign details while keeping all Ad Sets">Dup</button>
             <button onclick="editQueueItem('${esc(q.uid)}')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Edit</button>
             <button onclick="removeQueueItem('${esc(q.uid)}')" class="px-2 py-1 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 font-semibold">✕</button>
@@ -1649,6 +1668,95 @@ async function confirmLaunchExecution() {
   const launchStatus = statusEl ? statusEl.value : 'ACTIVE';
   try {
     await api('/api/launch', { method: 'POST', body: JSON.stringify({ items, launchStatus }) });
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+async function resumeQueueItems(uids) {
+  if (!Array.isArray(uids) || !uids.length) return;
+  try {
+    await api('/api/launch/resume', { method: 'POST', body: JSON.stringify({ uids }) });
+    showToast(`Resuming ${uids.length} campaign(s) from saved checkpoint...`, 'info');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+async function resumeAllInterruptedQueue() {
+  const resumable = getVisibleQueue().filter(isQueueItemResumable);
+  if (!resumable.length) return showErrorBanner('No interrupted or paused campaigns to continue.');
+  await resumeQueueItems(resumable.map(q => q.uid));
+}
+
+let LAUNCH_LOGS_CACHE = [];
+
+async function openLaunchLogsModal() {
+  document.getElementById('modalLaunchLogs')?.classList.remove('hidden');
+  await refreshLaunchLogs(false);
+}
+
+async function refreshLaunchLogs(showFeedback = false) {
+  try {
+    const res = await api('/api/launch/logs');
+    LAUNCH_LOGS_CACHE = Array.isArray(res.logs) ? res.logs : [];
+    const sel = document.getElementById('launchLogAcctFilter');
+    if (sel) {
+      const prev = sel.value || 'ALL';
+      const accts = Array.from(new Set(LAUNCH_LOGS_CACHE.map(l => l.account).filter(Boolean))).sort();
+      sel.innerHTML = `<option value="ALL">All Accounts</option>` + accts.map(a => `<option value="${esc(a)}">${esc(a)}</option>`).join('');
+      if (accts.includes(prev)) sel.value = prev;
+    }
+    renderLaunchLogsModal();
+    if (showFeedback) showToast(`Loaded ${LAUNCH_LOGS_CACHE.length} Launch log(s).`, 'info');
+  } catch (e) {
+    showErrorBanner(e.message);
+  }
+}
+
+function renderLaunchLogsModal() {
+  const tbody = document.getElementById('launchLogsTableBody');
+  if (!tbody) return;
+  const acctF = document.getElementById('launchLogAcctFilter')?.value || 'ALL';
+  const q = String(document.getElementById('launchLogSearch')?.value || '').trim().toLowerCase();
+  const rows = (LAUNCH_LOGS_CACHE || []).filter(l => {
+    if (acctF !== 'ALL' && l.account !== acctF) return false;
+    if (q) {
+      const hay = `${l.account || ''} ${l.campaignName || ''} ${l.campaignId || ''} ${l.adsetName || ''} ${l.stage || ''} ${l.detail || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+  if (!rows.length) {
+    tbody.innerHTML = '<tr><td colspan="5" class="py-6 text-center text-slate-400">No launch checkpoint logs recorded yet.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = rows.map(l => {
+    const stCls = l.status === 'success' ? 'bg-emerald-100 text-emerald-800'
+      : l.status === 'error' ? 'bg-rose-100 text-rose-800'
+      : l.status === 'warning' ? 'bg-amber-100 text-amber-800'
+      : 'bg-blue-100 text-blue-800';
+    const dt = l.at ? new Date(l.at).toLocaleString('en-IN', { hour12: true }) : '';
+    return `
+      <tr class="hover:bg-slate-50 align-top">
+        <td class="py-2 pr-2 text-[11px] text-slate-500 whitespace-nowrap">${esc(dt)}</td>
+        <td class="py-2 pr-2 font-bold text-slate-900 whitespace-nowrap">${esc(l.account || '-')}</td>
+        <td class="py-2 pr-2 whitespace-nowrap"><span class="px-2 py-0.5 rounded-full text-[10px] font-semibold ${stCls}">${esc(l.stage || l.status || 'INFO')}</span></td>
+        <td class="py-2 pr-2 text-[11px]">
+          <div class="font-semibold text-slate-800">${esc(l.campaignName || '-')}</div>
+          ${l.adsetName ? `<div class="text-slate-500">${esc(l.adsetName)}</div>` : ''}
+          ${l.campaignId ? `<div class="text-[10px] text-slate-400">Camp: ${esc(l.campaignId)}${l.adsetId ? ` · Set: ${esc(l.adsetId)}` : ''}</div>` : ''}
+        </td>
+        <td class="py-2 text-[11px] text-slate-700">${esc(l.detail || '')}</td>
+      </tr>`;
+  }).join('');
+}
+
+async function clearLaunchLogsFromModal() {
+  if (!STATE.user || !STATE.user.adminUnlocked) {
+    return showErrorBanner('Admin unlock required to clear Launch Logs.');
+  }
+  try {
+    await api('/api/launch/logs', { method: 'DELETE' });
+    LAUNCH_LOGS_CACHE = [];
+    renderLaunchLogsModal();
+    showToast('Launch checkpoint logs cleared.', 'info');
   } catch (e) { showErrorBanner(e.message); }
 }
 

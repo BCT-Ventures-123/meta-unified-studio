@@ -58,7 +58,7 @@
     html.dark .text-emerald-800, html.dark .text-emerald-700 { color: #6EE7B7 !important; }
     html.dark .bg-rose-50, html.dark .bg-rose-50\/40 { background-color: rgba(136, 19, 55, 0.32) !important; }
     html.dark .text-rose-800, html.dark .text-rose-700 { color: #FDA4AF !important; }
-    html.dark .bg-amber-50 { background-color: rgba(120, 53, 15, 0.35) !important; }
+    html.dark .bg-amber-50, html.dark .bg-amber-100 { background-color: rgba(120, 53, 15, 0.42) !important; border-color: rgba(217, 119, 6, 0.45) !important; }
     html.dark .text-amber-900, html.dark .text-amber-800, html.dark .text-amber-700 { color: #FCD34D !important; }
     html.dark .bg-violet-50\/60 { background-color: rgba(76, 29, 149, 0.3) !important; }
   </style>
@@ -509,7 +509,9 @@
                     <button onclick="setQueueScope('team')" id="qScopeTeam" class="px-2.5 py-1 rounded-md text-slate-600">All Team</button>
                   </div>
                 </div>
-                <div class="flex items-center gap-2 text-xs">
+                <div class="flex flex-wrap items-center gap-2 text-xs">
+                  <button onclick="resumeAllInterruptedQueue()" id="btnResumeAllInterrupted" class="hidden font-semibold text-amber-800 bg-amber-100 hover:bg-amber-200 border border-amber-300 px-2.5 py-1 rounded-lg transition">Continue Interrupted (<span id="resumeAllCount">0</span>)</button>
+                  <button onclick="openLaunchLogsModal()" class="font-medium text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200/80 px-2.5 py-1 rounded-lg">Launch Logs</button>
                   <button onclick="toggleSelectAllQueue(true)" class="font-medium text-slate-600 hover:text-slate-900 px-2 py-1 rounded-lg hover:bg-slate-200/60">Select All</button>
                   <button onclick="toggleSelectAllQueue(false)" class="font-medium text-slate-600 hover:text-slate-900 px-2 py-1 rounded-lg hover:bg-slate-200/60">Unselect</button>
                   <button onclick="clearCompletedQueue()" class="font-medium text-rose-600 hover:text-rose-700 px-2 py-1 rounded-lg hover:bg-rose-50">Clear Published</button>
@@ -1930,6 +1932,40 @@
       <div class="flex justify-end gap-2">
         <button onclick="closeModal('modalConfirmLaunch')" class="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100">Cancel</button>
         <button onclick="confirmLaunchExecution()" class="px-4 py-2 rounded-xl text-xs font-semibold bg-[#1877F2] text-white">Launch Now</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="modalLaunchLogs" class="hidden fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+    <div class="w-full max-w-4xl bg-white rounded-2xl shadow-2xl border border-slate-200 p-5 space-y-3 max-h-[85vh] flex flex-col">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+        <div>
+          <h3 class="text-base font-bold text-slate-900">Launch Checkpoint &amp; Resume Logs</h3>
+          <p class="text-[11px] text-slate-500">Persistent tracker across restarts &amp; pauses (stored in launch-logs.json)</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          <select id="launchLogAcctFilter" onchange="renderLaunchLogsModal()" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold">
+            <option value="ALL">All Accounts</option>
+          </select>
+          <input id="launchLogSearch" type="text" oninput="renderLaunchLogsModal()" placeholder="Search campaign, adset..." class="w-44 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 outline-none focus:border-blue-500" />
+          <button onclick="refreshLaunchLogs(true)" class="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Refresh</button>
+          <button onclick="clearLaunchLogsFromModal()" class="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 font-semibold">Clear</button>
+          <button onclick="closeModal('modalLaunchLogs')" class="px-2.5 py-1.5 rounded-lg bg-slate-900 text-white font-semibold">Close</button>
+        </div>
+      </div>
+      <div class="overflow-y-auto thin-scroll flex-1">
+        <table class="w-full text-left border-collapse text-xs">
+          <thead>
+            <tr class="border-b border-slate-200 text-[10px] uppercase tracking-wider text-slate-500">
+              <th class="py-2 pr-2">Time</th>
+              <th class="py-2 pr-2">Acct</th>
+              <th class="py-2 pr-2">Stage</th>
+              <th class="py-2 pr-2">Campaign / Ad Set</th>
+              <th class="py-2">Detail</th>
+            </tr>
+          </thead>
+          <tbody id="launchLogsTableBody" class="divide-y divide-slate-100"></tbody>
+        </table>
       </div>
     </div>
   </div>

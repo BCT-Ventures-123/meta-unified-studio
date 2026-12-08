@@ -25,8 +25,12 @@ const {
   loadStore,
   saveStore,
   upsertQueueItem,
+  updateQueueItemPatch,
   deleteQueueItem,
   clearCompletedQueueItems,
+  loadLaunchLogs,
+  appendLaunchLog,
+  clearLaunchLogs,
   appendTeamActivity,
   getAccountPublicList,
   UPLOADS_DIR
@@ -50,10 +54,13 @@ const {
   resolveIGTargeting,
   resolveAccountPageId,
   resolveAdSetMediaGroups,
+  resolvePartnershipModes,
   runBoundedPool,
   freeAccountQuota,
   rollbackEmptyCampaign,
   rollbackEmptyAdSet,
+  deleteAdSetCompletely,
+  fetchCampaignResumeState,
   createCampaignShell,
   createAdSet,
   createAdsForAdSet,
@@ -350,15 +357,17 @@ async function handleValidateQueue(items, session) {
   return { ok: results.every(r => r.ok), results };
 }
 
-async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job) {
+async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, opts = {}) {
   const st = loadStore();
   const list = Array.isArray(items) ? items : [];
   const launchResults = [];
   const uploadCache = new Map();
+  uploadCache._mediaCache = new Map();
   const jobId = job.jobId;
   const shouldStop = () => isJobStopped(jobId);
+  const resumeMode = !!(opts && opts.resumeMode);
 
-  // Group items by account so independent accounts launch in parallel while holding per-account locks
+  // Group items by account so 4 accounts launch in parallel while holding per-account locks
   const byAcct = new Map();
   for (const item of list) {
     const acctName = String(item.accountName || '').trim().toUpperCase();
@@ -370,7 +379,7 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job) {
   let completedCamps = 0;
 
   try {
-    broadcast('progress', { jobId, owner: session.username, pct: 4, label: `Starting launch for ${list.length} campaign(s) [${launchStatus}]...` });
+    broadcast('progress', { jobId, owner: session.username, pct: 4, label: `${resumeMode ? 'Resuming' : 'Starting'} launch for ${list.length} campaign(s) [${launchStatus}]...` });
 
     await mapAccountsBounded(targetAccts, async acctWrap => {
       const acctName = acctWrap.name;
@@ -379,7 +388,7 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job) {
 
       const lk = acquireAccountLock(acctName, {
         holder: session.displayName,
-        task: 'Launching',
+        task: resumeMode ? 'Resuming' : 'Launching',
         detail: `${acctItems.length} campaign(s)`,
         jobId
       });
@@ -391,11 +400,7 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job) {
             statusText: `Locked by ${lk.lock.holder}`,
             validation: { ok: false, errors: [lk.error], warnings: [] }
           };
-          const idx = st.stagedQueue.findIndex(q => q.uid === item.uid);
-          if (idx >= 0) {
-            st.stagedQueue[idx] = { ...st.stagedQueue[idx], ...patch };
-            saveStore(st);
-          }
+          updateQueueItemPatch(item.uid, patch);
           broadcast('item_update', { uid: item.uid, ...patch });
           broadcast('log', { jobId, owner: session.username, type: 'error', msg: `🔒 ${lk.error}` });
           launchResults.push({ ok: false, uid: item.uid, error: lk.error });
@@ -413,52 +418,57 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job) {
         }
         await resolveAccountPageId(acct, shouldStop);
 
-        // Run up to 3 campaigns concurrently per account (each with up to 4 parallel ad set slots & shared uploadCache)
-        await runBoundedPool(acctItems, 3, async (item, i) => {
+        // Run up to 3 campaigns side-by-side per account, with sequential Ad Sets (1 at a time) per campaign
+        await runBoundedPool(acctItems, 3, async (item) => {
           if (shouldStop()) {
             broadcast('log', { jobId, owner: session.username, type: 'error', msg: `🛑 Job stopped — skipped campaign ${item.campName} on ${acctName}.` });
             return;
           }
 
+          const storedItem = (st.stagedQueue || []).find(q => q.uid === item.uid) || item;
+          const rawAdsets = (storedItem && Array.isArray(storedItem.adsets) && storedItem.adsets.length ? storedItem.adsets : item.adsets) || [];
+          const existingCp = (storedItem && storedItem.launchCheckpoint && storedItem.launchCheckpoint.campaignId && !storedItem.launchCheckpoint.completed)
+            ? storedItem.launchCheckpoint
+            : null;
+          const effLaunchStatus = (existingCp && existingCp.launchStatus) ? existingCp.launchStatus : launchStatus;
+
           let targetCampId = null;
+          let cp = null;
           const createdAdsets = [];
           const skippedAdsets = [];
+          let totalAds = 0;
+
           const updateItemState = (patch) => {
-            const idx = st.stagedQueue.findIndex(q => q.uid === item.uid);
-            if (idx >= 0) {
-              st.stagedQueue[idx] = { ...st.stagedQueue[idx], ...patch };
-              saveStore(st);
-            }
+            updateQueueItemPatch(item.uid, patch);
             broadcast('item_update', { uid: item.uid, ...patch });
           };
 
-          updateItemState({ status: 'launching', statusText: `Launching (${session.displayName})...` });
+          updateItemState({ status: 'launching', statusText: `${existingCp ? 'Checking resume state' : 'Preparing'} (${session.displayName})...` });
           updateAccountLock(acctName, `Launching ${acctItems.length} camp(s) · ${item.campName}`);
 
           try {
             const campSpec = {
               accountName: acctName,
-              product: String(item.product || 'AT').toUpperCase(),
-              state: String(item.state || 'APTS'),
-              budgetMode: String(item.budgetMode || 'ABO').toUpperCase(),
-              ig: String(item.ig || 'IG 1'),
-              campName: String(item.campName || computeCampName(item.product, item.state, item.ig, item.budgetMode, item.campNum || 'Camp 1')),
-              budget: parseFloat(item.budget) || 500,
-              bidStrategy: String(item.bidStrategy || 'Cost Cap'),
-              bid: parseFloat(item.bid) || 0,
-              advAudience: String(item.advAudience || 'OFF (Recommended)'),
-              ageMin: parseInt(item.ageMin, 10) || 24,
-              ageMax: parseInt(item.ageMax, 10) || 64,
-              gender: String(item.gender || 'ALL').toUpperCase(),
-              placements: String(item.placements || 'Feed + Story + Reels (Dominant)'),
-              partnership: String(item.partnership || 'Auto'),
-              valueRule: String(item.valueRule || 'None'),
-              attribution: String(item.attribution || '7-1-1'),
-              destUrl: String(item.destUrl || acct.destUrl || DEFAULT_LINK),
-              launchStatus: launchStatus === 'PAUSED' ? 'PAUSED' : 'ACTIVE'
+              product: String(storedItem.product || 'AT').toUpperCase(),
+              state: String(storedItem.state || 'APTS'),
+              budgetMode: String(storedItem.budgetMode || 'ABO').toUpperCase(),
+              ig: String(storedItem.ig || 'IG 1'),
+              campName: String(storedItem.campName || computeCampName(storedItem.product, storedItem.state, storedItem.ig, storedItem.budgetMode, storedItem.campNum || 'Camp 1')),
+              budget: parseFloat(storedItem.budget) || 500,
+              bidStrategy: String(storedItem.bidStrategy || 'Cost Cap'),
+              bid: parseFloat(storedItem.bid) || 0,
+              advAudience: String(storedItem.advAudience || 'OFF (Recommended)'),
+              ageMin: parseInt(storedItem.ageMin, 10) || 24,
+              ageMax: parseInt(storedItem.ageMax, 10) || 64,
+              gender: String(storedItem.gender || 'ALL').toUpperCase(),
+              placements: String(storedItem.placements || 'Feed + Story + Reels (Dominant)'),
+              partnership: String(storedItem.partnership || 'Auto'),
+              valueRule: String(storedItem.valueRule || 'None'),
+              attribution: String(storedItem.attribution || '7-1-1'),
+              destUrl: String(storedItem.destUrl || acct.destUrl || DEFAULT_LINK),
+              launchStatus: effLaunchStatus === 'PAUSED' ? 'PAUSED' : 'ACTIVE'
             };
 
-            const rawAdsets = item.adsets || [];
             if (!rawAdsets.length) {
               throw new Error('No Ad Sets configured in campaign.');
             }
@@ -473,7 +483,7 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job) {
                 budget: parseFloat(as.budget || campSpec.budget) || 500,
                 bidStrategy: String(as.bidStrategy || campSpec.bidStrategy),
                 bid: parseFloat(as.bid !== undefined && as.bid !== '' ? as.bid : campSpec.bid) || 0,
-                adsCount: parseInt(as.adsCount || item.adsCount, 10) || 6,
+                adsCount: parseInt(as.adsCount || storedItem.adsCount, 10) || 6,
                 driveStartNum: parseInt(as.driveStartNum, 10) || 1,
                 mediaSource: as.mediaSource || 'drive',
                 localFiles: as.localFiles || [],
@@ -512,110 +522,365 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job) {
               throw new Error(`All ${rawAdsets.length} Ad Set(s) had no Drive/local creatives (${skippedAdsets.map(s => `${s.name}: ${s.reason}`).join('; ')}).`);
             }
 
-            // Pre-resolve geo & IG targeting once per campaign so parallel ad sets share them
+            // Pre-resolve geo & IG targeting once per campaign so sequential ad sets share them
             const [preGeo, preIG] = await Promise.all([
               resolveGeo(campSpec.state, acct.token),
               campSpec.ig && !/broad/i.test(campSpec.ig) ? resolveIGTargeting(campSpec.ig, acct.token, acct.id) : Promise.resolve(null)
             ]);
 
-            broadcast('log', { jobId, owner: session.username, type: 'info', msg: `⏳ [1/3] Creating Campaign "${campSpec.campName}" (${validEntries.length}/${rawAdsets.length} valid AdSets) on ${acctName}...` });
-            targetCampId = await createCampaignShell(acct, campSpec);
-            broadcast('log', { jobId, owner: session.username, type: 'success', msg: `✅ Campaign Created! ID: ${targetCampId}` });
+            // Check checkpoint resume state if a prior run left a campaign shell on Meta
+            const doneByAIdx = new Map();
+            let resumedFromCheckpoint = false;
 
-            // Launch valid Ad Sets in bounded parallel slots (4 at a time)
-            const ADSET_CONCURRENCY = 4;
-            let nextEntryIdx = 0;
-            let totalAds = 0;
+            if (existingCp && existingCp.campaignId) {
+              broadcast('log', { jobId, owner: session.username, type: 'info', msg: `🔄 Inspecting checkpoint Campaign ${existingCp.campaignId} ("${campSpec.campName}") on ${acctName}...` });
+              const campState = await fetchCampaignResumeState(acct, existingCp.campaignId);
+              if (campState.exists) {
+                targetCampId = String(existingCp.campaignId);
+                resumedFromCheckpoint = true;
 
-            const runAdSetWorker = async () => {
-              while (true) {
-                const slot = nextEntryIdx++;
-                if (slot >= validEntries.length) break;
-                if (shouldStop()) {
-                  broadcast('log', { jobId, owner: session.username, type: 'error', msg: `🛑 Stop triggered before remaining Ad Sets.` });
+                const liveById = new Map();
+                const liveByName = new Map();
+                for (const las of campState.adsets) {
+                  liveById.set(String(las.id), las);
+                  if (!liveByName.has(las.name)) liveByName.set(las.name, []);
+                  liveByName.get(las.name).push(las);
+                }
+
+                // 1) Always delete the in-progress partial Ad Set if execution stopped/crashed inside it
+                if (existingCp.activeAdset && existingCp.activeAdset.adsetId && liveById.has(String(existingCp.activeAdset.adsetId))) {
+                  const partialAs = liveById.get(String(existingCp.activeAdset.adsetId));
+                  const partialCount = partialAs.adsList.length;
+                  broadcast('log', { jobId, owner: session.username, type: 'info', msg: `🗑️ Deleting incomplete partial AdSet "${partialAs.name}" (ID: ${partialAs.id}, ${partialCount} ad(s)) before continuing cleanly...` });
+                  await deleteAdSetCompletely(acct, partialAs.id, partialAs.adsList.map(a => a.id));
+                  appendLaunchLog({
+                    account: acctName,
+                    campaignName: campSpec.campName,
+                    campaignId: targetCampId,
+                    adsetName: partialAs.name,
+                    adsetId: partialAs.id,
+                    stage: 'DELETE_PARTIAL_ADSET',
+                    status: 'warning',
+                    detail: `Deleted incomplete Ad Set "${partialAs.name}" (${partialCount} partial ad(s)) to restart cleanly.`
+                  });
+                  liveById.delete(String(partialAs.id));
+                  if (liveByName.has(partialAs.name)) {
+                    liveByName.set(partialAs.name, liveByName.get(partialAs.name).filter(x => String(x.id) !== String(partialAs.id)));
+                  }
+                }
+
+                // 2) Reconcile completed Ad Sets vs any leftover partial Meta Ad Sets with matching names
+                const cpDoneList = Array.isArray(existingCp.completedAdsets) ? existingCp.completedAdsets : [];
+                for (const entry of validEntries) {
+                  const asName = entry.subSpec.asName;
+                  const partnerMult = entry.subSpec.mediaSource === 'top_ads'
+                    ? 1
+                    : resolvePartnershipModes(acct, entry.subSpec.partnership).length;
+                  const expectedAds = Math.min(entry.subSpec.adsCount || 6, entry.groups.length) * partnerMult;
+
+                  const cpMatch = cpDoneList.find(c => c.aIdx === entry.aIdx || c.asName === asName);
+                  const cpLive = cpMatch && cpMatch.adsetId ? liveById.get(String(cpMatch.adsetId)) : null;
+
+                  if (cpLive && cpLive.adsList.length >= Math.max(1, expectedAds)) {
+                    const adIds = cpLive.adsList.map(a => String(a.id));
+                    doneByAIdx.set(entry.aIdx, { name: asName, id: cpLive.id, adIds, _raw: entry.raw });
+                    createdAdsets.push(doneByAIdx.get(entry.aIdx));
+                    totalAds += adIds.length;
+                    continue;
+                  }
+
+                  // Inspect any live Ad Sets with matching name
+                  const nameMatches = liveByName.get(asName) || [];
+                  let recoveredComplete = false;
+                  for (const cand of nameMatches) {
+                    if (!recoveredComplete && cand.adsList.length >= Math.max(1, expectedAds)) {
+                      const adIds = cand.adsList.map(a => String(a.id));
+                      doneByAIdx.set(entry.aIdx, { name: asName, id: cand.id, adIds, _raw: entry.raw });
+                      createdAdsets.push(doneByAIdx.get(entry.aIdx));
+                      totalAds += adIds.length;
+                      recoveredComplete = true;
+                    } else {
+                      broadcast('log', { jobId, owner: session.username, type: 'info', msg: `🗑️ Cleaning up incomplete AdSet "${cand.name}" (${cand.adsList.length}/${expectedAds} ads) before recreating...` });
+                      await deleteAdSetCompletely(acct, cand.id, cand.adsList.map(a => a.id));
+                      appendLaunchLog({
+                        account: acctName,
+                        campaignName: campSpec.campName,
+                        campaignId: targetCampId,
+                        adsetName: cand.name,
+                        adsetId: cand.id,
+                        stage: 'DELETE_PARTIAL_ADSET',
+                        status: 'warning',
+                        detail: `Deleted incomplete Ad Set "${cand.name}" (${cand.adsList.length}/${expectedAds} ads) on resume.`
+                      });
+                    }
+                  }
+                }
+
+                broadcast('log', { jobId, owner: session.username, type: 'success', msg: `♻️ Resuming "${campSpec.campName}" (${targetCampId}): ${doneByAIdx.size}/${validEntries.length} Ad Set(s) already complete; ${validEntries.length - doneByAIdx.size} remaining.` });
+                appendLaunchLog({
+                  account: acctName,
+                  campaignName: campSpec.campName,
+                  campaignId: targetCampId,
+                  stage: 'RESUME_START',
+                  status: 'info',
+                  detail: `Resuming campaign (${doneByAIdx.size}/${validEntries.length} completed Ad Sets kept, ${validEntries.length - doneByAIdx.size} to run).`
+                });
+              } else {
+                broadcast('log', { jobId, owner: session.username, type: 'info', msg: `ℹ️ Checkpoint Campaign ${existingCp.campaignId} no longer exists on Meta — creating a fresh campaign.` });
+              }
+            }
+
+            if (!targetCampId) {
+              broadcast('log', { jobId, owner: session.username, type: 'info', msg: `⏳ [1/3] Creating Campaign "${campSpec.campName}" (${validEntries.length}/${rawAdsets.length} valid AdSets) on ${acctName}...` });
+              targetCampId = await createCampaignShell(acct, campSpec);
+              broadcast('log', { jobId, owner: session.username, type: 'success', msg: `✅ Campaign Created! ID: ${targetCampId}` });
+              appendLaunchLog({
+                account: acctName,
+                campaignName: campSpec.campName,
+                campaignId: targetCampId,
+                stage: 'CAMPAIGN_CREATED',
+                status: 'info',
+                detail: `Campaign created with ${validEntries.length} queued Ad Set(s) [${campSpec.launchStatus}].`
+              });
+            }
+
+            const actNum = String(acct.id || '').replace(/^act_/i, '');
+            const adsManagerUrl = `https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=${actNum}&selected_campaign_ids=${targetCampId}`;
+
+            cp = {
+              campaignId: targetCampId,
+              campaignName: campSpec.campName,
+              launchStatus: campSpec.launchStatus,
+              totalAdsets: validEntries.length,
+              completedAdsets: validEntries
+                .filter(e => doneByAIdx.has(e.aIdx))
+                .map(e => {
+                  const d = doneByAIdx.get(e.aIdx);
+                  return { aIdx: e.aIdx, asName: d.name, adsetId: d.id, adIds: d.adIds, adsCount: d.adIds.length, finishedAt: new Date().toISOString() };
+                }),
+              skippedAdsets: [...skippedAdsets],
+              activeAdset: null,
+              completed: false,
+              updatedAt: new Date().toISOString()
+            };
+            updateItemState({
+              status: 'launching',
+              statusText: `${resumedFromCheckpoint ? 'Resuming' : 'Launching'} (${cp.completedAdsets.length}/${validEntries.length} Ad Sets)...`,
+              launchCheckpoint: cp,
+              result: { ok: false, partial: true, campaignId: targetCampId, campaignName: campSpec.campName, adsManagerUrl, totalAds, adsets: createdAdsets.map(({ _raw, ...rest }) => rest) }
+            });
+
+            // Launch valid Ad Sets strictly sequentially (1 at a time) inside this campaign
+            let stoppedMidway = false;
+            for (let slot = 0; slot < validEntries.length; slot++) {
+              if (shouldStop()) {
+                stoppedMidway = true;
+                broadcast('log', { jobId, owner: session.username, type: 'error', msg: `🛑 Stop triggered before Ad Set ${slot + 1}/${validEntries.length} on "${campSpec.campName}".` });
+                break;
+              }
+
+              const entry = validEntries[slot];
+              if (doneByAIdx.has(entry.aIdx)) {
+                continue;
+              }
+
+              const hasVid = adSetHasVideoMedia(entry.topAdsList || entry.groups);
+              const subSpec = {
+                ...entry.subSpec,
+                _preResolvedGeo: preGeo,
+                _preResolvedIG: preIG,
+                _preResolvedGroups: entry.groups,
+                _hasVideo: hasVid,
+                valueRule: hasVid ? 'None' : entry.subSpec.valueRule
+              };
+              const partnerMult = subSpec.mediaSource === 'top_ads'
+                ? 1
+                : resolvePartnershipModes(acct, subSpec.partnership).length;
+              const expectedAds = Math.min(subSpec.adsCount || 6, entry.groups.length) * partnerMult;
+
+              updateAccountLock(acctName, `${campSpec.campName} · AdSet ${slot + 1}/${validEntries.length}`);
+              broadcast('log', { jobId, owner: session.username, type: 'info', msg: `⚡ [AdSet ${slot + 1}/${validEntries.length}] Creating "${subSpec.asName}" (${entry.groups.length} group(s), ~${expectedAds} ad(s))...` });
+
+              let adsetId = null;
+              try {
+                adsetId = await createAdSet(acct, subSpec, targetCampId);
+                cp.activeAdset = {
+                  aIdx: entry.aIdx,
+                  asName: subSpec.asName,
+                  adsetId: String(adsetId),
+                  expectedAds,
+                  startedAt: new Date().toISOString()
+                };
+                cp.updatedAt = new Date().toISOString();
+                updateItemState({
+                  status: 'launching',
+                  statusText: `Launching (${cp.completedAdsets.length}/${validEntries.length} · ${subSpec.asName})...`,
+                  launchCheckpoint: cp
+                });
+                broadcast('log', { jobId, owner: session.username, type: 'success', msg: `✅ AdSet Created! "${subSpec.asName}" (ID: ${adsetId})` });
+
+                let adIds = [];
+                if (subSpec.mediaSource === 'top_ads') {
+                  const out = await deployTopAdsIntoAdSet({
+                    tgtAcct: acct,
+                    targetAdsetId: adsetId,
+                    sourceAds: entry.topAdsList || [],
+                    allAccountsMap: st.accounts,
+                    partnershipMode: subSpec.partnership,
+                    launchStatus: subSpec.launchStatus,
+                    maxAds: subSpec.adsCount,
+                    uploadCache,
+                    shouldStop,
+                    onAdDone: (adNm, cnt, tot) => broadcast('log', { jobId, owner: session.username, type: 'info', msg: `   [${subSpec.asName}] Published Top Ad ${cnt}/${tot}: ${adNm}` })
+                  });
+                  if (out.created > 0) {
+                    adIds = Array.from({ length: out.created }, (_, k) => `top_${k + 1}`);
+                  }
+                  if (!out.created && out.errors && out.errors.length) {
+                    throw new Error(out.errors[0]);
+                  }
+                } else {
+                  adIds = await createAdsForAdSet(
+                    acct,
+                    subSpec,
+                    adsetId,
+                    msg => broadcast('log', { jobId, owner: session.username, type: 'info', msg: `   [${subSpec.asName}] ${msg}` }),
+                    shouldStop,
+                    uploadCache
+                  );
+                }
+
+                if (!adIds.length) {
+                  await deleteAdSetCompletely(acct, adsetId);
+                  cp.activeAdset = null;
+                  cp.skippedAdsets.push({ name: subSpec.asName, reason: '0 ads published — empty ad set removed' });
+                  cp.updatedAt = new Date().toISOString();
+                  updateItemState({ launchCheckpoint: cp });
+                  skippedAdsets.push({ name: subSpec.asName, reason: '0 ads published — empty ad set removed' });
+                  broadcast('log', { jobId, owner: session.username, type: 'error', msg: `⚠️ Removed empty AdSet "${subSpec.asName}" (0 ads created); continuing next.` });
+                } else {
+                  totalAds += adIds.length;
+                  const doneObj = { name: subSpec.asName, id: String(adsetId), adIds, _raw: entry.raw };
+                  createdAdsets.push(doneObj);
+                  doneByAIdx.set(entry.aIdx, doneObj);
+
+                  cp.activeAdset = null;
+                  cp.completedAdsets.push({
+                    aIdx: entry.aIdx,
+                    asName: subSpec.asName,
+                    adsetId: String(adsetId),
+                    adIds,
+                    adsCount: adIds.length,
+                    finishedAt: new Date().toISOString()
+                  });
+                  cp.updatedAt = new Date().toISOString();
+                  updateItemState({
+                    status: 'launching',
+                    statusText: `Launching (${cp.completedAdsets.length}/${validEntries.length} Ad Sets)...`,
+                    launchCheckpoint: cp
+                  });
+                  appendLaunchLog({
+                    account: acctName,
+                    campaignName: campSpec.campName,
+                    campaignId: targetCampId,
+                    adsetName: subSpec.asName,
+                    adsetId: String(adsetId),
+                    stage: 'ADSET_DONE',
+                    status: 'success',
+                    detail: `Completed Ad Set "${subSpec.asName}" (${adIds.length} ad(s) · ${cp.completedAdsets.length}/${validEntries.length}).`
+                  });
+                  broadcast('log', { jobId, owner: session.username, type: 'success', msg: `✅ Published ${adIds.length} Ad(s) in "${subSpec.asName}" (${cp.completedAdsets.length}/${validEntries.length}).` });
+                }
+              } catch (asErr) {
+                const errText = asErr.message || String(asErr);
+                if (/Emergency Stop|STOPPED/i.test(errText)) {
+                  // Clean up partial mid-way Ad Set immediately so the campaign stops cleanly between Ad Sets
+                  if (adsetId) {
+                    broadcast('log', { jobId, owner: session.username, type: 'info', msg: `🗑️ Stop hit mid-AdSet "${subSpec.asName}" — deleting partial AdSet (${adsetId}) so Continue restarts cleanly from here...` });
+                    await deleteAdSetCompletely(acct, adsetId);
+                    appendLaunchLog({
+                      account: acctName,
+                      campaignName: campSpec.campName,
+                      campaignId: targetCampId,
+                      adsetName: subSpec.asName,
+                      adsetId: String(adsetId),
+                      stage: 'STOP_CLEANUP_PARTIAL',
+                      status: 'warning',
+                      detail: `Stopped mid-AdSet "${subSpec.asName}"; deleted partial AdSet (${adsetId}) so Continue recreates it cleanly.`
+                    });
+                  }
+                  cp.activeAdset = null;
+                  cp.updatedAt = new Date().toISOString();
+                  stoppedMidway = true;
                   break;
                 }
-
-                const entry = validEntries[slot];
-                const hasVid = adSetHasVideoMedia(entry.topAdsList || entry.groups);
-                const subSpec = {
-                  ...entry.subSpec,
-                  _preResolvedGeo: preGeo,
-                  _preResolvedIG: preIG,
-                  _preResolvedGroups: entry.groups,
-                  _hasVideo: hasVid,
-                  valueRule: hasVid ? 'None' : entry.subSpec.valueRule
-                };
-
-                updateAccountLock(acctName, `${campSpec.campName} · ${createdAdsets.length + 1}/${validEntries.length}`);
-                broadcast('log', { jobId, owner: session.username, type: 'info', msg: `⚡ [Slot ${slot + 1}/${validEntries.length}] Creating AdSet "${subSpec.asName}" (${entry.groups.length} file groups)...` });
-
-                let adsetId = null;
-                try {
-                  adsetId = await createAdSet(acct, subSpec, targetCampId);
-                  broadcast('log', { jobId, owner: session.username, type: 'success', msg: `✅ AdSet Created! "${subSpec.asName}" (ID: ${adsetId})` });
-
-                  let adIds = [];
-                  if (subSpec.mediaSource === 'top_ads') {
-                    const out = await deployTopAdsIntoAdSet({
-                      tgtAcct: acct,
-                      targetAdsetId: adsetId,
-                      sourceAds: entry.topAdsList || [],
-                      allAccountsMap: st.accounts,
-                      partnershipMode: subSpec.partnership,
-                      launchStatus: subSpec.launchStatus,
-                      maxAds: subSpec.adsCount,
-                      uploadCache,
-                      shouldStop,
-                      onAdDone: (adNm, cnt, tot) => broadcast('log', { jobId, owner: session.username, type: 'info', msg: `   [${subSpec.asName}] Published Top Ad ${cnt}/${tot}: ${adNm}` })
-                    });
-                    if (out.created > 0) {
-                      adIds = Array.from({ length: out.created }, (_, k) => `top_${k + 1}`);
-                    }
-                    if (!out.created && out.errors && out.errors.length) {
-                      throw new Error(out.errors[0]);
-                    }
-                  } else {
-                    adIds = await createAdsForAdSet(
-                      acct,
-                      subSpec,
-                      adsetId,
-                      msg => broadcast('log', { jobId, owner: session.username, type: 'info', msg: `   [${subSpec.asName}] ${msg}` }),
-                      shouldStop,
-                      uploadCache
-                    );
-                  }
-
-                  if (!adIds.length) {
-                    await rollbackEmptyAdSet(acct, adsetId);
-                    skippedAdsets.push({ name: subSpec.asName, reason: '0 ads published — empty ad set removed' });
-                    broadcast('log', { jobId, owner: session.username, type: 'error', msg: `⚠️ Removed empty AdSet "${subSpec.asName}" (0 ads created); continuing others.` });
-                  } else {
-                    totalAds += adIds.length;
-                    createdAdsets.push({ name: subSpec.asName, id: adsetId, adIds, _raw: entry.raw });
-                    broadcast('log', { jobId, owner: session.username, type: 'success', msg: `✅ Published ${adIds.length} Ad(s) in "${subSpec.asName}".` });
-                  }
-                } catch (asErr) {
-                  if (/Emergency Stop|STOPPED/i.test(asErr.message || '')) throw asErr;
-                  if (adsetId) {
-                    await rollbackEmptyAdSet(acct, adsetId);
-                  }
-                  const errText = asErr.message || String(asErr);
-                  skippedAdsets.push({ name: subSpec.asName, reason: errText });
-                  broadcast('log', { jobId, owner: session.username, type: 'error', msg: `⚠️ Skipped AdSet "${subSpec.asName}" (${adsetId ? 'cleaned up empty ad set' : 'not created'}): ${errText}. Continuing remaining Ad Sets.` });
+                if (adsetId) {
+                  await deleteAdSetCompletely(acct, adsetId);
                 }
+                cp.activeAdset = null;
+                cp.skippedAdsets.push({ name: subSpec.asName, reason: errText });
+                cp.updatedAt = new Date().toISOString();
+                updateItemState({ launchCheckpoint: cp });
+                skippedAdsets.push({ name: subSpec.asName, reason: errText });
+                appendLaunchLog({
+                  account: acctName,
+                  campaignName: campSpec.campName,
+                  campaignId: targetCampId,
+                  adsetName: subSpec.asName,
+                  adsetId: adsetId ? String(adsetId) : '',
+                  stage: 'ADSET_SKIPPED',
+                  status: 'error',
+                  detail: `Skipped "${subSpec.asName}": ${errText}`
+                });
+                broadcast('log', { jobId, owner: session.username, type: 'error', msg: `⚠️ Skipped AdSet "${subSpec.asName}" (${adsetId ? 'cleaned up empty ad set' : 'not created'}): ${errText}. Continuing remaining Ad Sets.` });
               }
-            };
+            }
 
-            const workers = Array.from({ length: Math.min(ADSET_CONCURRENCY, validEntries.length) }, () => runAdSetWorker());
-            await Promise.all(workers);
+            if (stoppedMidway || (shouldStop() && (createdAdsets.length + skippedAdsets.length) < validEntries.length)) {
+              if (!createdAdsets.length) {
+                await rollbackEmptyCampaign(acct, targetCampId);
+                updateItemState({
+                  status: 'stopped',
+                  statusText: 'Stopped (cleaned up empty campaign)',
+                  launchCheckpoint: null,
+                  result: null,
+                  validation: { ok: false, errors: ['Stopped before any Ad Set completed; empty campaign cleaned up.'], warnings: [] }
+                });
+                appendLaunchLog({
+                  account: acctName,
+                  campaignName: campSpec.campName,
+                  campaignId: targetCampId,
+                  stage: 'STOPPED_ROLLED_BACK',
+                  status: 'warning',
+                  detail: 'Stopped before any Ad Set completed — empty campaign deleted.'
+                });
+                launchResults.push({ ok: false, uid: item.uid, error: 'Stopped (0 Ad Sets completed)' });
+                return;
+              }
+              const partialAdsets = createdAdsets.map(({ _raw, ...rest }) => rest);
+              updateItemState({
+                status: 'stopped',
+                statusText: `Stopped (${createdAdsets.length}/${validEntries.length} Ad Sets · Ready to Continue)`,
+                launchCheckpoint: cp,
+                validation: { ok: false, errors: [], warnings: [`Paused at ${createdAdsets.length}/${validEntries.length} Ad Sets. Click Continue to finish remaining Ad Sets.`] },
+                result: { ok: false, partial: true, campaignId: targetCampId, campaignName: campSpec.campName, adsManagerUrl, totalAds, adsets: partialAdsets }
+              });
+              appendLaunchLog({
+                account: acctName,
+                campaignName: campSpec.campName,
+                campaignId: targetCampId,
+                stage: 'STOPPED_PAUSED',
+                status: 'warning',
+                detail: `Stopped at ${createdAdsets.length}/${validEntries.length} Ad Sets (${totalAds} ads). Checkpoint saved for Continue.`
+              });
+              launchResults.push({ ok: false, partial: true, uid: item.uid, campaignId: targetCampId, error: `Stopped (${createdAdsets.length}/${validEntries.length} Ad Sets)` });
+              return;
+            }
 
             if (!createdAdsets.length) {
               throw new Error(`0 Ad Sets succeeded (${skippedAdsets.map(s => `${s.name}: ${s.reason}`).join('; ') || 'stopped'}).`);
             }
 
-            const actNum = String(acct.id || '').replace(/^act_/i, '');
-            const adsManagerUrl = `https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=${actNum}&selected_campaign_ids=${targetCampId}`;
             const resultAdsets = createdAdsets.map(({ _raw, ...rest }) => rest);
             const resultObj = {
               ok: true,
@@ -633,12 +898,17 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job) {
               broadcast('log', { jobId, owner: session.username, type: 'error', msg: `📋 Skipped/Removed Summary for "${campSpec.campName}": ${skippedAdsets.map(s => `${s.name} (${s.reason})`).join(' | ')}` });
             }
 
+            cp.completed = true;
+            cp.activeAdset = null;
+            cp.updatedAt = new Date().toISOString();
+
             updateItemState({
-              status: shouldStop() && createdAdsets.length < validEntries.length ? 'stopped' : (skippedAdsets.length ? 'warning' : 'published'),
+              status: skippedAdsets.length ? 'warning' : 'published',
               statusText: skippedAdsets.length
                 ? `Published (${totalAds} ads • ${skippedAdsets.length} set(s) skipped)`
                 : `Published (${totalAds} ads • ${campSpec.launchStatus})`,
               adsets: createdAdsets.map(a => a._raw),
+              launchCheckpoint: cp,
               selected: false,
               validation: { ok: true, errors: [], warnings: skipNotes },
               result: resultObj
@@ -651,24 +921,55 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job) {
               launchedAt: new Date().toISOString()
             });
             saveStore(st);
+            appendLaunchLog({
+              account: acctName,
+              campaignName: campSpec.campName,
+              campaignId: targetCampId,
+              stage: 'CAMPAIGN_DONE',
+              status: skippedAdsets.length ? 'warning' : 'success',
+              detail: `${resumedFromCheckpoint ? 'Resumed & completed' : 'Published'} ${createdAdsets.length}/${validEntries.length} Ad Sets (${totalAds} ads${skippedAdsets.length ? `, ${skippedAdsets.length} skipped` : ''}).`
+            });
             appendTeamActivity({
               user: session.displayName,
-              module: 'Launch',
+              module: resumedFromCheckpoint ? 'Resume Launch' : 'Launch',
               account: acctName,
-              summary: `Published "${campSpec.campName}" (${createdAdsets.length} ad sets, ${totalAds} ads${skippedAdsets.length ? `, ${skippedAdsets.length} skipped` : ''})`
+              summary: `${resumedFromCheckpoint ? 'Resumed' : 'Published'} "${campSpec.campName}" (${createdAdsets.length} ad sets, ${totalAds} ads${skippedAdsets.length ? `, ${skippedAdsets.length} skipped` : ''})`
             });
             launchResults.push(resultObj);
           } catch (err) {
             let msg = err.message || String(err);
+            const hasPartial = !!(targetCampId && createdAdsets.length > 0);
             if (targetCampId && createdAdsets.length === 0) {
               await rollbackEmptyCampaign(acct, targetCampId);
               msg += ` (Cleaned up empty campaign ${targetCampId})`;
               broadcast('log', { jobId, owner: session.username, type: 'info', msg: `🧹 Auto-rolled back empty campaign ${targetCampId}.` });
             }
-            updateItemState({
-              status: shouldStop() ? 'stopped' : 'error',
-              statusText: shouldStop() ? 'Stopped' : 'Launch Failed',
-              validation: { ok: false, errors: [msg], warnings: skippedAdsets.map(s => `${s.name}: ${s.reason}`) }
+            if (hasPartial && cp) {
+              cp.updatedAt = new Date().toISOString();
+              const actNum = String(acct.id || '').replace(/^act_/i, '');
+              const adsManagerUrl = `https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=${actNum}&selected_campaign_ids=${targetCampId}`;
+              updateItemState({
+                status: shouldStop() ? 'stopped' : 'warning',
+                statusText: `Paused (${createdAdsets.length}/${cp.totalAdsets || rawAdsets.length} Ad Sets · Ready to Continue)`,
+                launchCheckpoint: cp,
+                validation: { ok: false, errors: [msg], warnings: skippedAdsets.map(s => `${s.name}: ${s.reason}`) },
+                result: { ok: false, partial: true, campaignId: targetCampId, campaignName: item.campName, adsManagerUrl, totalAds, adsets: createdAdsets.map(({ _raw, ...rest }) => rest) }
+              });
+            } else {
+              updateItemState({
+                status: shouldStop() ? 'stopped' : 'error',
+                statusText: shouldStop() ? 'Stopped' : 'Launch Failed',
+                launchCheckpoint: null,
+                validation: { ok: false, errors: [msg], warnings: skippedAdsets.map(s => `${s.name}: ${s.reason}`) }
+              });
+            }
+            appendLaunchLog({
+              account: acctName,
+              campaignName: item.campName || '',
+              campaignId: targetCampId || '',
+              stage: hasPartial ? 'FAILED_PARTIAL' : 'FAILED',
+              status: 'error',
+              detail: `${msg}${hasPartial ? ` — Saved ${createdAdsets.length} completed Ad Set(s); click Continue to resume.` : ''}`
             });
             broadcast('log', { jobId, owner: session.username, type: 'error', msg: `❌ Launch failed for "${item.campName}": ${msg}` });
             launchResults.push({ ok: false, uid: item.uid, error: msg, skippedAdsets });
@@ -686,11 +987,7 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job) {
             statusText: 'Launch Failed',
             validation: { ok: false, errors: [errMsg], warnings: [] }
           };
-          const idx = st.stagedQueue.findIndex(q => q.uid === item.uid);
-          if (idx >= 0) {
-            st.stagedQueue[idx] = { ...st.stagedQueue[idx], ...patch };
-            saveStore(st);
-          }
+          updateQueueItemPatch(item.uid, patch);
           broadcast('item_update', { uid: item.uid, ...patch });
           broadcast('log', { jobId, owner: session.username, type: 'error', msg: `❌ Launch failed for "${item.campName}": ${errMsg}` });
           launchResults.push({ ok: false, uid: item.uid, error: errMsg });
@@ -704,6 +1001,8 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job) {
     broadcast('progress', { jobId, owner: session.username, pct: 100, label: stopped ? 'Launch stopped.' : 'Launch completed.' });
     return { ok: true, jobId, owner: session.username, stopped, results: launchResults };
   } finally {
+    uploadCache.clear();
+    if (uploadCache._mediaCache) uploadCache._mediaCache.clear();
     finishJob(jobId);
   }
 }
@@ -1248,6 +1547,46 @@ const server = http.createServer(async (req, res) => {
         .then(resData => broadcast('launch_done', resData))
         .catch(err => broadcast('launch_done', { ok: false, jobId: job.jobId, owner: session.username, error: err.message || String(err), results: [] }));
       return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/launch/resume') {
+      const body = await readJsonBody(req);
+      const st = loadStore();
+      const uids = new Set(Array.isArray(body.uids) ? body.uids.map(String) : (body.uid ? [String(body.uid)] : []));
+      const allInterrupted = !!body.allInterrupted;
+      const items = (st.stagedQueue || []).filter(q => {
+        if (!q || q.status === 'published' || q.status === 'launching') return false;
+        const canResume = ['warning', 'error', 'stopped'].includes(q.status) || !!(q.launchCheckpoint && q.launchCheckpoint.campaignId && !q.launchCheckpoint.completed);
+        if (!canResume) return false;
+        if (allInterrupted) return true;
+        return uids.has(String(q.uid));
+      });
+      if (!items.length) return sendJson(res, 400, { ok: false, error: 'No interrupted or paused campaigns found to continue.' });
+
+      const launchStatus = body.launchStatus || (items[0].launchCheckpoint && items[0].launchCheckpoint.launchStatus) || 'ACTIVE';
+      const acctList = Array.from(new Set(items.map(x => String(x.accountName || '').toUpperCase()).filter(Boolean)));
+      const preflight = preFlightCheckAccounts(acctList, items.length * 4);
+      if (!preflight.ok && !body.ignoreWarnings) {
+        return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
+      }
+
+      const job = registerJob({ owner: session.username, task: 'Resume Launch', accounts: acctList });
+      sendJson(res, 202, { ok: true, started: true, resumed: true, jobId: job.jobId, count: items.length, warnings: preflight.warnings });
+      handleLaunchQueue(items, launchStatus, session, job, { resumeMode: true })
+        .then(resData => broadcast('launch_done', resData))
+        .catch(err => broadcast('launch_done', { ok: false, jobId: job.jobId, owner: session.username, error: err.message || String(err), results: [] }));
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/launch/logs') {
+      return sendJson(res, 200, { ok: true, logs: loadLaunchLogs() });
+    }
+
+    if (req.method === 'DELETE' && pathname === '/api/launch/logs') {
+      if (!requireAdmin()) return;
+      clearLaunchLogs();
+      appendTeamActivity({ user: session.displayName, module: 'Launch', account: 'ALL', summary: 'Cleared Launch Checkpoint Logs' });
+      return sendJson(res, 200, { ok: true, logs: [] });
     }
 
     if (req.method === 'POST' && pathname === '/api/stop') {
