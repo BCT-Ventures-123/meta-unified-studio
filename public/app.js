@@ -836,25 +836,21 @@ function syncPartnershipControlForAccount(acct, preferredVal = null) {
   if (!pSel || !acct) return;
   const noPartner = acct.partner === false;
   const optOn = Array.from(pSel.options).find(o => o.value === 'ON');
-  const optBoth = Array.from(pSel.options).find(o => o.value === 'BOTH');
   const optAuto = Array.from(pSel.options).find(o => o.value === 'Auto');
   if (optOn) {
     optOn.disabled = noPartner;
     optOn.textContent = noPartner ? 'ON (No Partner Permission)' : 'ON (Sponsor Partnership)';
-  }
-  if (optBoth) {
-    optBoth.disabled = noPartner;
-    optBoth.textContent = noPartner ? 'Both (No Partner Permission)' : 'Partnership + Own Page (Both)';
   }
   if (optAuto) {
     optAuto.textContent = noPartner
       ? 'Auto (OFF — Direct Only)'
       : (acct.partner === 'always_on' ? 'Auto (ON — Sponsor)' : 'Auto (Policy)');
   }
+  const normalizedPref = preferredVal === 'BOTH' ? 'ON' : preferredVal;
   if (noPartner) {
     pSel.value = 'OFF';
-  } else if (preferredVal && ['Auto', 'ON', 'BOTH', 'OFF'].includes(preferredVal)) {
-    pSel.value = preferredVal;
+  } else if (normalizedPref && ['Auto', 'ON', 'OFF'].includes(normalizedPref)) {
+    pSel.value = normalizedPref;
   } else if (STATE.lastBuilderAccount !== acct.name) {
     pSel.value = 'Auto';
   }
@@ -3402,7 +3398,7 @@ async function applyPusherSelected() {
   if (!items.length) return showErrorBanner('Select at least one ready ad set to top up.');
   const partnershipMode = document.getElementById('pusherPartnershipMode')?.value || 'config';
   const modeLabel = partnershipMode === 'config'
-    ? 'Account Config (ON = Partner+Own, OFF = Own)'
+    ? 'Account Config (ON = Partnership, OFF = Own)'
     : (partnershipMode === 'block' ? 'Own Page Only — Partnership Blocked' : 'Template Mode');
   await withBusyAction('pusher_apply', `Starting Ad Pusher (${items.length} Ad Sets)...`, `Uploading unused Drive creatives (${modeLabel}).`, 'btnPusherApply', async () => {
     try {
@@ -4208,7 +4204,7 @@ function renderAccountsGrid() {
     const pBadgeCls = partnerState === 'always_on'
       ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
       : (partnerState === 'off' ? 'bg-slate-100 border-slate-300 text-slate-700' : 'bg-indigo-50 border-indigo-200 text-indigo-700');
-    const pBadgeTxt = partnerState === 'always_on' ? 'Partnership ON (Partner+Own)' : (partnerState === 'off' ? 'Partnership OFF (Own Only)' : 'Partnership Auto');
+    const pBadgeTxt = partnerState === 'always_on' ? 'Partnership ON (Sponsor)' : (partnerState === 'off' ? 'Partnership OFF (Own Only)' : 'Partnership Auto');
     return `
       <div class="rounded-2xl border border-slate-200 p-4 space-y-2 text-xs">
         <div class="flex items-center justify-between">
@@ -4221,7 +4217,7 @@ function renderAccountsGrid() {
         <div class="flex items-center justify-between gap-2 pt-0.5">
           <span class="px-2 py-0.5 rounded-md border text-[10px] font-bold ${pBadgeCls}">${esc(pBadgeTxt)}</span>
           <select onchange="toggleAccountPartner('${esc(a.name)}', this.value)" class="rounded-md border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold admin-lockable" title="Partnership Setting for Relaunch & Pusher">
-            <option value="always_on" ${partnerState === 'always_on' ? 'selected' : ''}>ON (Partner+Own)</option>
+            <option value="always_on" ${partnerState === 'always_on' ? 'selected' : ''}>ON (Sponsor)</option>
             <option value="off" ${partnerState === 'off' ? 'selected' : ''}>OFF (Own Only)</option>
             <option value="auto" ${partnerState === 'auto' ? 'selected' : ''}>Auto</option>
           </select>
@@ -4247,7 +4243,7 @@ async function toggleAccountPartner(name, partner) {
       await refreshBootstrapQuiet();
       renderAccountsGrid();
     }
-    const lbl = partner === 'always_on' ? 'ON (Partnership + Own Account)' : (partner === 'off' ? 'OFF (Own FB/IG Only)' : 'Auto');
+    const lbl = partner === 'always_on' ? 'ON (Sponsor Partnership)' : (partner === 'off' ? 'OFF (Own FB/IG Only)' : 'Auto');
     showToast(`${name} Partnership set to ${lbl}.`, 'success');
   } catch (e) { showErrorBanner(e.message); }
 }

@@ -1358,7 +1358,7 @@ const server = http.createServer(async (req, res) => {
       else st.accounts[name].partner = 'auto';
       saveStore(st);
       const acct = getAccountPublicList().find(a => a.name === name);
-      appendTeamActivity({ user: session.displayName, module: 'Accounts', account: name, summary: `Set Partnership -> ${st.accounts[name].partner === 'always_on' ? 'ON (Partner+Own)' : (st.accounts[name].partner === false ? 'OFF (Own Only)' : 'Auto')}` });
+      appendTeamActivity({ user: session.displayName, module: 'Accounts', account: name, summary: `Set Partnership -> ${st.accounts[name].partner === 'always_on' ? 'ON (Sponsor Partnership)' : (st.accounts[name].partner === false ? 'OFF (Own Only)' : 'Auto')}` });
       return sendJson(res, 200, { ok: true, account: acct, accounts: getAccountPublicList() });
     }
 

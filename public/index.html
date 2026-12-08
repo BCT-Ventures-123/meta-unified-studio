@@ -438,7 +438,6 @@
                     <select id="fPartnership" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs outline-none">
                       <option value="Auto">Auto (Policy)</option>
                       <option value="ON">ON (Sponsor Partnership)</option>
-                      <option value="BOTH">Partnership + Own Page (Both)</option>
                       <option value="OFF">OFF (Direct Own Page)</option>
                     </select>
                   </div>
@@ -940,10 +939,10 @@
                 <span>Target Live Ads</span>
                 <input id="pusherTargetAds" type="number" value="6" min="1" max="15" class="w-14 rounded-lg border border-slate-300 px-2 py-1 text-xs font-semibold" />
               </label>
-              <label class="inline-flex items-center gap-1 text-xs text-slate-600" title="Follows each Account's Partnership config (ON = Partnership + Own Page, OFF = Own Page Only)">
+              <label class="inline-flex items-center gap-1 text-xs text-slate-600" title="Follows each Account's Partnership config (ON = Partnership Ad ON, OFF = Own Page Only)">
                 <span>Push Identity</span>
                 <select id="pusherPartnershipMode" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-semibold">
-                  <option value="config" selected>Account Config (ON = Partner+Own, OFF = Own)</option>
+                  <option value="config" selected>Account Config (ON = Partnership, OFF = Own)</option>
                   <option value="block">Force Own Page Only (Block)</option>
                   <option value="template">Template Only</option>
                 </select>
@@ -1983,7 +1982,7 @@
         <div>
           <label class="block font-semibold mb-1">Partnership Config (Relaunch &amp; Pusher)</label>
           <select id="accPartner" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-semibold">
-            <option value="always_on">ON — Launch Partnership + Own Account</option>
+            <option value="always_on">ON — Partnership Ad ON (Single Ad)</option>
             <option value="off">OFF — Own FB / IG Account Only</option>
             <option value="auto">Auto (Match Existing Template)</option>
           </select>
