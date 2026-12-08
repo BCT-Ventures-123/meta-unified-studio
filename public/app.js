@@ -28,6 +28,7 @@ const STATE = {
   // Panel Control (Meta Ads Manager-style hierarchy: campaigns -> adsets -> ads)
   panelMode: 'campaigns',
   panelRows: [],
+  panelLogs: [],
   panelDupCampaigns: [],
   activePanelDupJobId: null,
   panelDupRow: null,
@@ -567,6 +568,7 @@ function connectSSE() {
     if (!d.ok && d.error) showToast(`Duplicate failed: ${d.error}`, 'error');
     else if (list.length) showToast(`Duplicated ${okCount}/${list.length} campaign copy(ies)!`, okCount === list.length ? 'success' : 'info');
     setTimeout(hideLiveBanner, 1200);
+    if (STATE.panelMode === 'logs') loadPanelEditLogs(false);
     refreshTeamStatusQuiet();
   });
 
@@ -642,11 +644,13 @@ function renderAccountMeterStrip() {
         ? `<button onclick="resetAcctCooldown('${esc(name)}')" title="Reset API Cooldown" class="ml-1 text-[10px] underline font-bold text-rose-700">Reset</button>`
         : '';
 
+    const todayTxt = st.callsToday != null ? ` · Today ${st.callsToday}` : '';
+    const metaNote = st.metaPct ? `Meta API header: ${st.metaPct}%` : 'Idle / Low';
     return `
-      <div class="shrink-0 rounded-xl border ${ring} px-2.5 py-1.5 min-w-[146px] space-y-1">
+      <div class="shrink-0 rounded-xl border ${ring} px-2.5 py-1.5 min-w-[158px] space-y-1">
         <div class="flex items-center justify-between gap-1.5 text-[11px]">
           <span class="font-bold">${esc(name)}</span>
-          <span class="font-semibold">${st.effectivePct}% <span class="opacity-70">(${st.calls1h}/${st.hourlyCallCap})</span></span>
+          <span class="font-semibold" title="${esc(metaNote)} | 1h ${st.calls1h}/${st.hourlyCallCap}${todayTxt}">${st.effectivePct}% <span class="opacity-70">(${st.calls1h}/${st.hourlyCallCap}${todayTxt})</span></span>
         </div>
         <div class="w-full h-1 rounded-full bg-white/80 overflow-hidden border border-black/5">
           <div class="h-full ${barColor} transition-all" style="width:${Math.min(100, st.effectivePct)}%"></div>
@@ -1714,7 +1718,8 @@ function formatAboNewPreview(r) {
 
 function updatePanelChrome() {
   const mode = STATE.panelMode;
-  ['campaigns', 'adsets', 'ads'].forEach(m => {
+  const isLogs = mode === 'logs';
+  ['campaigns', 'adsets', 'ads', 'logs'].forEach(m => {
     const btn = document.getElementById(`panelSubBtn-${m}`);
     if (btn) {
       btn.className = m === mode
@@ -1723,7 +1728,7 @@ function updatePanelChrome() {
     }
     const badge = document.getElementById(`panelTabBadge-${m}`);
     if (badge) {
-      const cnt = (m === mode ? STATE.panelRows : (STATE.panelCache[m] || [])).length;
+      const cnt = m === 'logs' ? (STATE.panelLogs || []).length : (m === mode ? STATE.panelRows : (STATE.panelCache[m] || [])).length;
       if (cnt > 0) {
         badge.textContent = cnt;
         badge.classList.remove('hidden');
@@ -1733,7 +1738,10 @@ function updatePanelChrome() {
     }
   });
 
-  const isAds = mode === 'ads';
+  document.getElementById('panelTableWrap')?.classList.toggle('hidden', isLogs);
+  document.getElementById('panelLogsView')?.classList.toggle('hidden', !isLogs);
+
+  const isAds = mode === 'ads' || isLogs;
   const budgetGrp = document.getElementById('panelQuickBudgetGroup');
   const bidGrp = document.getElementById('panelQuickBidGroup');
   if (budgetGrp) budgetGrp.classList.toggle('hidden', isAds);
@@ -1932,14 +1940,21 @@ function getPanelScopeKey(mode) {
 
 async function setPanelMode(mode, opts = {}) {
   const prevMode = STATE.panelMode;
+  if (mode === 'logs') {
+    if (prevMode !== 'logs') STATE.panelCache[prevMode] = STATE.panelRows;
+    STATE.panelMode = 'logs';
+    updatePanelChrome();
+    await loadPanelEditLogs(false);
+    return;
+  }
   if (prevMode === mode && !opts.force) {
     updatePanelChrome();
     renderPanelTable();
     return;
   }
 
-  // Persist current tab's rows in cache before switching
-  STATE.panelCache[prevMode] = STATE.panelRows;
+  // Persist current tab's rows in cache before switching (ignore logs tab)
+  if (prevMode !== 'logs') STATE.panelCache[prevMode] = STATE.panelRows;
   STATE.panelCacheScope = STATE.panelCacheScope || {};
 
   // Meta Ads Manager hierarchy rules:
@@ -2560,6 +2575,7 @@ async function pushPanelSelected() {
     try {
       const items = ticked.map(r => ({
         id: r.id,
+        name: r.name,
         account: r.account,
         isCbo: !!r.isCbo,
         curStatus: r.status,
@@ -2600,6 +2616,75 @@ async function pushPanelSelected() {
       refreshTeamStatusQuiet();
     } catch (e) { showErrorBanner(e.message); }
   });
+}
+
+async function loadPanelEditLogs(showFeedback = false) {
+  try {
+    const res = await api('/api/panel/logs');
+    STATE.panelLogs = Array.isArray(res.logs) ? res.logs : [];
+    const acctEl = document.getElementById('panelLogAccountFilter');
+    if (acctEl) {
+      const prev = acctEl.value || 'ALL';
+      const extra = Array.from(new Set(STATE.panelLogs.map(l => l.account).filter(Boolean))).sort();
+      const baseAccts = (STATE.accounts || []).map(a => a.name);
+      const merged = Array.from(new Set([...baseAccts, ...extra]));
+      acctEl.innerHTML = `<option value="ALL">All Accounts</option>` + merged.map(a => `<option value="${esc(a)}">${esc(a)}</option>`).join('');
+      if (prev === 'ALL' || merged.includes(prev)) acctEl.value = prev;
+    }
+    renderPanelEditLogs();
+    updatePanelChrome();
+    if (showFeedback) showToast(`Loaded ${STATE.panelLogs.length} Panel edit log(s).`, 'info');
+  } catch (e) {
+    showErrorBanner(e.message);
+  }
+}
+
+function renderPanelEditLogs() {
+  const tbody = document.getElementById('panelLogsTableBody');
+  if (!tbody) return;
+  const acct = document.getElementById('panelLogAccountFilter')?.value || 'ALL';
+  const statusF = document.getElementById('panelLogStatusFilter')?.value || 'ALL';
+  const q = String(document.getElementById('panelLogSearch')?.value || '').trim().toLowerCase();
+
+  const rows = (STATE.panelLogs || []).filter(l => {
+    if (acct !== 'ALL' && !String(l.account || '').includes(acct)) return false;
+    if (statusF === 'OK' && !l.ok) return false;
+    if (statusF === 'FAIL' && l.ok) return false;
+    if (q && !matchesMultiSearch(q, [l.user, l.account, l.action, l.level, l.targetName, l.targetId, l.change, l.error])) return false;
+    return true;
+  });
+
+  const fmtTime = iso => {
+    try {
+      return new Intl.DateTimeFormat('en-IN', {
+        timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true
+      }).format(new Date(iso));
+    } catch { return String(iso || ''); }
+  };
+
+  tbody.innerHTML = rows.map(l => `
+    <tr class="${l.ok ? 'hover:bg-slate-50' : 'bg-rose-50/40 hover:bg-rose-50/70'}">
+      <td class="px-3 py-2 text-slate-500 whitespace-nowrap">${esc(fmtTime(l.at))}</td>
+      <td class="px-3 py-2 font-semibold text-slate-700">${esc(l.user || 'Team')}</td>
+      <td class="px-3 py-2 font-bold text-slate-900 whitespace-nowrap">${esc(l.account)}</td>
+      <td class="px-3 py-2"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${l.ok ? 'bg-indigo-50 text-indigo-700' : 'bg-rose-100 text-rose-700'}">${esc(l.action)}</span></td>
+      <td class="px-3 py-2 max-w-[260px]">
+        <p class="font-semibold text-slate-900 truncate" title="${esc(l.targetName)}">${esc(l.targetName)}</p>
+        <p class="text-[10px] text-slate-400 font-mono">${esc(l.targetId)}</p>
+      </td>
+      <td class="px-3 py-2 ${l.ok ? 'text-emerald-700 font-semibold' : 'text-rose-700 font-semibold'}">${l.ok ? '✅ ' : '❌ '}${esc(l.change || l.error)}</td>
+    </tr>`).join('') || '<tr><td colspan="6" class="p-8 text-center text-slate-400">No Panel edit logs match current filters yet.</td></tr>';
+}
+
+async function clearPanelEditLogsUi() {
+  if (!confirm('Clear all saved Panel Edit Logs?')) return;
+  try {
+    await api('/api/panel/logs', { method: 'DELETE' });
+    STATE.panelLogs = [];
+    renderPanelEditLogs();
+    updatePanelChrome();
+    showToast('Panel Edit Logs cleared.', 'info');
+  } catch (e) { showErrorBanner(e.message); }
 }
 
 async function duplicatePanelRow(id) {

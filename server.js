@@ -117,7 +117,9 @@ const {
   duplicatePanelEntity,
   duplicateCampaignsBatch,
   scanAdsetsGeoExpansion,
-  disableAdsetsGeoExpansion
+  disableAdsetsGeoExpansion,
+  loadPanelEditLogs,
+  clearPanelEditLogs
 } = require('./lib/panel');
 const {
   analyzeAdSets,
@@ -1299,6 +1301,17 @@ const server = http.createServer(async (req, res) => {
         until: body.until || ''
       });
       return sendJson(res, 200, data);
+    }
+
+    if (req.method === 'GET' && pathname === '/api/panel/logs') {
+      return sendJson(res, 200, { ok: true, logs: loadPanelEditLogs() });
+    }
+
+    if (req.method === 'DELETE' && pathname === '/api/panel/logs') {
+      if (!requireAdmin()) return;
+      clearPanelEditLogs();
+      appendTeamActivity({ user: session.displayName, module: 'Panel Control', account: 'ALL', summary: 'Cleared Panel Edit Logs' });
+      return sendJson(res, 200, { ok: true, logs: [] });
     }
 
     if (req.method === 'POST' && pathname === '/api/panel/push') {

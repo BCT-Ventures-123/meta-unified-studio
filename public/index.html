@@ -655,6 +655,11 @@
                   <span>Ads</span>
                   <span id="panelTabBadge-ads" class="hidden px-1.5 py-0.2 rounded-full text-[10px] bg-indigo-100 text-indigo-700"></span>
                 </button>
+                <button onclick="setPanelMode('logs')" id="panelSubBtn-logs" class="px-3 py-1.5 rounded-lg text-slate-600 inline-flex items-center gap-1.5">
+                  <i data-lucide="clipboard-list" class="w-3.5 h-3.5"></i>
+                  <span>Edit Logs</span>
+                  <span id="panelTabBadge-logs" class="hidden px-1.5 py-0.2 rounded-full text-[10px] bg-indigo-100 text-indigo-700"></span>
+                </button>
               </div>
 
               <select id="panelAccountFilter" class="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold outline-none">
@@ -801,7 +806,7 @@
         </div>
 
           <div id="panelDupStatusBanner" class="hidden"></div>
-          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-x-auto thin-scroll">
+          <div id="panelTableWrap" class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-x-auto thin-scroll">
           <table class="w-full text-left text-xs">
             <thead class="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase text-[11px]">
               <tr id="panelTableHead"></tr>
@@ -810,6 +815,41 @@
               <tr><td class="p-8 text-center text-slate-400">Select accounts and click <strong>Load Live</strong> to view Campaigns, drill into Ad Sets &amp; Ads, or search by ID.</td></tr>
             </tbody>
           </table>
+        </div>
+
+        <div id="panelLogsView" class="hidden bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 class="text-sm font-bold text-slate-900">Panel Control Edit &amp; Duplicate History</h3>
+              <p class="text-[11px] text-slate-500">Persistent audit trail of every status, budget, bid, duplicate, and cross-account clone (last 500 actions).</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <select id="panelLogAccountFilter" onchange="renderPanelEditLogs()" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold"></select>
+              <select id="panelLogStatusFilter" onchange="renderPanelEditLogs()" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold">
+                <option value="ALL">All Outcomes</option>
+                <option value="OK">Success Only</option>
+                <option value="FAIL">Failed Only</option>
+              </select>
+              <input id="panelLogSearch" type="text" oninput="renderPanelEditLogs()" placeholder="Search campaign, adset, error..." class="w-52 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 outline-none focus:border-indigo-500" />
+              <button type="button" onclick="loadPanelEditLogs(true)" class="px-3 py-1.5 rounded-lg bg-slate-900 text-white font-semibold hover:bg-slate-800">Refresh</button>
+              <button type="button" onclick="clearPanelEditLogsUi()" class="px-3 py-1.5 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 font-semibold hover:bg-rose-100 admin-lockable">Clear Logs</button>
+            </div>
+          </div>
+          <div class="overflow-x-auto thin-scroll border border-slate-200 rounded-xl">
+            <table class="w-full text-left text-xs">
+              <thead class="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase text-[10px]">
+                <tr>
+                  <th class="px-3 py-2">Time (IST)</th>
+                  <th class="px-3 py-2">User</th>
+                  <th class="px-3 py-2">Account</th>
+                  <th class="px-3 py-2">Action</th>
+                  <th class="px-3 py-2">Target</th>
+                  <th class="px-3 py-2">Change / Result</th>
+                </tr>
+              </thead>
+              <tbody id="panelLogsTableBody" class="divide-y divide-slate-100"></tbody>
+            </table>
+          </div>
         </div>
       </section>
 
