@@ -794,7 +794,7 @@ function populateDropdowns() {
   preserveSelect('geoCleanupAccountFilter', allAcctOpts, 'ALL');
   preserveSelect('cleanupQuotaAccount', acctOpts);
   preserveSelect('topAdSetsTgtAcctFilter', allAcctOpts, 'ALL');
-  preserveSelect('aslState', STATE.states.map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join(''), STATE.states.includes('APTS') ? 'APTS' : '');
+  preserveSelect('aslState', fStateHtml, STATE.states.includes('APTS') ? 'APTS' : '');
   preserveSelect('aslIG', igHtml);
 
   onBuilderAccountChange();
@@ -831,10 +831,14 @@ async function stopMyActiveJobs() {
 // ══════════════════════════════════════════════════════════════════════════════
 // MODE 1: LAUNCH STUDIO & ATOMIC MULTI-USER QUEUE
 // ══════════════════════════════════════════════════════════════════════════════
+function isAcctPartnerOn(acct) {
+  return !!(acct && (acct.partner === true || acct.partner === 'always_on' || String(acct.partner || '').toLowerCase() === 'on'));
+}
+
 function syncPartnershipControlForAccount(acct, preferredVal = null) {
   const pSel = document.getElementById('fPartnership');
   if (!pSel || !acct) return;
-  const isConfigOn = (acct.partner === true || acct.partner === 'always_on' || String(acct.partner || '').toLowerCase() === 'on');
+  const isConfigOn = isAcctPartnerOn(acct);
   const optOn = Array.from(pSel.options).find(o => o.value === 'ON');
   if (optOn) {
     optOn.disabled = !isConfigOn;
@@ -850,16 +854,32 @@ function syncPartnershipControlForAccount(acct, preferredVal = null) {
   STATE.lastBuilderAccount = acct.name;
 }
 
-function onBuilderAccountChange() {
+function onBuilderAccountChange(opts = {}) {
   const acct = STATE.accountMap[document.getElementById('fAccount').value];
   if (!acct) return;
-  const isConfigOn = (acct.partner === true || acct.partner === 'always_on' || String(acct.partner || '').toLowerCase() === 'on');
+  const acctChanged = STATE.lastBuilderAccount !== acct.name;
+  const forceUrl = !!(opts && opts.forceUrl);
+  const isConfigOn = isAcctPartnerOn(acct);
   const partnerLbl = isConfigOn ? 'Partnership ON' : 'Partnership OFF (Direct)';
   document.getElementById('fAccountPixelHint').textContent = `Page: ${acct.page || 'Auto'} · Pixel: ${acct.pixel || 'Auto'} · ${partnerLbl}`;
   const keepDupUrl = !!(STATE.duplicatingMode && document.getElementById('fDupKeepUrl')?.checked);
+  const urlInput = document.getElementById('fDestUrl');
   if (!STATE.editingQueueId) {
-    if (!keepDupUrl) document.getElementById('fDestUrl').value = acct.destUrl || '';
-    syncPartnershipControlForAccount(acct, STATE.duplicatingMode ? document.getElementById('fPartnership')?.value : null);
+    if (!keepDupUrl && (acctChanged || forceUrl || !(urlInput && urlInput.value.trim()))) {
+      if (urlInput) urlInput.value = acct.destUrl || '';
+      const badge = document.getElementById('urlVerifyBadge');
+      if (badge) badge.textContent = '';
+    }
+    const prefPartnership = (STATE.duplicatingMode && !acctChanged) ? document.getElementById('fPartnership')?.value : null;
+    syncPartnershipControlForAccount(acct, prefPartnership);
+    if (STATE.duplicatingMode && acctChanged) {
+      const prod = document.getElementById('fProduct')?.value || 'AT';
+      const state = document.getElementById('fState')?.value || 'APTS';
+      const ig = document.getElementById('fIG')?.value || '';
+      const mode = document.getElementById('fBudgetMode')?.value || 'ABO';
+      const curNum = document.getElementById('fCampNum')?.value || 'Camp 1';
+      document.getElementById('fCampNum').value = nextCampNumOption(acct.name, prod, state, ig, mode, curNum);
+    }
   } else {
     syncPartnershipControlForAccount(acct, document.getElementById('fPartnership')?.value);
   }
@@ -1299,15 +1319,20 @@ function resetBuilderForm() {
   STATE.editingQueueId = null;
   STATE.duplicatingMode = false;
   STATE.adsetsLocked = false;
+  const keepCb = document.getElementById('fDupKeepUrl');
+  if (keepCb) keepCb.checked = false;
+  const badge = document.getElementById('urlVerifyBadge');
+  if (badge) badge.textContent = '';
   document.getElementById('btnSaveToQueueText').textContent = 'Add Campaign to Queue';
   document.getElementById('btnCancelEdit').classList.add('hidden');
   updateDuplicateUiState();
   STATE.builderAdSets = [];
   addBuilderAdSet();
-  const acct = STATE.accountMap[document.getElementById('fAccount')?.value];
-  if (acct) {
-    syncPartnershipControlForAccount(acct, acct.partner === false ? 'OFF' : 'Auto');
-  }
+  onBuilderAccountChange({ forceUrl: true });
+  onBuilderStateChange();
+  onBuilderIGChange();
+  onBidStrategyChange();
+  updateNamePreview();
 }
 
 function cancelEditQueue() {
@@ -1378,13 +1403,15 @@ async function saveBuilderToQueue({ keepForDuplicate = false } = {}) {
       STATE.editingQueueId = null;
       STATE.duplicatingMode = true;
       STATE.adsetsLocked = true;
+      const keepCb = document.getElementById('fDupKeepUrl');
+      if (keepCb) keepCb.checked = false;
       document.getElementById('fCampNum').value = nextCampNumOption(item.accountName, item.product, item.state, item.ig, item.budgetMode, item.campNum);
       document.getElementById('btnSaveToQueueText').textContent = 'Add Duplicate to Queue';
       document.getElementById('btnCancelEdit').classList.remove('hidden');
       updateDuplicateUiState();
       renderBuilderAdSets();
       updateNamePreview();
-      showToast(`Staged "${item.campName}" — all ${item.adsets.length} Ad Sets kept! Change Account / IG / Budget to stage another.`, 'success');
+      showToast(`Staged "${item.campName}" — all ${item.adsets.length} Ad Sets kept! Switch Account to auto-load its URL & Settings.`, 'success');
     } else {
       resetBuilderForm();
     }
@@ -1401,8 +1428,10 @@ function duplicateQueueItem(uid) {
   STATE.editingQueueId = null;
   STATE.duplicatingMode = true;
   STATE.adsetsLocked = true;
+  const keepCb = document.getElementById('fDupKeepUrl');
+  if (keepCb) keepCb.checked = false;
   document.getElementById('fAccount').value = q.accountName;
-  onBuilderAccountChange();
+  onBuilderAccountChange({ forceUrl: false });
   document.getElementById('fProduct').value = q.product;
   document.getElementById('fState').value = q.state;
   document.getElementById('fBudgetMode').value = q.budgetMode;
@@ -1416,12 +1445,12 @@ function duplicateQueueItem(uid) {
     document.getElementById('fValueRule').value = q.valueRule;
   }
   const acct = STATE.accountMap[q.accountName];
-  syncPartnershipControlForAccount(acct, (acct && acct.partner === false) ? 'OFF' : (q.partnership || 'Auto'));
+  syncPartnershipControlForAccount(acct, q.partnership || (isAcctPartnerOn(acct) ? 'ON' : 'OFF'));
   if (q.placements) document.getElementById('fPlacements').value = q.placements;
   if (q.gender) document.getElementById('fGender').value = q.gender;
   if (q.ageMin) document.getElementById('fAgeMin').value = q.ageMin;
   if (q.ageMax) document.getElementById('fAgeMax').value = q.ageMax;
-  document.getElementById('fDestUrl').value = q.destUrl || '';
+  document.getElementById('fDestUrl').value = q.destUrl || (acct && acct.destUrl) || '';
   STATE.builderAdSets = JSON.parse(JSON.stringify(q.adsets || []));
   STATE.builderAdSets.forEach(as => {
     if (as.mediaSource !== 'local' && as.offer) ensureLanguagesForOffer(as.product, as.offer);
@@ -1429,11 +1458,14 @@ function duplicateQueueItem(uid) {
   document.getElementById('fAdsetCount').value = STATE.builderAdSets.length || 1;
   document.getElementById('btnSaveToQueueText').textContent = 'Add Duplicate to Queue';
   document.getElementById('btnCancelEdit').classList.remove('hidden');
+  onBuilderStateChange();
+  onBuilderIGChange();
+  onBidStrategyChange();
   updateDuplicateUiState();
   renderBuilderAdSets();
   updateNamePreview();
   document.getElementById('btnSaveToQueue').scrollIntoView({ behavior: 'smooth', block: 'center' });
-  showToast(`Loaded "${q.campName}" with ${STATE.builderAdSets.length} Ad Sets preserved — change Account, IG, or Budget and save!`, 'info');
+  showToast(`Loaded "${q.campName}" with ${STATE.builderAdSets.length} Ad Sets preserved — switch Account to auto-load its URL & Settings!`, 'info');
 }
 
 function openMultiCloneModal() {
@@ -1442,7 +1474,7 @@ function openMultiCloneModal() {
   document.getElementById('multiCloneAccounts').innerHTML = STATE.accounts.map(a => `
     <label class="flex items-center justify-between gap-2 px-2 py-1 rounded hover:bg-white cursor-pointer">
       <span class="flex items-center gap-1.5 font-semibold"><input type="checkbox" class="mc-acct rounded" value="${esc(a.name)}" ${a.name === curAcct ? 'checked' : ''} /> ${esc(a.name)}</span>
-      <span class="text-[10px] text-slate-400">${a.partner === false ? 'Own Page' : 'Partner OK'}</span>
+      <span class="text-[10px] text-slate-400">${isAcctPartnerOn(a) ? 'Partner ON' : 'Partner OFF'}</span>
     </label>`).join('');
   document.getElementById('multiCloneIgs').innerHTML = STATE.igPresets.map(ig => `
     <label class="flex items-center gap-1.5 px-2 py-1 rounded hover:bg-white cursor-pointer font-medium">
@@ -1475,7 +1507,7 @@ async function confirmMultiClone() {
         ig: igName,
         campNum: nextNum,
         campName,
-        partnership: (acct && acct.partner === false) ? 'OFF' : baseItem.partnership,
+        partnership: isAcctPartnerOn(acct) ? ((acct.name === baseItem.accountName && baseItem.partnership === 'OFF') ? 'OFF' : 'ON') : 'OFF',
         valueRule: vrRules.includes(baseItem.valueRule) ? baseItem.valueRule : 'None',
         destUrl: keepUrl ? baseItem.destUrl : ((acct && acct.destUrl) || baseItem.destUrl),
         adsets: JSON.parse(JSON.stringify(baseItem.adsets || []))
@@ -1617,16 +1649,19 @@ function editQueueItem(uid) {
     document.getElementById('fValueRule').value = q.valueRule;
   }
   const acct = STATE.accountMap[q.accountName];
-  syncPartnershipControlForAccount(acct, (acct && acct.partner === false) ? 'OFF' : (q.partnership || 'Auto'));
+  syncPartnershipControlForAccount(acct, q.partnership || (isAcctPartnerOn(acct) ? 'ON' : 'OFF'));
   if (q.placements) document.getElementById('fPlacements').value = q.placements;
   if (q.gender) document.getElementById('fGender').value = q.gender;
   if (q.ageMin) document.getElementById('fAgeMin').value = q.ageMin;
   if (q.ageMax) document.getElementById('fAgeMax').value = q.ageMax;
-  document.getElementById('fDestUrl').value = q.destUrl || '';
+  document.getElementById('fDestUrl').value = q.destUrl || (acct && acct.destUrl) || '';
   STATE.builderAdSets = JSON.parse(JSON.stringify(q.adsets || []));
   STATE.builderAdSets.forEach(as => {
     if (as.mediaSource !== 'local' && as.offer) ensureLanguagesForOffer(as.product, as.offer);
   });
+  onBuilderStateChange();
+  onBuilderIGChange();
+  onBidStrategyChange();
   renderBuilderAdSets();
   updateNamePreview();
   document.getElementById('btnSaveToQueueText').textContent = 'Update Staged Campaign';
