@@ -22,6 +22,7 @@ const STATE = {
   igCombineCheckedIdx: new Set(),
   adCopies: {},
   builderAdSets: [],
+  campNameManual: false,
   queue: [],
   launchHistory: [],
   logs: [],
@@ -1349,6 +1350,15 @@ function onBuilderCampCountChange() {
   updateNamePreview();
 }
 
+function onCustomCampNameInput() {
+  STATE.campNameManual = true;
+}
+
+function resetCustomCampName() {
+  STATE.campNameManual = false;
+  updateNamePreview();
+}
+
 function updateNamePreview() {
   const prod = document.getElementById('fProduct').value;
   const state = document.getElementById('fState').value;
@@ -1356,13 +1366,25 @@ function updateNamePreview() {
   const mode = document.getElementById('fBudgetMode').value;
   const num = document.getElementById('fCampNum').value;
   const bgt = document.getElementById('fBudget').value || 500;
+  const nameEl = document.getElementById('fCampName');
+  const hintEl = document.getElementById('fCampNameMultiHint');
   if (count > 1 && !STATE.editingQueueId) {
     const startN = parseInt((String(num).match(/\d+/) || ['1'])[0], 10) || 1;
     const igs = getBuilderMultiIgSelections().map(x => x.replace(/\s+/g, '')).join('/');
-    document.getElementById('previewCampName').textContent = `${prod} ${state} Camp ${startN}..${startN + count - 1} [${igs}] ${mode}`;
+    if (nameEl && !STATE.campNameManual) {
+      nameEl.value = `${prod} ${state}`;
+    }
+    if (hintEl) {
+      hintEl.classList.remove('hidden');
+      const basePrefix = (nameEl && nameEl.value.trim()) || `${prod} ${state}`;
+      hintEl.textContent = `Creates ${count} campaigns: ${basePrefix} Camp ${startN}..${startN + count - 1} [${igs}] ${mode}`;
+    }
   } else {
     const ig = (document.getElementById('fIG').value || '').replace(/\s+/g, '');
-    document.getElementById('previewCampName').textContent = `${prod} ${state} ${num} ${ig} ${mode}`;
+    if (nameEl && !STATE.campNameManual) {
+      nameEl.value = `${prod} ${state} ${num} ${ig} ${mode}`;
+    }
+    if (hintEl) hintEl.classList.add('hidden');
   }
   document.getElementById('previewBudgetTag').textContent = `${mode} • ₹${bgt}/day${count > 1 && !STATE.editingQueueId ? ` • ${count} Camps` : ''}`;
   document.getElementById('previewAdsetNames').innerHTML = STATE.builderAdSets.map((as, i) =>
@@ -1410,6 +1432,7 @@ function resetBuilderForm() {
   STATE.editingQueueId = null;
   STATE.duplicatingMode = false;
   STATE.adsetsLocked = false;
+  STATE.campNameManual = false;
   const keepCb = document.getElementById('fDupKeepUrl');
   if (keepCb) keepCb.checked = false;
   const exclEl = document.getElementById('fExcludeState');
@@ -1442,7 +1465,16 @@ function buildQueueItemFromBuilder(overrides = {}) {
   const ig = overrides.ig || document.getElementById('fIG').value;
   const budgetMode = document.getElementById('fBudgetMode').value;
   const campNum = overrides.campNum || document.getElementById('fCampNum').value;
-  const campName = `${prod} ${state} ${campNum} ${String(ig || '').replace(/\s+/g, '')} ${budgetMode}`;
+  const igClean = String(ig || '').replace(/\s+/g, '');
+  const autoSingleName = `${prod} ${state} ${campNum} ${igClean} ${budgetMode}`;
+  const typedCampName = (document.getElementById('fCampName')?.value || '').trim();
+  let campName = autoSingleName;
+  if (overrides.isMulti) {
+    const basePrefix = (STATE.campNameManual && typedCampName) ? typedCampName : `${prod} ${state}`;
+    campName = `${basePrefix} ${campNum} ${igClean} ${budgetMode}`.replace(/\s+/g, ' ').trim();
+  } else if (typedCampName) {
+    campName = typedCampName;
+  }
   return {
     uid: overrides.uid || STATE.editingQueueId || `q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
     selected: true,
@@ -1499,7 +1531,7 @@ async function saveBuilderToQueue({ keepForDuplicate = false } = {}) {
   const startN = parseInt((String(startNumRaw).match(/\d+/) || ['1'])[0], 10) || 1;
   const igSelections = getBuilderMultiIgSelections();
   const itemsToStage = campCount > 1
-    ? igSelections.map((igName, idx) => buildQueueItemFromBuilder({ ig: igName, campNum: `Camp ${startN + idx}` }))
+    ? igSelections.map((igName, idx) => buildQueueItemFromBuilder({ ig: igName, campNum: `Camp ${startN + idx}`, isMulti: true }))
     : [buildQueueItemFromBuilder()];
 
   try {
@@ -1581,6 +1613,7 @@ function duplicateQueueItem(uid) {
   onBidStrategyChange();
   updateDuplicateUiState();
   renderBuilderAdSets();
+  STATE.campNameManual = false;
   updateNamePreview();
   document.getElementById('btnSaveToQueue').scrollIntoView({ behavior: 'smooth', block: 'center' });
   showToast(`Loaded "${q.campName}" with ${STATE.builderAdSets.length} Ad Sets preserved — switch Account to auto-load its URL & Settings!`, 'info');
@@ -1786,6 +1819,13 @@ function editQueueItem(uid) {
   onBuilderIGChange();
   onBidStrategyChange();
   renderBuilderAdSets();
+  if (q.campName) {
+    STATE.campNameManual = true;
+    const nameEl = document.getElementById('fCampName');
+    if (nameEl) nameEl.value = q.campName;
+  } else {
+    STATE.campNameManual = false;
+  }
   updateNamePreview();
   document.getElementById('btnSaveToQueueText').textContent = 'Update Staged Campaign';
   document.getElementById('btnCancelEdit').classList.remove('hidden');
@@ -1949,11 +1989,16 @@ function mapClientPanelRow(r, mode) {
     spendToday: Number(r.spendToday || 0),
     impressions: Number(r.impressions || 0),
     clicks: Number(r.clicks || 0),
-    ctr: Number(r.ctr || 0),
+    linkClicks: Number(r.linkClicks || 0),
+    cpm: Number(r.cpm || 0),
     cpc: Number(r.cpc || 0),
+    ctr: Number(r.ctr || 0),
+    cvr: Number(r.cvr || 0),
+    linkCvr: Number(r.linkCvr || 0),
     realSales: Number(r.realSales || 0),
     cpt: Number(r.cpt || 0),
     selected: false,
+    newName: r.name || '',
     newStatus: r.status,
     newBudgetRs: r.curBudgetRs || '',
     newBidRs: mode === 'campaigns' ? (r.curAdSetBidRs || '') : (r.curBidRs || ''),
@@ -2617,24 +2662,24 @@ function renderPanelTable() {
 
   if (isCamp) {
     head.innerHTML = `<th class="p-3 w-8"><input type="checkbox" ${allTicked ? 'checked' : ''} onchange="togglePanelSelectAll(this.checked)" /></th>
-       <th class="p-3">Account</th><th class="p-3">Campaign (Click to view Ad Sets)</th><th class="p-3">Mode</th>
+       <th class="p-3">Account</th><th class="p-3">Campaign (Editable Name &amp; Ad Sets)</th><th class="p-3">Mode</th>
        <th class="p-3">Status</th><th class="p-3">Cur Budget</th><th class="p-3">New Budget (CBO / ABO Sets)</th>
        <th class="p-3">Cur AdSet Bid</th><th class="p-3">New AdSet Bid (₹)</th>
-       <th class="p-3">${inlineSortSelect}</th><th class="p-3">Actions</th>`;
+       <th class="p-3">${inlineSortSelect}</th><th class="p-3">CPM · CPC · CTR · Real CVR</th><th class="p-3">Actions</th>`;
   } else if (isAds) {
     head.innerHTML = `<th class="p-3 w-8"><input type="checkbox" ${allTicked ? 'checked' : ''} onchange="togglePanelSelectAll(this.checked)" /></th>
        <th class="p-3">Account</th><th class="p-3">Ad &amp; Hierarchy</th><th class="p-3">Status</th>
        <th class="p-3">Delivery</th><th class="p-3">Spend (${esc(dateLbl)})</th><th class="p-3">Impr / Clicks</th>
-       <th class="p-3">CTR / CPC</th><th class="p-3">Sales / CPT</th><th class="p-3">Actions</th>`;
+       <th class="p-3">CPM / CPC</th><th class="p-3">CTR / Real CVR</th><th class="p-3">Real Sales / CPT</th><th class="p-3">Actions</th>`;
   } else {
     head.innerHTML = `<th class="p-3 w-8"><input type="checkbox" ${allTicked ? 'checked' : ''} onchange="togglePanelSelectAll(this.checked)" /></th>
        <th class="p-3">Account</th><th class="p-3">Ad Set (Click to view Ads)</th><th class="p-3">Mode</th>
        <th class="p-3">Status</th><th class="p-3">Cur Budget</th><th class="p-3">New Budget (₹)</th>
        <th class="p-3">Cur Bid</th><th class="p-3">New Bid (₹)</th>
-       <th class="p-3">${inlineSortSelect}</th><th class="p-3">Actions</th>`;
+       <th class="p-3">${inlineSortSelect}</th><th class="p-3">CPM · CPC · CTR · Real CVR</th><th class="p-3">Actions</th>`;
   }
 
-  const colSpan = isAds ? 10 : 11;
+  const colSpan = isAds ? 11 : 12;
   if (!rows.length) {
     const q = (document.getElementById('panelSearch').value || '').trim();
     const hasId = /\d{6,}/.test(q);
@@ -2677,9 +2722,10 @@ function renderPanelTable() {
           </td>
           <td class="p-3"><span class="px-2 py-0.5 rounded-md text-[10px] font-bold ${delivCls}">${esc(deliv)}</span></td>
           <td class="p-3 font-semibold whitespace-nowrap">₹${Number(r.spendToday || 0)}</td>
-          <td class="p-3 whitespace-nowrap text-slate-600">${Number(r.impressions || 0).toLocaleString()} / ${Number(r.clicks || 0).toLocaleString()}</td>
-          <td class="p-3 whitespace-nowrap text-slate-600">${Number(r.ctr || 0)}% / ₹${Number(r.cpc || 0)}</td>
-          <td class="p-3 whitespace-nowrap">${Number(r.realSales || 0)}s · ${r.cpt ? '₹' + r.cpt : '—'}</td>
+          <td class="p-3 whitespace-nowrap text-slate-600 text-[11px]">${Number(r.impressions || 0).toLocaleString()} / ${Number(r.clicks || 0).toLocaleString()}${r.linkClicks ? `<br><span class="text-[10px] text-slate-400">Link: ${Number(r.linkClicks).toLocaleString()}</span>` : ''}</td>
+          <td class="p-3 whitespace-nowrap text-slate-700 text-[11px]">CPM <strong>₹${Number(r.cpm || 0)}</strong><br>CPC <strong>₹${Number(r.cpc || 0)}</strong></td>
+          <td class="p-3 whitespace-nowrap text-slate-700 text-[11px]">CTR <strong>${Number(r.ctr || 0)}%</strong><br>CVR <strong class="text-emerald-700">${Number(r.cvr || 0)}%</strong></td>
+          <td class="p-3 whitespace-nowrap font-semibold">${Number(r.realSales || 0)} Real · ${r.cpt ? '₹' + r.cpt : '—'}</td>
           <td class="p-3 whitespace-nowrap space-y-1">
             <button onclick="duplicatePanelRow('${esc(r.id)}')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-[11px] font-semibold">Duplicate</button>
             ${r.resultMsg ? `<p class="text-[11px] font-semibold">${esc(r.resultMsg)}</p>` : ''}
@@ -2695,13 +2741,16 @@ function renderPanelTable() {
     const aboPrev = (isCamp && !r.isCbo) ? formatAboNewPreview(r) : '';
 
     const nameBlock = isCamp
-      ? `<div class="flex items-start justify-between gap-2">
-           <button onclick="drillPanelCampaignToAdSets('${esc(r.id)}')" class="text-left font-semibold text-slate-900 hover:text-indigo-600 hover:underline truncate flex-1" title="Click to open Ad Sets inside ${esc(r.name)}">${esc(r.name)}</button>
-           <button onclick="drillPanelCampaignToAdSets('${esc(r.id)}')" class="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-[10px] font-bold shrink-0" title="Open Ad Sets of this campaign">Ad Sets →</button>
-         </div>
-         <div class="flex items-center gap-2 text-[10px] text-slate-400 mt-0.5">
-           <button onclick="copyPanelId('${esc(r.id)}', event)" class="hover:text-indigo-600 font-mono" title="Click to copy Campaign ID">ID: ${esc(r.id)}</button>
-           <span>· ${r.activeAdsetsCount || 0}/${r.adsetsCount || 0} sets</span>
+      ? `<div class="space-y-1">
+           <div class="flex items-start justify-between gap-2">
+             <button onclick="drillPanelCampaignToAdSets('${esc(r.id)}')" class="text-left font-semibold text-slate-900 hover:text-indigo-600 hover:underline truncate flex-1" title="Click to open Ad Sets inside ${esc(r.name)}">${esc(r.name)}</button>
+             <button onclick="drillPanelCampaignToAdSets('${esc(r.id)}')" class="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-[10px] font-bold shrink-0" title="Open Ad Sets of this campaign">Ad Sets →</button>
+           </div>
+           <input type="text" value="${esc(r.newName)}" onchange="panelEditField('${esc(r.id)}', 'newName', this.value)" title="Edit Campaign Name (auto-ticks row for Push Edits)" class="w-full rounded-lg border border-slate-200 bg-slate-50 focus:bg-white px-2 py-1 text-[11px] font-semibold text-slate-800 outline-none focus:border-indigo-500" />
+           <div class="flex items-center gap-2 text-[10px] text-slate-400">
+             <button onclick="copyPanelId('${esc(r.id)}', event)" class="hover:text-indigo-600 font-mono" title="Click to copy Campaign ID">ID: ${esc(r.id)}</button>
+             <span>· ${r.activeAdsetsCount || 0}/${r.adsetsCount || 0} sets</span>
+           </div>
          </div>`
       : `<div class="flex items-start justify-between gap-2">
            <button onclick="drillPanelAdSetToAds('${esc(r.id)}')" class="text-left font-semibold text-slate-900 hover:text-indigo-600 hover:underline truncate flex-1" title="Click to open Ads inside ${esc(r.name)}">${esc(r.name)}</button>
@@ -2756,7 +2805,11 @@ function renderPanelTable() {
         <td class="p-3">${newBudgetHtml}</td>
         <td class="p-3 font-semibold">${curBid ? '₹' + curBid : '—'}</td>
         <td class="p-3"><input type="number" value="${esc(r.newBidRs)}" onchange="panelEditField('${esc(r.id)}', 'newBidRs', this.value)" placeholder="Bid ₹" class="w-20 rounded-lg border border-slate-300 px-2 py-1 font-semibold" /></td>
-        <td class="p-3 whitespace-nowrap">₹${r.spendToday} · ${r.realSales}s · ${r.cpt ? '₹' + r.cpt : '—'}</td>
+        <td class="p-3 whitespace-nowrap font-semibold">₹${r.spendToday} · ${r.realSales} Real · ${r.cpt ? '₹' + r.cpt : '—'}</td>
+        <td class="p-3 whitespace-nowrap text-[11px] text-slate-700">
+          <div>CPM <strong>₹${Number(r.cpm || 0)}</strong> · CPC <strong>₹${Number(r.cpc || 0)}</strong></div>
+          <div>CTR <strong>${Number(r.ctr || 0)}%</strong> · CVR <strong class="text-emerald-700">${Number(r.cvr || 0)}%</strong></div>
+        </td>
         <td class="p-3 whitespace-nowrap space-y-1">
           <div class="flex items-center gap-1">
             ${drillActionBtn}
@@ -2890,6 +2943,8 @@ async function pushPanelSelected() {
       const items = ticked.map(r => ({
         id: r.id,
         name: r.name,
+        curName: r.name,
+        newName: (r.newName || '').trim(),
         account: r.account,
         isCbo: !!r.isCbo,
         curStatus: r.status,
@@ -2911,6 +2966,10 @@ async function pushPanelSelected() {
         if (row) {
           row.resultMsg = (out.ok ? '✅ ' : '❌ ') + out.message;
           if (out.ok) {
+            if (out.updatedName) {
+              row.name = out.updatedName;
+              row.newName = out.updatedName;
+            }
             row.status = row.newStatus;
             if (mode === 'ads') row.deliveryStatus = row.newStatus;
             if (row.newBudgetRs && row.isCbo === (mode === 'campaigns')) row.curBudgetRs = Number(row.newBudgetRs);

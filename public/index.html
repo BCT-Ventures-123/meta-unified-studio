@@ -294,14 +294,18 @@
             </div>
 
             <div class="p-5 space-y-4">
-              <!-- Live Auto-Name Preview -->
-              <div class="rounded-xl bg-blue-50/80 border border-blue-200 p-3">
+              <!-- Live Editable Campaign Name -->
+              <div class="rounded-xl bg-blue-50/80 border border-blue-200 p-3 space-y-1.5">
                 <div class="flex items-center justify-between gap-2">
-                  <span class="text-[11px] font-bold uppercase tracking-wider text-[#1877F2]">Live Name Preview</span>
-                  <span id="previewBudgetTag" class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-white text-slate-700 border border-slate-200">ABO &bull; ₹500/day</span>
+                  <span class="text-[11px] font-bold uppercase tracking-wider text-[#1877F2]">Campaign Name (Editable)</span>
+                  <div class="flex items-center gap-1.5">
+                    <span id="previewBudgetTag" class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-white text-slate-700 border border-slate-200">ABO &bull; ₹500/day</span>
+                    <button type="button" onclick="resetCustomCampName()" class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-white border border-blue-200 text-[#1877F2] hover:bg-blue-100" title="Reset to auto-generated name">Auto</button>
+                  </div>
                 </div>
-                <p id="previewCampName" class="mt-1 text-sm font-bold text-slate-900">AT APTS Camp 1 IG1 ABO</p>
-                <div id="previewAdsetNames" class="mt-1.5 flex flex-wrap gap-1.5"></div>
+                <input id="fCampName" type="text" oninput="onCustomCampNameInput()" value="AT APTS Camp 1 IG1 ABO" placeholder="Enter campaign name..." class="w-full rounded-lg border border-blue-200 bg-white px-2.5 py-1.5 text-sm font-bold text-slate-900 outline-none focus:border-[#1877F2]" />
+                <p id="fCampNameMultiHint" class="hidden text-[10px] text-indigo-700 font-medium"></p>
+                <div id="previewAdsetNames" class="mt-1 flex flex-wrap gap-1.5"></div>
               </div>
 
               <!-- Step 1 -->
