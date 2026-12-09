@@ -803,6 +803,8 @@
               <span class="font-bold text-slate-500">Sort:</span>
               <select id="panelSortBy" onchange="setPanelSort(this.value)" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 outline-none">
                 <option value="account_series" selected>Account Series (MA1–4 → FA1–5)</option>
+                <option value="created_desc">Created Date: Newest → Oldest</option>
+                <option value="created_asc">Created Date: Oldest → Newest</option>
                 <option value="spend_desc">Spend: Highest → Lowest</option>
                 <option value="spend_asc">Spend: Lowest → Highest</option>
                 <option value="sales_desc">Sales: Highest → Lowest</option>
@@ -810,6 +812,7 @@
                 <option value="cpt_desc">CPT: Highest → Lowest</option>
                 <option value="cpt_asc">CPT: Lowest → Highest</option>
               </select>
+              <button type="button" id="panelDateSortToggleBtn" onclick="togglePanelDateSort()" title="Click to sort by Created Date (Descending / Ascending)" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-300 transition">Created ⇅</button>
             </div>
 
             <div class="inline-flex items-center gap-1">

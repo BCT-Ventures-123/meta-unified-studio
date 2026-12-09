@@ -1983,9 +1983,50 @@ function renderLaunchHistory() {
 // ══════════════════════════════════════════════════════════════════════════════
 // MODE 2: PANEL CONTROL (Meta Ads Manager-style Hierarchy, ID Search & ABO Scaling)
 // ══════════════════════════════════════════════════════════════════════════════
+function parseMetaDateMs(iso) {
+  if (!iso) return 0;
+  const s = String(iso).trim().replace(/([+-]\d{2})(\d{2})$/, '$1:$2');
+  const ms = Date.parse(s);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function formatPanelCreatedDateHtml(createdTime) {
+  const ms = parseMetaDateMs(createdTime);
+  if (!ms) return '<span class="text-slate-400">—</span>';
+  const d = new Date(ms);
+  const dateStr = d.toLocaleDateString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric'
+  });
+  const timeStr = d.toLocaleTimeString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true
+  });
+  const fullStr = d.toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: true
+  });
+  return `<div class="leading-tight" title="Launched / Created: ${esc(fullStr)} IST">
+    <div class="font-semibold text-slate-800">${esc(dateStr)}</div>
+    <div class="text-[10px] text-slate-400">${esc(timeStr)}</div>
+  </div>`;
+}
+
 function mapClientPanelRow(r, mode) {
   return {
     ...r,
+    createdTime: r.createdTime || '',
+    createdTimeMs: parseMetaDateMs(r.createdTime),
     spendToday: Number(r.spendToday || 0),
     impressions: Number(r.impressions || 0),
     clicks: Number(r.clicks || 0),
@@ -2208,9 +2249,28 @@ function onPanelDatePresetChange() {
   }
 }
 
+function updatePanelDateSortBtn() {
+  const btn = document.getElementById('panelDateSortToggleBtn');
+  if (!btn) return;
+  const cur = document.getElementById('panelSortBy')?.value || 'account_series';
+  const isDesc = cur === 'created_desc';
+  const isAsc = cur === 'created_asc';
+  btn.textContent = isDesc ? 'Created ↓' : (isAsc ? 'Created ↑' : 'Created ⇅');
+  btn.className = (isDesc || isAsc)
+    ? 'rounded-lg border border-indigo-400 bg-indigo-50 px-2 py-1 font-bold text-indigo-700 hover:bg-indigo-100 transition'
+    : 'rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-300 transition';
+}
+
+function togglePanelDateSort() {
+  const cur = document.getElementById('panelSortBy')?.value || 'account_series';
+  const next = cur === 'created_desc' ? 'created_asc' : 'created_desc';
+  setPanelSort(next);
+}
+
 function setPanelSort(val) {
   const el = document.getElementById('panelSortBy');
   if (el && el.value !== val) el.value = val;
+  updatePanelDateSortBtn();
   renderPanelTable();
 }
 
@@ -2594,16 +2654,17 @@ function getFilteredPanelRows() {
   if (excRaw) {
     baseRows = baseRows.filter(r => !matchesMultiSearch(excRaw, getHay(r)));
   }
+  const sortBy = document.getElementById('panelSortBy')?.value || 'account_series';
   if (raw) {
     const tokens = getSearchTokens(raw);
     baseRows = baseRows.filter(r => matchesMultiSearch(raw, getHay(r)));
-    if (tokens.length >= 2) {
+    if (tokens.length >= 2 && sortBy !== 'created_desc' && sortBy !== 'created_asc') {
       baseRows.sort((a, b) => getSearchMatchOrderIndex(raw, getHay(a)) - getSearchMatchOrderIndex(raw, getHay(b)));
       return baseRows;
     }
   }
 
-  // 5. Account Series (MA1..MA4 -> FA1..FA5) & Spend / Sales / CPT sorting
+  // 5. Account Series (MA1..MA4 -> FA1..FA5), Created Date & Spend / Sales / CPT sorting
   const acctSeriesRank = name => {
     const s = String(name || '').trim().toUpperCase();
     const m = s.match(/^(MA|FA)(\d+)$/);
@@ -2617,11 +2678,21 @@ function getFilteredPanelRows() {
     if (ra.num !== rb.num) return ra.num - rb.num;
     return ra.raw.localeCompare(rb.raw);
   };
-  const sortBy = document.getElementById('panelSortBy')?.value || 'account_series';
   const numCpt = (v, fallback) => (v != null && Number.isFinite(Number(v))) ? Number(v) : fallback;
+  const rowCreatedMs = r => (Number(r.createdTimeMs) || parseMetaDateMs(r.createdTime));
   baseRows.sort((a, b) => {
     if (sortBy === 'account_series') {
       return cmpAcctSeries(a.account, b.account) || (Number(b.spendToday || 0) - Number(a.spendToday || 0));
+    }
+    if (sortBy === 'created_desc') {
+      const am = rowCreatedMs(a) || -1;
+      const bm = rowCreatedMs(b) || -1;
+      return (bm - am) || cmpAcctSeries(a.account, b.account);
+    }
+    if (sortBy === 'created_asc') {
+      const am = rowCreatedMs(a) || Number.MAX_SAFE_INTEGER;
+      const bm = rowCreatedMs(b) || Number.MAX_SAFE_INTEGER;
+      return (am - bm) || cmpAcctSeries(a.account, b.account);
     }
     if (sortBy === 'spend_asc') return (Number(a.spendToday || 0) - Number(b.spendToday || 0)) || cmpAcctSeries(a.account, b.account);
     if (sortBy === 'sales_desc') return (Number(b.realSales || 0) - Number(a.realSales || 0)) || (Number(b.spendToday || 0) - Number(a.spendToday || 0)) || cmpAcctSeries(a.account, b.account);
@@ -2636,6 +2707,7 @@ function getFilteredPanelRows() {
 
 function renderPanelTable() {
   updatePanelChrome();
+  updatePanelDateSortBtn();
   const head = document.getElementById('panelTableHead');
   const body = document.getElementById('panelTableBody');
   const mode = STATE.panelMode;
@@ -2646,11 +2718,21 @@ function renderPanelTable() {
   const allTicked = rows.length > 0 && rows.every(r => r.selected);
   const sortVal = document.getElementById('panelSortBy')?.value || 'account_series';
   const dateLbl = getPanelDateShortLabel();
+  const dateSortIcon = sortVal === 'created_desc' ? '↓' : (sortVal === 'created_asc' ? '↑' : '⇅');
+  const dateSortActive = sortVal === 'created_desc' || sortVal === 'created_asc';
+  const createdHeaderHtml = `<th class="p-3 whitespace-nowrap">
+    <button type="button" onclick="togglePanelDateSort()" title="Click to sort by Created Date (Newest / Oldest)" class="inline-flex items-center gap-1 font-bold uppercase tracking-wider hover:text-indigo-600 transition ${dateSortActive ? 'text-indigo-700' : ''}">
+      <span>Created</span>
+      <span class="px-1 py-0.2 rounded ${dateSortActive ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-200/70 text-slate-600'} text-[10px]">${dateSortIcon}</span>
+    </button>
+  </th>`;
   const inlineSortSelect = `
     <div class="inline-flex items-center gap-1">
       <span>Spend (${esc(dateLbl)}) / Sales / CPT</span>
-      <select onchange="setPanelSort(this.value)" title="Sort by Account Series, Spend, Sales, or CPT" class="rounded border border-slate-300 bg-white px-1 py-0.5 text-[10px] font-bold text-slate-700 normal-case">
+      <select onchange="setPanelSort(this.value)" title="Sort by Account Series, Created Date, Spend, Sales, or CPT" class="rounded border border-slate-300 bg-white px-1 py-0.5 text-[10px] font-bold text-slate-700 normal-case">
         <option value="account_series" ${sortVal === 'account_series' ? 'selected' : ''}>Series (MA→FA)</option>
+        <option value="created_desc" ${sortVal === 'created_desc' ? 'selected' : ''}>Created ↓</option>
+        <option value="created_asc" ${sortVal === 'created_asc' ? 'selected' : ''}>Created ↑</option>
         <option value="spend_desc" ${sortVal === 'spend_desc' ? 'selected' : ''}>Spend ↓</option>
         <option value="spend_asc" ${sortVal === 'spend_asc' ? 'selected' : ''}>Spend ↑</option>
         <option value="sales_desc" ${sortVal === 'sales_desc' ? 'selected' : ''}>Sales ↓</option>
@@ -2662,24 +2744,24 @@ function renderPanelTable() {
 
   if (isCamp) {
     head.innerHTML = `<th class="p-3 w-8"><input type="checkbox" ${allTicked ? 'checked' : ''} onchange="togglePanelSelectAll(this.checked)" /></th>
-       <th class="p-3">Account</th><th class="p-3">Campaign (Editable Name &amp; Ad Sets)</th><th class="p-3">Mode</th>
+       <th class="p-3">Account</th><th class="p-3">Campaign (Editable Name &amp; Ad Sets)</th>${createdHeaderHtml}<th class="p-3">Mode</th>
        <th class="p-3">Status</th><th class="p-3">Cur Budget</th><th class="p-3">New Budget (CBO / ABO Sets)</th>
        <th class="p-3">Cur AdSet Bid</th><th class="p-3">New AdSet Bid (₹)</th>
        <th class="p-3">${inlineSortSelect}</th><th class="p-3">CPM · CPC · CTR · Real CVR</th><th class="p-3">Actions</th>`;
   } else if (isAds) {
     head.innerHTML = `<th class="p-3 w-8"><input type="checkbox" ${allTicked ? 'checked' : ''} onchange="togglePanelSelectAll(this.checked)" /></th>
-       <th class="p-3">Account</th><th class="p-3">Ad &amp; Hierarchy</th><th class="p-3">Status</th>
+       <th class="p-3">Account</th><th class="p-3">Ad &amp; Hierarchy</th>${createdHeaderHtml}<th class="p-3">Status</th>
        <th class="p-3">Delivery</th><th class="p-3">Spend (${esc(dateLbl)})</th><th class="p-3">Impr / Clicks</th>
        <th class="p-3">CPM / CPC</th><th class="p-3">CTR / Real CVR</th><th class="p-3">Real Sales / CPT</th><th class="p-3">Actions</th>`;
   } else {
     head.innerHTML = `<th class="p-3 w-8"><input type="checkbox" ${allTicked ? 'checked' : ''} onchange="togglePanelSelectAll(this.checked)" /></th>
-       <th class="p-3">Account</th><th class="p-3">Ad Set (Click to view Ads)</th><th class="p-3">Mode</th>
+       <th class="p-3">Account</th><th class="p-3">Ad Set (Click to view Ads)</th>${createdHeaderHtml}<th class="p-3">Mode</th>
        <th class="p-3">Status</th><th class="p-3">Cur Budget</th><th class="p-3">New Budget (₹)</th>
        <th class="p-3">Cur Bid</th><th class="p-3">New Bid (₹)</th>
        <th class="p-3">${inlineSortSelect}</th><th class="p-3">CPM · CPC · CTR · Real CVR</th><th class="p-3">Actions</th>`;
   }
 
-  const colSpan = isAds ? 11 : 12;
+  const colSpan = isAds ? 12 : 13;
   if (!rows.length) {
     const q = (document.getElementById('panelSearch').value || '').trim();
     const hasId = /\d{6,}/.test(q);
@@ -2714,6 +2796,7 @@ function renderPanelTable() {
               </div>
             </div>
           </td>
+          <td class="p-3 whitespace-nowrap text-[11px]">${formatPanelCreatedDateHtml(r.createdTime)}</td>
           <td class="p-3">
             <select onchange="panelEditField('${esc(r.id)}', 'newStatus', this.value)" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-semibold ${r.newStatus === 'ACTIVE' ? 'text-emerald-700' : 'text-slate-600'}">
               <option value="ACTIVE" ${r.newStatus === 'ACTIVE' ? 'selected' : ''}>ACTIVE</option>
@@ -2794,6 +2877,7 @@ function renderPanelTable() {
         <td class="p-3"><input type="checkbox" ${r.selected ? 'checked' : ''} onchange="panelToggleRow('${esc(r.id)}', this.checked)" /></td>
         <td class="p-3 font-bold text-slate-900">${esc(r.account)}</td>
         <td class="p-3 max-w-[270px]">${nameBlock}</td>
+        <td class="p-3 whitespace-nowrap text-[11px]">${formatPanelCreatedDateHtml(r.createdTime)}</td>
         <td class="p-3"><span class="px-2 py-0.5 rounded-md text-[10px] font-bold ${r.isCbo ? 'bg-indigo-50 text-indigo-700' : 'bg-slate-100 text-slate-700'}">${esc(r.budgetMode)}</span></td>
         <td class="p-3">
           <select onchange="panelEditField('${esc(r.id)}', 'newStatus', this.value)" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-semibold ${r.newStatus === 'ACTIVE' ? 'text-emerald-700' : 'text-slate-600'}">
