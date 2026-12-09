@@ -22,6 +22,10 @@ const STATE = {
   igCombineCheckedIdx: new Set(),
   adCopies: {},
   builderAdSets: [],
+  builderMultiMode: false,
+  builderMultiAccounts: [],
+  builderAccountOverrides: {},
+  multiCloneAccountOverrides: {},
   campNameManual: false,
   queue: [],
   launchHistory: [],
@@ -68,6 +72,7 @@ const STATE = {
   aslAdSets: [],
   aslCampaigns: [],
   aslSelectedIds: new Set(),
+  aslAccountOverrides: {},
   activeAslJobId: null,
   topAdsData: null,
   topAdsSubTab: 'ads',
@@ -824,6 +829,8 @@ function populateDropdowns() {
   preserveSelect('topAdSetsTgtAcctFilter', allAcctOpts, 'ALL');
   preserveSelect('aslState', fStateHtml, STATE.states.includes('APTS') ? 'APTS' : '');
   preserveSelect('aslIG', igHtml);
+  const allVrNames = Array.from(new Set(['None', ...STATE.accounts.flatMap(a => Array.isArray(a.valueRules) ? a.valueRules : [])]));
+  preserveSelect('aslValueRule', allVrNames.map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join(''), 'None');
 
   const exclList = document.getElementById('excludeLocSuggestions');
   if (exclList) {
@@ -836,6 +843,7 @@ function populateDropdowns() {
   onBuilderStateChange();
   onBuilderIGChange();
   onBuilderCampCountChange();
+  renderBuilderMultiAcctUi();
 }
 
 function switchMode(mode) {
@@ -925,7 +933,247 @@ function onBuilderAccountChange(opts = {}) {
   const rules = acct.valueRules || ['None'];
   vrSel.innerHTML = rules.map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join('');
   if (prevRule && rules.includes(prevRule)) vrSel.value = prevRule;
+  if (STATE.builderMultiMode && !STATE.builderMultiAccounts.includes(acct.name)) {
+    STATE.builderMultiAccounts = [acct.name, ...STATE.builderMultiAccounts];
+  }
+  renderBuilderMultiAcctUi();
   updateNamePreview();
+}
+
+function getOrInitAccountOverride(storeObj, acctName, defaults = {}) {
+  const acct = STATE.accountMap[acctName];
+  if (!acct) return null;
+  const rules = Array.isArray(acct.valueRules) && acct.valueRules.length ? acct.valueRules : ['None'];
+  if (!storeObj[acctName]) {
+    const defVr = defaults.valueRule && rules.includes(defaults.valueRule) ? defaults.valueRule : rules[0];
+    const defPartner = defaults.partnership !== undefined
+      ? defaults.partnership
+      : (isAcctPartnerOn(acct) ? 'ON' : 'OFF');
+    storeObj[acctName] = {
+      destUrl: defaults.keepUrl && defaults.destUrl ? defaults.destUrl : (acct.destUrl || defaults.destUrl || ''),
+      valueRule: defVr,
+      budget: defaults.budget !== undefined ? defaults.budget : 500,
+      bid: defaults.bid !== undefined ? defaults.bid : 120,
+      partnership: defPartner,
+      _budgetManual: false,
+      _bidManual: false,
+      _urlManual: false
+    };
+  } else {
+    const cur = storeObj[acctName];
+    if (!rules.includes(cur.valueRule)) cur.valueRule = rules[0];
+    if (defaults.syncUrlIfAuto && !cur._urlManual) {
+      cur.destUrl = (defaults.keepUrl && defaults.destUrl) ? defaults.destUrl : (acct.destUrl || defaults.destUrl || '');
+    }
+    if (defaults.syncBudgetIfAuto && !cur._budgetManual && defaults.budget !== undefined) {
+      cur.budget = defaults.budget;
+    }
+    if (defaults.syncBidIfAuto && !cur._bidManual && defaults.bid !== undefined) {
+      cur.bid = defaults.bid;
+    }
+  }
+  return storeObj[acctName];
+}
+
+function renderAccountConfigCard({
+  acct,
+  ov,
+  scope,
+  subtitle = '',
+  bidDisabled = false,
+  budgetLabel = 'Budget (₹)',
+  partnershipMode = 'ON_OFF',
+  onChangeFn = ''
+}) {
+  if (!acct || !ov) return '';
+  const rules = Array.isArray(acct.valueRules) && acct.valueRules.length ? acct.valueRules : ['None'];
+  const vrOpts = rules.map(r => `<option value="${esc(r)}" ${ov.valueRule === r ? 'selected' : ''}>${esc(r)}</option>`).join('');
+  const partnerOn = isAcctPartnerOn(acct);
+  const partnerOpts = partnershipMode === 'CONFIG_ON_OFF'
+    ? `<option value="CONFIG" ${ov.partnership === 'CONFIG' ? 'selected' : ''}>Auto (${partnerOn ? 'ON' : 'OFF'})</option>
+       <option value="ON" ${ov.partnership === 'ON' ? 'selected' : ''} ${partnerOn ? '' : 'disabled'}>ON</option>
+       <option value="OFF" ${ov.partnership === 'OFF' ? 'selected' : ''}>OFF</option>`
+    : `<option value="ON" ${ov.partnership === 'ON' ? 'selected' : ''} ${partnerOn ? '' : 'disabled'}>ON${partnerOn ? '' : ' (OFF)'}</option>
+       <option value="OFF" ${ov.partnership === 'OFF' ? 'selected' : ''}>OFF</option>`;
+  const bidVal = bidDisabled ? 0 : (ov.bid ?? 0);
+
+  return `
+    <div class="rounded-xl bg-white border border-indigo-200/80 p-2.5 space-y-2 shadow-xs">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          <span class="px-2 py-0.5 rounded-md bg-indigo-600 text-white text-[11px] font-bold">${esc(acct.name)}</span>
+          <span class="text-[10px] text-slate-500">${esc(subtitle || `Pixel: ${acct.pixel || 'Auto'} · ${partnerOn ? 'Partner ON' : 'Partner OFF'}`)}</span>
+        </div>
+        <div class="flex items-center gap-1.5 text-[10px]">
+          <span class="text-slate-400 font-semibold">Partner:</span>
+          <select onchange="${onChangeFn}('${esc(acct.name)}', 'partnership', this.value)" class="rounded-md border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] font-semibold outline-none">${partnerOpts}</select>
+        </div>
+      </div>
+      <div class="grid grid-cols-12 gap-1.5 items-end">
+        <div class="col-span-5 sm:col-span-5">
+          <label class="block text-[10px] font-semibold text-slate-600 mb-0.5">Destination URL (${esc(acct.name)})</label>
+          <input type="url" value="${esc(ov.destUrl || '')}" onchange="${onChangeFn}('${esc(acct.name)}', 'destUrl', this.value)" placeholder="${esc(acct.destUrl || 'https://...')}" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] outline-none focus:border-indigo-500" />
+        </div>
+        <div class="col-span-3 sm:col-span-3">
+          <label class="block text-[10px] font-semibold text-slate-600 mb-0.5">Value Rule</label>
+          <select onchange="${onChangeFn}('${esc(acct.name)}', 'valueRule', this.value)" class="w-full rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-semibold outline-none">${vrOpts}</select>
+        </div>
+        <div class="col-span-2 sm:col-span-2">
+          <label class="block text-[10px] font-semibold text-slate-600 mb-0.5">${esc(budgetLabel)}</label>
+          <input type="number" min="100" step="50" value="${esc(ov.budget)}" onchange="${onChangeFn}('${esc(acct.name)}', 'budget', this.value)" class="w-full rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-semibold outline-none" />
+        </div>
+        <div class="col-span-2 sm:col-span-2">
+          <label class="block text-[10px] font-semibold text-slate-600 mb-0.5">Bid (₹)</label>
+          <input type="number" min="0" step="5" value="${esc(bidVal)}" ${bidDisabled ? 'disabled' : ''} onchange="${onChangeFn}('${esc(acct.name)}', 'bid', this.value)" class="w-full rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-semibold outline-none disabled:bg-slate-100 disabled:text-slate-400" />
+        </div>
+      </div>
+    </div>`;
+}
+
+function getBuilderTargetAccountNames() {
+  if (!STATE.editingQueueId && STATE.builderMultiMode) {
+    const valid = (STATE.builderMultiAccounts || []).filter(n => !!STATE.accountMap[n]);
+    if (valid.length) return valid;
+  }
+  const single = document.getElementById('fAccount')?.value;
+  return single && STATE.accountMap[single] ? [single] : [];
+}
+
+function toggleBuilderMultiAccountMode(forceVal = null) {
+  if (STATE.editingQueueId && forceVal !== false) {
+    return showToast('Finish or cancel editing this staged item before using Multi-Account mode.', 'warn');
+  }
+  const next = forceVal !== null ? !!forceVal : !STATE.builderMultiMode;
+  STATE.builderMultiMode = next;
+  if (next) {
+    const cur = document.getElementById('fAccount')?.value;
+    if (!STATE.builderMultiAccounts.length && cur) {
+      STATE.builderMultiAccounts = [cur];
+    }
+  }
+  renderBuilderMultiAcctUi();
+  updateNamePreview();
+}
+
+function selectBuilderMultiAccounts(preset) {
+  if (preset === 'SINGLE') {
+    toggleBuilderMultiAccountMode(false);
+    return;
+  }
+  STATE.builderMultiMode = true;
+  if (preset === 'MA') {
+    STATE.builderMultiAccounts = STATE.accounts.filter(a => /^MA/i.test(a.name)).map(a => a.name);
+  } else if (preset === 'FA') {
+    STATE.builderMultiAccounts = STATE.accounts.filter(a => /^FA/i.test(a.name)).map(a => a.name);
+  } else {
+    STATE.builderMultiAccounts = STATE.accounts.map(a => a.name);
+  }
+  if (!STATE.builderMultiAccounts.length && STATE.accounts[0]) {
+    STATE.builderMultiAccounts = [STATE.accounts[0].name];
+  }
+  renderBuilderMultiAcctUi();
+  updateNamePreview();
+}
+
+function toggleBuilderMultiAccountPill(acctName) {
+  const cur = new Set(STATE.builderMultiAccounts || []);
+  if (cur.has(acctName)) {
+    if (cur.size <= 1) {
+      return showToast('Keep at least 1 account selected, or click "Single" to return to single-account mode.', 'info');
+    }
+    cur.delete(acctName);
+  } else {
+    cur.add(acctName);
+  }
+  STATE.builderMultiAccounts = STATE.accounts.map(a => a.name).filter(n => cur.has(n));
+  renderBuilderMultiAcctUi();
+  updateNamePreview();
+}
+
+function updateBuilderAcctOverride(acctName, field, rawVal) {
+  const ov = getOrInitAccountOverride(STATE.builderAccountOverrides, acctName, {
+    budget: parseFloat(document.getElementById('fBudget')?.value) || 500,
+    bid: parseFloat(document.getElementById('fBid')?.value) || 120,
+    valueRule: document.getElementById('fValueRule')?.value || 'None'
+  });
+  if (!ov) return;
+  if (field === 'destUrl') {
+    ov.destUrl = String(rawVal || '').trim();
+    ov._urlManual = true;
+  } else if (field === 'valueRule') {
+    ov.valueRule = String(rawVal || 'None');
+  } else if (field === 'budget') {
+    ov.budget = parseFloat(rawVal) || 500;
+    ov._budgetManual = true;
+  } else if (field === 'bid') {
+    ov.bid = parseFloat(rawVal) || 0;
+    ov._bidManual = true;
+  } else if (field === 'partnership') {
+    const acct = STATE.accountMap[acctName];
+    ov.partnership = isAcctPartnerOn(acct) ? String(rawVal || 'OFF') : 'OFF';
+  }
+}
+
+function onBuilderGlobalBudgetOrBidChange(which) {
+  const budget = parseFloat(document.getElementById('fBudget')?.value) || 500;
+  const bid = parseFloat(document.getElementById('fBid')?.value) || 0;
+  for (const acctName of Object.keys(STATE.builderAccountOverrides || {})) {
+    const ov = STATE.builderAccountOverrides[acctName];
+    if (!ov) continue;
+    if (which === 'budget' && !ov._budgetManual) ov.budget = budget;
+    if (which === 'bid' && !ov._bidManual) ov.bid = bid;
+  }
+  if (STATE.builderMultiMode) renderBuilderMultiAcctUi();
+  updateNamePreview();
+}
+
+function renderBuilderMultiAcctUi() {
+  const wrap = document.getElementById('builderMultiAcctWrap');
+  const btn = document.getElementById('btnToggleMultiAcct');
+  const pillsEl = document.getElementById('builderMultiAcctPills');
+  const rowsEl = document.getElementById('builderMultiAcctConfigRows');
+  const fAcctEl = document.getElementById('fAccount');
+  if (!wrap || !pillsEl || !rowsEl) return;
+
+  const isMulti = !!(STATE.builderMultiMode && !STATE.editingQueueId);
+  wrap.classList.toggle('hidden', !isMulti);
+  if (fAcctEl) fAcctEl.disabled = isMulti;
+  if (btn) {
+    btn.textContent = isMulti ? `Multi-Account (${(STATE.builderMultiAccounts || []).length})` : '+ Multi-Account';
+    btn.className = isMulti
+      ? 'px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-600 text-white border border-indigo-600 hover:bg-indigo-700 transition'
+      : 'px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 transition';
+  }
+  if (!isMulti) return;
+
+  const selectedSet = new Set(STATE.builderMultiAccounts || []);
+  pillsEl.innerHTML = STATE.accounts.map(a => {
+    const on = selectedSet.has(a.name);
+    return `<button type="button" onclick="toggleBuilderMultiAccountPill('${esc(a.name)}')" class="px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${on ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs' : 'bg-white text-slate-600 border-slate-300 hover:border-indigo-300'}">${esc(a.name)}</button>`;
+  }).join('');
+
+  const defBudget = parseFloat(document.getElementById('fBudget')?.value) || 500;
+  const defBid = parseFloat(document.getElementById('fBid')?.value) || 120;
+  const defVr = document.getElementById('fValueRule')?.value || 'None';
+  const bidDisabled = (document.getElementById('fBidStrategy')?.value || '') === 'Highest Volume';
+
+  const selectedAccts = STATE.accounts.filter(a => selectedSet.has(a.name));
+  rowsEl.innerHTML = selectedAccts.map(acct => {
+    const ov = getOrInitAccountOverride(STATE.builderAccountOverrides, acct.name, {
+      budget: defBudget,
+      bid: defBid,
+      valueRule: defVr
+    });
+    return renderAccountConfigCard({
+      acct,
+      ov,
+      scope: 'builder',
+      bidDisabled,
+      budgetLabel: 'Budget (₹)',
+      partnershipMode: 'ON_OFF',
+      onChangeFn: 'updateBuilderAcctOverride'
+    });
+  }).join('');
 }
 
 function langsCacheKey(product, offer) {
@@ -1075,6 +1323,7 @@ function onBidStrategyChange() {
   bidEl.disabled = strat === 'Highest Volume';
   if (bidEl.disabled) bidEl.value = 0;
   else if (Number(bidEl.value) === 0) bidEl.value = 120;
+  if (STATE.builderMultiMode) renderBuilderMultiAcctUi();
 }
 
 function onDestUrlInput() {
@@ -1363,21 +1612,29 @@ function updateNamePreview() {
   const prod = document.getElementById('fProduct').value;
   const state = document.getElementById('fState').value;
   const count = Math.max(1, Math.min(5, parseInt(document.getElementById('fCampCount')?.value, 10) || 1));
+  const targetAccts = getBuilderTargetAccountNames();
+  const isMultiAccts = !STATE.editingQueueId && STATE.builderMultiMode && targetAccts.length > 1;
   const mode = document.getElementById('fBudgetMode').value;
   const num = document.getElementById('fCampNum').value;
   const bgt = document.getElementById('fBudget').value || 500;
   const nameEl = document.getElementById('fCampName');
   const hintEl = document.getElementById('fCampNameMultiHint');
-  if (count > 1 && !STATE.editingQueueId) {
+  if ((count > 1 || isMultiAccts) && !STATE.editingQueueId) {
     const startN = parseInt((String(num).match(/\d+/) || ['1'])[0], 10) || 1;
     const igs = getBuilderMultiIgSelections().map(x => x.replace(/\s+/g, '')).join('/');
-    if (nameEl && !STATE.campNameManual) {
+    if (count > 1 && nameEl && !STATE.campNameManual) {
       nameEl.value = `${prod} ${state}`;
+    } else if (count === 1 && nameEl && !STATE.campNameManual) {
+      const ig = (document.getElementById('fIG').value || '').replace(/\s+/g, '');
+      nameEl.value = `${prod} ${state} ${num} ${ig} ${mode}`;
     }
     if (hintEl) {
       hintEl.classList.remove('hidden');
+      const totalCamps = targetAccts.length * count;
+      const acctTxt = isMultiAccts ? `${targetAccts.length} accounts (${targetAccts.join(', ')}) × ` : '';
+      const campRange = count > 1 ? `Camp ${startN}..${startN + count - 1}` : num;
       const basePrefix = (nameEl && nameEl.value.trim()) || `${prod} ${state}`;
-      hintEl.textContent = `Creates ${count} campaigns: ${basePrefix} Camp ${startN}..${startN + count - 1} [${igs}] ${mode}`;
+      hintEl.textContent = `Stages ${acctTxt}${count} camp(s) = ${totalCamps} campaign(s) (${count > 1 ? basePrefix + ' ' : ''}${campRange} [${igs}] ${mode}) with same Ad Sets`;
     }
   } else {
     const ig = (document.getElementById('fIG').value || '').replace(/\s+/g, '');
@@ -1386,7 +1643,10 @@ function updateNamePreview() {
     }
     if (hintEl) hintEl.classList.add('hidden');
   }
-  document.getElementById('previewBudgetTag').textContent = `${mode} • ₹${bgt}/day${count > 1 && !STATE.editingQueueId ? ` • ${count} Camps` : ''}`;
+  const tagParts = [mode, `₹${bgt}/day`];
+  if (isMultiAccts) tagParts.push(`${targetAccts.length} Accts`);
+  if (count > 1 && !STATE.editingQueueId) tagParts.push(`${count} Camps`);
+  document.getElementById('previewBudgetTag').textContent = tagParts.join(' • ');
   document.getElementById('previewAdsetNames').innerHTML = STATE.builderAdSets.map((as, i) =>
     `<span class="px-2 py-0.5 rounded-md bg-white border border-blue-200 text-[11px] font-medium text-slate-700">${esc(`${as.product} ${as.offer} ${as.lang} Series 1`)} (${as.adsCount} ads)</span>`
   ).join('');
@@ -1433,6 +1693,9 @@ function resetBuilderForm() {
   STATE.duplicatingMode = false;
   STATE.adsetsLocked = false;
   STATE.campNameManual = false;
+  STATE.builderMultiMode = false;
+  STATE.builderMultiAccounts = [];
+  STATE.builderAccountOverrides = {};
   const keepCb = document.getElementById('fDupKeepUrl');
   if (keepCb) keepCb.checked = false;
   const exclEl = document.getElementById('fExcludeState');
@@ -1451,6 +1714,7 @@ function resetBuilderForm() {
   onBuilderIGChange();
   onBuilderCampCountChange();
   onBidStrategyChange();
+  renderBuilderMultiAcctUi();
   updateNamePreview();
 }
 
@@ -1459,6 +1723,8 @@ function cancelEditQueue() {
 }
 
 function buildQueueItemFromBuilder(overrides = {}) {
+  const acctName = overrides.accountName || document.getElementById('fAccount').value;
+  const acctObj = STATE.accountMap[acctName];
   const prod = document.getElementById('fProduct').value;
   const state = document.getElementById('fState').value;
   const excludeState = (document.getElementById('fExcludeState')?.value || '').trim();
@@ -1472,15 +1738,27 @@ function buildQueueItemFromBuilder(overrides = {}) {
   if (overrides.isMulti) {
     const basePrefix = (STATE.campNameManual && typedCampName) ? typedCampName : `${prod} ${state}`;
     campName = `${basePrefix} ${campNum} ${igClean} ${budgetMode}`.replace(/\s+/g, ' ').trim();
+  } else if (overrides.forceAutoName) {
+    campName = autoSingleName;
   } else if (typedCampName) {
     campName = typedCampName;
   }
+  const strat = document.getElementById('fBidStrategy').value;
+  const rawBudget = overrides.budget !== undefined ? parseFloat(overrides.budget) : parseFloat(document.getElementById('fBudget').value);
+  const rawBid = overrides.bid !== undefined ? parseFloat(overrides.bid) : parseFloat(document.getElementById('fBid').value);
+  const partnershipVal = overrides.partnership !== undefined
+    ? overrides.partnership
+    : document.getElementById('fPartnership').value;
+  const destUrlVal = overrides.destUrl !== undefined
+    ? String(overrides.destUrl || '').trim()
+    : document.getElementById('fDestUrl').value.trim();
+
   return {
     uid: overrides.uid || STATE.editingQueueId || `q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
     selected: true,
     status: 'draft',
     statusText: 'Draft',
-    accountName: document.getElementById('fAccount').value,
+    accountName: acctName,
     product: prod,
     state,
     excludeState,
@@ -1488,22 +1766,41 @@ function buildQueueItemFromBuilder(overrides = {}) {
     budgetMode,
     campNum,
     campName,
-    budget: parseFloat(document.getElementById('fBudget').value) || 500,
-    bidStrategy: document.getElementById('fBidStrategy').value,
-    bid: parseFloat(document.getElementById('fBid').value) || 0,
+    budget: rawBudget || 500,
+    bidStrategy: strat,
+    bid: strat === 'Highest Volume' ? 0 : (rawBid || 0),
     attribution: document.getElementById('fAttribution').value,
-    valueRule: document.getElementById('fValueRule').value,
-    partnership: ((acct => acct && (acct.partner === true || acct.partner === 'always_on' || String(acct.partner || '').toLowerCase() === 'on'))(STATE.accountMap[document.getElementById('fAccount').value])) ? document.getElementById('fPartnership').value : 'OFF',
+    valueRule: overrides.valueRule !== undefined ? overrides.valueRule : document.getElementById('fValueRule').value,
+    partnership: isAcctPartnerOn(acctObj) ? partnershipVal : 'OFF',
     placements: document.getElementById('fPlacements').value,
     gender: document.getElementById('fGender').value,
     ageMin: parseInt(document.getElementById('fAgeMin').value, 10) || 24,
     ageMax: parseInt(document.getElementById('fAgeMax').value, 10) || 64,
-    destUrl: document.getElementById('fDestUrl').value.trim(),
+    destUrl: destUrlVal,
     adsets: STATE.builderAdSets.map(as => ({
       ...as,
       asName: `${as.product} ${as.offer} ${as.lang} Series 1`
     }))
   };
+}
+
+function findNextFreeCampNumForBatch(acctName, prod, state, ig, mode, desiredN, batchUsedKeys) {
+  const queuedNums = new Set(
+    (STATE.queue || [])
+      .filter(q => q.accountName === acctName && q.product === prod && q.state === state && q.ig === ig && q.budgetMode === mode)
+      .map(q => String(q.campNum || 'Camp 1'))
+  );
+  let n = Math.max(1, desiredN || 1);
+  while (n <= 50) {
+    const label = `Camp ${n}`;
+    const bKey = `${acctName}::${prod}::${state}::${ig}::${mode}::${label}`;
+    if (!queuedNums.has(label) && !batchUsedKeys.has(bKey)) {
+      batchUsedKeys.add(bKey);
+      return label;
+    }
+    n++;
+  }
+  return `Camp ${desiredN}`;
 }
 
 async function saveBuilderToQueue({ keepForDuplicate = false } = {}) {
@@ -1526,13 +1823,56 @@ async function saveBuilderToQueue({ keepForDuplicate = false } = {}) {
     }
   }
 
+  const targetAccts = getBuilderTargetAccountNames();
+  if (!targetAccts.length) return showErrorBanner('Select at least 1 Meta Ad Account.');
+  const useMultiAcctCfg = !STATE.editingQueueId && STATE.builderMultiMode;
   const campCount = STATE.editingQueueId ? 1 : Math.max(1, Math.min(5, parseInt(document.getElementById('fCampCount')?.value, 10) || 1));
   const startNumRaw = document.getElementById('fCampNum')?.value || 'Camp 1';
   const startN = parseInt((String(startNumRaw).match(/\d+/) || ['1'])[0], 10) || 1;
   const igSelections = getBuilderMultiIgSelections();
-  const itemsToStage = campCount > 1
-    ? igSelections.map((igName, idx) => buildQueueItemFromBuilder({ ig: igName, campNum: `Camp ${startN + idx}`, isMulti: true }))
-    : [buildQueueItemFromBuilder()];
+  const prod = document.getElementById('fProduct').value;
+  const state = document.getElementById('fState').value;
+  const budgetMode = document.getElementById('fBudgetMode').value;
+  const defBudget = parseFloat(document.getElementById('fBudget')?.value) || 500;
+  const defBid = parseFloat(document.getElementById('fBid')?.value) || 0;
+  const defVr = document.getElementById('fValueRule')?.value || 'None';
+
+  const itemsToStage = [];
+  const batchUsedKeys = new Set();
+
+  for (const acctName of targetAccts) {
+    const acct = STATE.accountMap[acctName];
+    const ov = useMultiAcctCfg
+      ? getOrInitAccountOverride(STATE.builderAccountOverrides, acctName, { budget: defBudget, bid: defBid, valueRule: defVr })
+      : null;
+    if (ov && !String(ov.destUrl || '').trim()) {
+      return showErrorBanner(`Enter a Destination URL for ${acctName} in Multi-Account Launch.`);
+    }
+
+    for (let idx = 0; idx < campCount; idx++) {
+      const igName = igSelections[idx];
+      const desiredN = startN + idx;
+      const campNum = targetAccts.length > 1
+        ? findNextFreeCampNumForBatch(acctName, prod, state, igName, budgetMode, desiredN, batchUsedKeys)
+        : `Camp ${desiredN}`;
+
+      const overrides = {
+        accountName: acctName,
+        ig: igName,
+        campNum,
+        isMulti: campCount > 1,
+        forceAutoName: targetAccts.length > 1 && campCount === 1 && !STATE.campNameManual
+      };
+      if (ov) {
+        overrides.budget = ov.budget;
+        overrides.bid = ov.bid;
+        overrides.valueRule = ov.valueRule;
+        overrides.partnership = isAcctPartnerOn(acct) ? ov.partnership : 'OFF';
+        overrides.destUrl = ov.destUrl;
+      }
+      itemsToStage.push(buildQueueItemFromBuilder(overrides));
+    }
+  }
 
   try {
     // Stage backwards so unshift puts Camp 1 at the very top of Staging Queue, followed by Camp 2, 3...
@@ -1555,9 +1895,11 @@ async function saveBuilderToQueue({ keepForDuplicate = false } = {}) {
       updateDuplicateUiState();
       renderBuilderAdSets();
       updateNamePreview();
-      showToast(`Staged ${itemsToStage.length} campaign(s) — all Ad Sets kept! Switch Account to auto-load its URL & Settings.`, 'success');
+      showToast(`Staged ${itemsToStage.length} campaign(s) across ${targetAccts.length} account(s) — all Ad Sets kept!`, 'success');
     } else {
-      if (itemsToStage.length > 1) showToast(`Staged ${itemsToStage.length} Multi-IG campaigns at top of queue!`, 'success');
+      if (itemsToStage.length > 1) {
+        showToast(`Staged ${itemsToStage.length} campaign(s)${targetAccts.length > 1 ? ` across ${targetAccts.length} accounts (${targetAccts.join(', ')})` : ''} at top of queue!`, 'success');
+      }
       resetBuilderForm();
     }
   } catch (e) { showErrorBanner(e.message); }
@@ -1622,9 +1964,10 @@ function duplicateQueueItem(uid) {
 function openMultiCloneModal() {
   const curAcct = document.getElementById('fAccount').value;
   const curIg = document.getElementById('fIG').value;
+  STATE.multiCloneAccountOverrides = {};
   document.getElementById('multiCloneAccounts').innerHTML = STATE.accounts.map(a => `
     <label class="flex items-center justify-between gap-2 px-2 py-1 rounded hover:bg-white cursor-pointer">
-      <span class="flex items-center gap-1.5 font-semibold"><input type="checkbox" class="mc-acct rounded" value="${esc(a.name)}" ${a.name === curAcct ? 'checked' : ''} /> ${esc(a.name)}</span>
+      <span class="flex items-center gap-1.5 font-semibold"><input type="checkbox" class="mc-acct rounded" onchange="renderMultiCloneAccountConfigs()" value="${esc(a.name)}" ${a.name === curAcct ? 'checked' : ''} /> ${esc(a.name)}</span>
       <span class="text-[10px] text-slate-400">${isAcctPartnerOn(a) ? 'Partner ON' : 'Partner OFF'}</span>
     </label>`).join('');
   document.getElementById('multiCloneIgs').innerHTML = STATE.igPresets.map(ig => `
@@ -1632,7 +1975,76 @@ function openMultiCloneModal() {
       <input type="checkbox" class="mc-ig rounded" value="${esc(ig.name)}" ${ig.name === curIg ? 'checked' : ''} />
       <span>${esc(ig.name)}</span>
     </label>`).join('');
+  renderMultiCloneAccountConfigs();
   document.getElementById('modalMultiClone').classList.remove('hidden');
+}
+
+function updateMultiCloneAcctOverride(acctName, field, rawVal) {
+  const baseBudget = parseFloat(document.getElementById('fBudget')?.value) || 500;
+  const baseBid = parseFloat(document.getElementById('fBid')?.value) || 0;
+  const baseVr = document.getElementById('fValueRule')?.value || 'None';
+  const baseUrl = document.getElementById('fDestUrl')?.value.trim() || '';
+  const keepUrl = !!document.getElementById('multiCloneKeepUrl')?.checked;
+  const ov = getOrInitAccountOverride(STATE.multiCloneAccountOverrides, acctName, {
+    budget: baseBudget,
+    bid: baseBid,
+    valueRule: baseVr,
+    destUrl: baseUrl,
+    keepUrl
+  });
+  if (!ov) return;
+  if (field === 'destUrl') {
+    ov.destUrl = String(rawVal || '').trim();
+    ov._urlManual = true;
+  } else if (field === 'valueRule') {
+    ov.valueRule = String(rawVal || 'None');
+  } else if (field === 'budget') {
+    ov.budget = parseFloat(rawVal) || 500;
+    ov._budgetManual = true;
+  } else if (field === 'bid') {
+    ov.bid = parseFloat(rawVal) || 0;
+    ov._bidManual = true;
+  } else if (field === 'partnership') {
+    const acct = STATE.accountMap[acctName];
+    ov.partnership = isAcctPartnerOn(acct) ? String(rawVal || 'OFF') : 'OFF';
+  }
+}
+
+function renderMultiCloneAccountConfigs() {
+  const wrap = document.getElementById('multiCloneAccountConfigs');
+  if (!wrap) return;
+  const accts = Array.from(document.querySelectorAll('.mc-acct:checked')).map(el => el.value);
+  if (!accts.length) {
+    wrap.innerHTML = '<p class="text-slate-400 italic p-2">Select one or more Target Accounts above.</p>';
+    return;
+  }
+  const baseBudget = parseFloat(document.getElementById('fBudget')?.value) || 500;
+  const baseBid = parseFloat(document.getElementById('fBid')?.value) || 0;
+  const baseVr = document.getElementById('fValueRule')?.value || 'None';
+  const baseUrl = document.getElementById('fDestUrl')?.value.trim() || '';
+  const keepUrl = !!document.getElementById('multiCloneKeepUrl')?.checked;
+  const bidDisabled = (document.getElementById('fBidStrategy')?.value || '') === 'Highest Volume';
+
+  wrap.innerHTML = accts.map(acctName => {
+    const acct = STATE.accountMap[acctName];
+    const ov = getOrInitAccountOverride(STATE.multiCloneAccountOverrides, acctName, {
+      budget: baseBudget,
+      bid: baseBid,
+      valueRule: baseVr,
+      destUrl: baseUrl,
+      keepUrl,
+      syncUrlIfAuto: true
+    });
+    return renderAccountConfigCard({
+      acct,
+      ov,
+      scope: 'multiclone',
+      bidDisabled,
+      budgetLabel: 'Budget (₹)',
+      partnershipMode: 'ON_OFF',
+      onChangeFn: 'updateMultiCloneAcctOverride'
+    });
+  }).join('');
 }
 
 async function confirmMultiClone() {
@@ -1641,16 +2053,30 @@ async function confirmMultiClone() {
   if (!accts.length || !igs.length) return showErrorBanner('Select at least 1 Account and 1 IG Preset.');
   const keepUrl = !!document.getElementById('multiCloneKeepUrl')?.checked;
   const baseItem = buildQueueItemFromBuilder();
+  const strat = baseItem.bidStrategy;
   closeModal('modalMultiClone');
 
   let added = 0;
   for (const acctName of accts) {
     const acct = STATE.accountMap[acctName];
+    const ov = getOrInitAccountOverride(STATE.multiCloneAccountOverrides, acctName, {
+      budget: baseItem.budget,
+      bid: baseItem.bid,
+      valueRule: baseItem.valueRule,
+      destUrl: baseItem.destUrl,
+      keepUrl
+    });
+    const vrRules = (acct && acct.valueRules) || ['None'];
+    const chosenVr = (ov && vrRules.includes(ov.valueRule)) ? ov.valueRule : (vrRules.includes(baseItem.valueRule) ? baseItem.valueRule : 'None');
+    const chosenUrl = (ov && ov.destUrl) || (keepUrl ? baseItem.destUrl : ((acct && acct.destUrl) || baseItem.destUrl));
+    const chosenBudget = (ov && Number(ov.budget)) || baseItem.budget;
+    const chosenBid = strat === 'Highest Volume' ? 0 : ((ov && ov.bid !== undefined) ? Number(ov.bid) : baseItem.bid);
+    const chosenPartner = isAcctPartnerOn(acct) ? ((ov && ov.partnership) || ((acct.name === baseItem.accountName && baseItem.partnership === 'OFF') ? 'OFF' : 'ON')) : 'OFF';
+
     for (const igName of igs) {
       const nextNum = nextCampNumOption(acctName, baseItem.product, baseItem.state, igName, baseItem.budgetMode, baseItem.campNum);
       const igClean = igName.replace(/\s+/g, '');
       const campName = `${baseItem.product} ${baseItem.state} ${nextNum} ${igClean} ${baseItem.budgetMode}`;
-      const vrRules = (acct && acct.valueRules) || ['None'];
       const cloneItem = {
         ...baseItem,
         uid: `q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
@@ -1658,9 +2084,11 @@ async function confirmMultiClone() {
         ig: igName,
         campNum: nextNum,
         campName,
-        partnership: isAcctPartnerOn(acct) ? ((acct.name === baseItem.accountName && baseItem.partnership === 'OFF') ? 'OFF' : 'ON') : 'OFF',
-        valueRule: vrRules.includes(baseItem.valueRule) ? baseItem.valueRule : 'None',
-        destUrl: keepUrl ? baseItem.destUrl : ((acct && acct.destUrl) || baseItem.destUrl),
+        budget: chosenBudget,
+        bid: chosenBid,
+        partnership: chosenPartner,
+        valueRule: chosenVr,
+        destUrl: chosenUrl,
         adsets: JSON.parse(JSON.stringify(baseItem.adsets || []))
       };
       try {
@@ -1789,7 +2217,11 @@ function editQueueItem(uid) {
   STATE.editingQueueId = q.uid;
   STATE.duplicatingMode = false;
   STATE.adsetsLocked = false;
+  STATE.builderMultiMode = false;
+  STATE.builderMultiAccounts = [];
+  STATE.builderAccountOverrides = {};
   updateDuplicateUiState();
+  renderBuilderMultiAcctUi();
   document.getElementById('fAccount').value = q.accountName;
   onBuilderAccountChange();
   document.getElementById('fProduct').value = q.product;
@@ -5690,6 +6122,111 @@ function renderAslCampaignsTable() {
       <td class="p-2.5">${c.adsetCount}</td>
       <td class="p-2.5 text-[11px] font-semibold">${esc(c.resultMsg || '')}</td>
     </tr>`).join('');
+  renderAslMultiAcctConfig();
+}
+
+function getSelectedAslAccountCounts() {
+  const counts = new Map();
+  for (const c of (STATE.aslCampaigns || [])) {
+    if (!STATE.aslSelectedIds.has(c.campaignId)) continue;
+    const a = String(c.account || '').toUpperCase();
+    if (!a) continue;
+    counts.set(a, (counts.get(a) || 0) + 1);
+  }
+  return counts;
+}
+
+function onAslBidStrategyChange() {
+  const strat = document.getElementById('aslBidStrategy')?.value || 'Cost Cap';
+  const bidEl = document.getElementById('aslBid');
+  if (bidEl) {
+    bidEl.disabled = strat === 'Highest Volume';
+    if (bidEl.disabled) bidEl.value = 0;
+    else if (Number(bidEl.value) === 0) bidEl.value = 120;
+  }
+  renderAslMultiAcctConfig();
+}
+
+function onAslGlobalBudgetOrBidChange(which) {
+  const budget = parseFloat(document.getElementById('aslBudget')?.value) || 500;
+  const bid = parseFloat(document.getElementById('aslBid')?.value) || 0;
+  for (const acctName of Object.keys(STATE.aslAccountOverrides || {})) {
+    const ov = STATE.aslAccountOverrides[acctName];
+    if (!ov) continue;
+    if (which === 'budget' && !ov._budgetManual) ov.budget = budget;
+    if (which === 'bid' && !ov._bidManual) ov.bid = bid;
+  }
+  renderAslMultiAcctConfig();
+}
+
+function updateAslAcctOverride(acctName, field, rawVal) {
+  const ov = getOrInitAccountOverride(STATE.aslAccountOverrides, acctName, {
+    budget: parseFloat(document.getElementById('aslBudget')?.value) || 500,
+    bid: parseFloat(document.getElementById('aslBid')?.value) || 120,
+    valueRule: document.getElementById('aslValueRule')?.value || 'None',
+    partnership: document.getElementById('aslPartnership')?.value || 'CONFIG',
+    destUrl: document.getElementById('aslDestUrl')?.value.trim() || ''
+  });
+  if (!ov) return;
+  if (field === 'destUrl') {
+    ov.destUrl = String(rawVal || '').trim();
+    ov._urlManual = true;
+  } else if (field === 'valueRule') {
+    ov.valueRule = String(rawVal || 'None');
+  } else if (field === 'budget') {
+    ov.budget = parseFloat(rawVal) || 500;
+    ov._budgetManual = true;
+  } else if (field === 'bid') {
+    ov.bid = parseFloat(rawVal) || 0;
+    ov._bidManual = true;
+  } else if (field === 'partnership') {
+    ov.partnership = String(rawVal || 'CONFIG');
+  }
+}
+
+function renderAslMultiAcctConfig() {
+  const wrap = document.getElementById('aslMultiAcctConfigWrap');
+  const rowsEl = document.getElementById('aslMultiAcctConfigRows');
+  const cntEl = document.getElementById('aslMultiAcctCount');
+  if (!wrap || !rowsEl) return;
+
+  const counts = getSelectedAslAccountCounts();
+  const selectedAccts = STATE.accounts.filter(a => counts.has(a.name));
+  if (!selectedAccts.length) {
+    wrap.classList.add('hidden');
+    rowsEl.innerHTML = '';
+    return;
+  }
+  wrap.classList.remove('hidden');
+  if (cntEl) cntEl.textContent = `${selectedAccts.length} account(s)`;
+
+  const defBudget = parseFloat(document.getElementById('aslBudget')?.value) || 500;
+  const defBid = parseFloat(document.getElementById('aslBid')?.value) || 120;
+  const defVr = document.getElementById('aslValueRule')?.value || 'None';
+  const defPartner = document.getElementById('aslPartnership')?.value || 'CONFIG';
+  const defUrl = document.getElementById('aslDestUrl')?.value.trim() || '';
+  const bidDisabled = (document.getElementById('aslBidStrategy')?.value || '') === 'Highest Volume';
+
+  rowsEl.innerHTML = selectedAccts.map(acct => {
+    const ov = getOrInitAccountOverride(STATE.aslAccountOverrides, acct.name, {
+      budget: defBudget,
+      bid: defBid,
+      valueRule: defVr,
+      partnership: defPartner,
+      destUrl: defUrl
+    });
+    const campCnt = counts.get(acct.name) || 0;
+    return renderAccountConfigCard({
+      acct,
+      ov,
+      scope: 'asl',
+      subtitle: `${campCnt} selected camp(s) · ${isAcctPartnerOn(acct) ? 'Partner ON' : 'Partner OFF'}`,
+      bidDisabled,
+      budgetLabel: 'ABO Budget (₹)',
+      partnershipMode: 'CONFIG_ON_OFF',
+      onChangeFn: 'updateAslAcctOverride'
+    });
+  }).join('');
 }
 
 function toggleAslCampaignSelect(campId, forceVal = null) {
@@ -5717,20 +6254,50 @@ async function launchAdSetsIntoSelectedCampaigns() {
       return showErrorBanner(`Ad Set row ${i + 1}: Select a Root folder and Language.`);
     }
   }
+  const counts = getSelectedAslAccountCounts();
+  const defBudget = parseFloat(document.getElementById('aslBudget').value) || 500;
+  const strat = document.getElementById('aslBidStrategy').value;
+  const defBid = strat === 'Highest Volume' ? 0 : (parseFloat(document.getElementById('aslBid').value) || 0);
+  const defVr = document.getElementById('aslValueRule')?.value || 'None';
+  const defPartner = document.getElementById('aslPartnership').value;
+  const defUrl = document.getElementById('aslDestUrl').value.trim();
+
+  const accountOverrides = {};
+  for (const acctName of counts.keys()) {
+    const ov = getOrInitAccountOverride(STATE.aslAccountOverrides, acctName, {
+      budget: defBudget,
+      bid: defBid,
+      valueRule: defVr,
+      partnership: defPartner,
+      destUrl: defUrl
+    });
+    if (ov) {
+      accountOverrides[acctName] = {
+        destUrl: String(ov.destUrl || '').trim(),
+        valueRule: ov.valueRule || 'None',
+        budget: Number(ov.budget) || defBudget,
+        bid: strat === 'Highest Volume' ? 0 : (Number(ov.bid) || 0),
+        partnership: ov.partnership || defPartner
+      };
+    }
+  }
+
   const template = {
     product: document.getElementById('aslProduct').value,
     inheritTargeting: !!document.getElementById('aslInheritTargeting')?.checked,
     state: document.getElementById('aslState')?.value || 'APTS',
     excludeState: (document.getElementById('aslExcludeState')?.value || '').trim(),
     ig: document.getElementById('aslIG')?.value || 'Broad (No IG)',
-    budget: parseFloat(document.getElementById('aslBudget').value) || 500,
-    bidStrategy: document.getElementById('aslBidStrategy').value,
-    bid: parseFloat(document.getElementById('aslBid').value) || 0,
+    budget: defBudget,
+    bidStrategy: strat,
+    bid: defBid,
     placements: document.getElementById('aslPlacements').value,
-    partnership: document.getElementById('aslPartnership').value,
+    partnership: defPartner,
     launchStatus: document.getElementById('aslLaunchStatus').value,
     attribution: document.getElementById('aslAttribution').value,
-    destUrl: document.getElementById('aslDestUrl').value.trim()
+    valueRule: defVr,
+    destUrl: defUrl,
+    accountOverrides
   };
   await withBusyAction('asl_launch', `Launching Ad Sets into ${targets.length} Campaign(s)...`, 'Creating new Ad Sets across selected campaigns...', 'btnAslLaunch', async () => {
     try {
