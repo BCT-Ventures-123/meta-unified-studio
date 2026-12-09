@@ -40,6 +40,8 @@ const STATE = {
   analyzerFilter: 'ALL',
   analyzerStateFilter: 'ALL',
   analyzerSearch: '',
+  analyzerSearchExclude: '',
+  analyzerCheckpoint: null,
   analyzerRows: [],
   pusherRows: [],
   activeAnalyzerJobId: null,
@@ -254,17 +256,40 @@ function esc(s) {
 }
 
 async function api(url, opts = {}) {
-  const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
-    ...opts
-  });
-  const data = await res.json().catch(() => ({}));
-  if (res.status === 401) {
-    showLoginScreen(true);
-    throw new Error(data.error || 'Please sign in.');
+  const maxRetries = (!opts._noRetry && (!opts.method || String(opts.method).toUpperCase() === 'GET' || url.startsWith('/api/'))) ? 2 : 0;
+  let lastErr = null;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      const res = await fetch(url, {
+        headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+        ...opts
+      });
+      if ([502, 503, 504].includes(res.status) && attempt < maxRetries) {
+        await new Promise(r => setTimeout(r, 700 * (attempt + 1)));
+        continue;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        showLoginScreen(true);
+        throw new Error(data.error || 'Please sign in.');
+      }
+      if (!res.ok) {
+        if ([502, 503, 504].includes(res.status)) {
+          throw new Error(`Server temporarily busy / restarting (HTTP ${res.status}) — please retry or click Continue.`);
+        }
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      return data;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < maxRetries && /Failed to fetch|NetworkError|temporarily busy/i.test(String(err && err.message || ''))) {
+        await new Promise(r => setTimeout(r, 700 * (attempt + 1)));
+        continue;
+      }
+      throw err;
+    }
   }
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-  return data;
+  throw lastErr || new Error('Request failed');
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -468,6 +493,7 @@ function connectSSE() {
     }
     setTimeout(hideLiveBanner, 1200);
     loadRulesState();
+    loadAnalyzerCheckpoint().catch(() => {});
     refreshTeamStatusQuiet();
   });
 
@@ -505,6 +531,7 @@ function connectSSE() {
     }
     setTimeout(hideLiveBanner, 1200);
     loadRulesState();
+    loadAnalyzerCheckpoint().catch(() => {});
     refreshTeamStatusQuiet();
   });
 
@@ -797,9 +824,17 @@ function populateDropdowns() {
   preserveSelect('aslState', fStateHtml, STATE.states.includes('APTS') ? 'APTS' : '');
   preserveSelect('aslIG', igHtml);
 
+  const exclList = document.getElementById('excludeLocSuggestions');
+  if (exclList) {
+    const cityDefaults = ['Hyderabad', 'Mumbai', 'Delhi', 'Bengaluru', 'Chennai', 'Kolkata', 'Pune', 'Ahmedabad'];
+    const allLocNames = Array.from(new Set([...cityDefaults, ...STATE.locations.map(l => l.name)]));
+    exclList.innerHTML = allLocNames.map(n => `<option value="${esc(n)}">`).join('');
+  }
+
   onBuilderAccountChange();
   onBuilderStateChange();
   onBuilderIGChange();
+  onBuilderCampCountChange();
 }
 
 function switchMode(mode) {
@@ -817,6 +852,7 @@ function switchMode(mode) {
     }
   });
   if (mode === 'panel') renderPanelTable();
+  if (mode === 'analyzer') loadAnalyzerCheckpoint().catch(() => {});
   if (mode === 'topads') initTopAdsDefaults();
   lucide.createIcons();
 }
@@ -1265,15 +1301,70 @@ async function uploadLocalAdSetFiles(idx, fileList) {
   } catch (e) { showErrorBanner(e.message); }
 }
 
+function getBuilderMultiIgSelections() {
+  const count = Math.max(1, Math.min(5, parseInt(document.getElementById('fCampCount')?.value, 10) || 1));
+  if (count <= 1) return [document.getElementById('fIG')?.value || 'IG 1'];
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const el = document.getElementById(`fMultiIg_${i}`);
+    out.push((el && el.value) || document.getElementById('fIG')?.value || 'IG 1');
+  }
+  return out;
+}
+
+function renderBuilderMultiIgRows() {
+  const count = Math.max(1, Math.min(5, parseInt(document.getElementById('fCampCount')?.value, 10) || 1));
+  const singleWrap = document.getElementById('builderSingleIgWrap');
+  const multiWrap = document.getElementById('builderMultiIgWrap');
+  const rowsEl = document.getElementById('builderMultiIgRows');
+  if (!singleWrap || !multiWrap || !rowsEl) return;
+
+  if (count <= 1) {
+    singleWrap.classList.remove('hidden');
+    multiWrap.classList.add('hidden');
+    return;
+  }
+
+  singleWrap.classList.add('hidden');
+  multiWrap.classList.remove('hidden');
+  const startNumRaw = document.getElementById('fCampNum')?.value || 'Camp 1';
+  const startN = parseInt((startNumRaw.match(/\d+/) || ['1'])[0], 10) || 1;
+  const presets = STATE.igPresets || [];
+  const baseIg = document.getElementById('fIG')?.value || (presets[0] && presets[0].name) || 'IG 1';
+
+  rowsEl.innerHTML = Array.from({ length: count }, (_, idx) => {
+    const prevSel = document.getElementById(`fMultiIg_${idx}`)?.value;
+    const defaultIg = prevSel || (presets[idx] && presets[idx].name) || baseIg;
+    const optsHtml = presets.map(ig => `<option value="${esc(ig.name)}" ${ig.name === defaultIg ? 'selected' : ''}>${esc(ig.name)}${ig.notes ? ' — ' + esc(ig.notes) : ''}</option>`).join('');
+    return `
+      <div class="rounded-lg bg-white border border-indigo-200 p-2">
+        <label class="block text-[11px] font-bold text-indigo-800 mb-1">Camp ${startN + idx} IG Targeting</label>
+        <select id="fMultiIg_${idx}" onchange="updateNamePreview()" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs outline-none focus:border-indigo-500">${optsHtml}</select>
+      </div>`;
+  }).join('');
+}
+
+function onBuilderCampCountChange() {
+  renderBuilderMultiIgRows();
+  updateNamePreview();
+}
+
 function updateNamePreview() {
   const prod = document.getElementById('fProduct').value;
   const state = document.getElementById('fState').value;
-  const ig = document.getElementById('fIG').value.replace(/\s+/g, '');
+  const count = Math.max(1, Math.min(5, parseInt(document.getElementById('fCampCount')?.value, 10) || 1));
   const mode = document.getElementById('fBudgetMode').value;
   const num = document.getElementById('fCampNum').value;
   const bgt = document.getElementById('fBudget').value || 500;
-  document.getElementById('previewCampName').textContent = `${prod} ${state} ${num} ${ig} ${mode}`;
-  document.getElementById('previewBudgetTag').textContent = `${mode} • ₹${bgt}/day`;
+  if (count > 1 && !STATE.editingQueueId) {
+    const startN = parseInt((String(num).match(/\d+/) || ['1'])[0], 10) || 1;
+    const igs = getBuilderMultiIgSelections().map(x => x.replace(/\s+/g, '')).join('/');
+    document.getElementById('previewCampName').textContent = `${prod} ${state} Camp ${startN}..${startN + count - 1} [${igs}] ${mode}`;
+  } else {
+    const ig = (document.getElementById('fIG').value || '').replace(/\s+/g, '');
+    document.getElementById('previewCampName').textContent = `${prod} ${state} ${num} ${ig} ${mode}`;
+  }
+  document.getElementById('previewBudgetTag').textContent = `${mode} • ₹${bgt}/day${count > 1 && !STATE.editingQueueId ? ` • ${count} Camps` : ''}`;
   document.getElementById('previewAdsetNames').innerHTML = STATE.builderAdSets.map((as, i) =>
     `<span class="px-2 py-0.5 rounded-md bg-white border border-blue-200 text-[11px] font-medium text-slate-700">${esc(`${as.product} ${as.offer} ${as.lang} Series 1`)} (${as.adsCount} ads)</span>`
   ).join('');
@@ -1321,6 +1412,10 @@ function resetBuilderForm() {
   STATE.adsetsLocked = false;
   const keepCb = document.getElementById('fDupKeepUrl');
   if (keepCb) keepCb.checked = false;
+  const exclEl = document.getElementById('fExcludeState');
+  if (exclEl) exclEl.value = '';
+  const cntEl = document.getElementById('fCampCount');
+  if (cntEl) { cntEl.value = '1'; cntEl.disabled = false; }
   const badge = document.getElementById('urlVerifyBadge');
   if (badge) badge.textContent = '';
   document.getElementById('btnSaveToQueueText').textContent = 'Add Campaign to Queue';
@@ -1331,6 +1426,7 @@ function resetBuilderForm() {
   onBuilderAccountChange({ forceUrl: true });
   onBuilderStateChange();
   onBuilderIGChange();
+  onBuilderCampCountChange();
   onBidStrategyChange();
   updateNamePreview();
 }
@@ -1339,24 +1435,27 @@ function cancelEditQueue() {
   resetBuilderForm();
 }
 
-function buildQueueItemFromBuilder() {
+function buildQueueItemFromBuilder(overrides = {}) {
   const prod = document.getElementById('fProduct').value;
   const state = document.getElementById('fState').value;
-  const ig = document.getElementById('fIG').value;
+  const excludeState = (document.getElementById('fExcludeState')?.value || '').trim();
+  const ig = overrides.ig || document.getElementById('fIG').value;
   const budgetMode = document.getElementById('fBudgetMode').value;
-  const campNum = document.getElementById('fCampNum').value;
+  const campNum = overrides.campNum || document.getElementById('fCampNum').value;
+  const campName = `${prod} ${state} ${campNum} ${String(ig || '').replace(/\s+/g, '')} ${budgetMode}`;
   return {
-    uid: STATE.editingQueueId || `q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    uid: overrides.uid || STATE.editingQueueId || `q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
     selected: true,
     status: 'draft',
     statusText: 'Draft',
     accountName: document.getElementById('fAccount').value,
     product: prod,
     state,
+    excludeState,
     ig,
     budgetMode,
     campNum,
-    campName: document.getElementById('previewCampName').textContent,
+    campName,
     budget: parseFloat(document.getElementById('fBudget').value) || 500,
     bidStrategy: document.getElementById('fBidStrategy').value,
     bid: parseFloat(document.getElementById('fBid').value) || 0,
@@ -1394,25 +1493,39 @@ async function saveBuilderToQueue({ keepForDuplicate = false } = {}) {
       return showErrorBanner(`Ad Set ${i + 1}: Language "${as.lang || '(none)'}" does not exist inside "${as.offer}" in Drive.`);
     }
   }
-  const item = buildQueueItemFromBuilder();
+
+  const campCount = STATE.editingQueueId ? 1 : Math.max(1, Math.min(5, parseInt(document.getElementById('fCampCount')?.value, 10) || 1));
+  const startNumRaw = document.getElementById('fCampNum')?.value || 'Camp 1';
+  const startN = parseInt((String(startNumRaw).match(/\d+/) || ['1'])[0], 10) || 1;
+  const igSelections = getBuilderMultiIgSelections();
+  const itemsToStage = campCount > 1
+    ? igSelections.map((igName, idx) => buildQueueItemFromBuilder({ ig: igName, campNum: `Camp ${startN + idx}` }))
+    : [buildQueueItemFromBuilder()];
+
   try {
-    const res = await api('/api/queue/item', { method: 'POST', body: JSON.stringify({ item }) });
-    STATE.queue = res.stagedQueue || STATE.queue;
+    // Stage backwards so unshift puts Camp 1 at the very top of Staging Queue, followed by Camp 2, 3...
+    let lastRes = null;
+    for (let idx = itemsToStage.length - 1; idx >= 0; idx--) {
+      lastRes = await api('/api/queue/item', { method: 'POST', body: JSON.stringify({ item: itemsToStage[idx] }) });
+    }
+    STATE.queue = (lastRes && lastRes.stagedQueue) || STATE.queue;
     renderQueue();
+    const firstItem = itemsToStage[0];
     if (keepForDuplicate) {
       STATE.editingQueueId = null;
       STATE.duplicatingMode = true;
       STATE.adsetsLocked = true;
       const keepCb = document.getElementById('fDupKeepUrl');
       if (keepCb) keepCb.checked = false;
-      document.getElementById('fCampNum').value = nextCampNumOption(item.accountName, item.product, item.state, item.ig, item.budgetMode, item.campNum);
+      document.getElementById('fCampNum').value = nextCampNumOption(firstItem.accountName, firstItem.product, firstItem.state, firstItem.ig, firstItem.budgetMode, firstItem.campNum);
       document.getElementById('btnSaveToQueueText').textContent = 'Add Duplicate to Queue';
       document.getElementById('btnCancelEdit').classList.remove('hidden');
       updateDuplicateUiState();
       renderBuilderAdSets();
       updateNamePreview();
-      showToast(`Staged "${item.campName}" — all ${item.adsets.length} Ad Sets kept! Switch Account to auto-load its URL & Settings.`, 'success');
+      showToast(`Staged ${itemsToStage.length} campaign(s) — all Ad Sets kept! Switch Account to auto-load its URL & Settings.`, 'success');
     } else {
+      if (itemsToStage.length > 1) showToast(`Staged ${itemsToStage.length} Multi-IG campaigns at top of queue!`, 'success');
       resetBuilderForm();
     }
   } catch (e) { showErrorBanner(e.message); }
@@ -1434,8 +1547,13 @@ function duplicateQueueItem(uid) {
   onBuilderAccountChange({ forceUrl: false });
   document.getElementById('fProduct').value = q.product;
   document.getElementById('fState').value = q.state;
+  const exclEl = document.getElementById('fExcludeState');
+  if (exclEl) exclEl.value = q.excludeState || '';
+  const cntEl = document.getElementById('fCampCount');
+  if (cntEl) { cntEl.value = '1'; cntEl.disabled = false; }
   document.getElementById('fBudgetMode').value = q.budgetMode;
   document.getElementById('fIG').value = q.ig;
+  onBuilderCampCountChange();
   document.getElementById('fCampNum').value = nextCampNumOption(q.accountName, q.product, q.state, q.ig, q.budgetMode, q.campNum || 'Camp 1');
   document.getElementById('fBudget').value = q.budget;
   document.getElementById('fBidStrategy').value = q.bidStrategy;
@@ -1568,7 +1686,11 @@ function renderQueue() {
     const cp = q.launchCheckpoint;
     const cpDone = cp && Array.isArray(cp.completedAdsets) ? cp.completedAdsets.length : 0;
     const cpTot = (cp && cp.totalAdsets) ? cp.totalAdsets : (q.adsets || []).length;
+    const activeNames = cp && cp.activeAdsets && Object.keys(cp.activeAdsets).length
+      ? Object.values(cp.activeAdsets).map(a => a && a.asName).filter(Boolean).join(', ')
+      : (cp && cp.activeAdset && cp.activeAdset.asName ? cp.activeAdset.asName : '');
     const canContinue = isQueueItemResumable(q);
+    const canDiscardPartial = canContinue && cpDone < 3 && !!(cp && cp.campaignId || q.result && q.result.campaignId);
     return `
       <div class="rounded-xl border border-slate-200 p-3.5 space-y-2 hover:border-slate-300 transition">
         <div class="flex items-start justify-between gap-2">
@@ -1581,8 +1703,8 @@ function renderQueue() {
                 <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold ${stColor}">${esc(q.statusText || q.status)}</span>
                 ${q.owner ? `<span class="text-[10px] text-slate-400">by ${esc(q.owner)}</span>` : ''}
               </div>
-              <p class="text-[11px] text-slate-500 mt-1">${q.budgetMode} ₹${q.budget}/day · ${q.bidStrategy}${q.bid ? ` ₹${q.bid}` : ''} · ${(q.adsets || []).length} ad set(s)</p>
-              ${cp && cp.campaignId && !cp.completed ? `<p class="text-[11px] text-amber-700 font-medium mt-1">Checkpoint: Camp <code>${esc(cp.campaignId)}</code> · ${cpDone}/${cpTot} Ad Set(s) saved${cp.activeAdset && cp.activeAdset.asName ? ` · Interrupted in "${esc(cp.activeAdset.asName)}" (auto-deletes partial set &amp; restarts cleanly)` : ''}</p>` : ''}
+              <p class="text-[11px] text-slate-500 mt-1">${q.budgetMode} ₹${q.budget}/day · ${q.bidStrategy}${q.bid ? ` ₹${q.bid}` : ''} · ${(q.adsets || []).length} ad set(s)${q.excludeState ? ` · <span class="text-rose-700 font-semibold">Excl: ${esc(q.excludeState)}</span>` : ''}</p>
+              ${cp && cp.campaignId && !cp.completed ? `<p class="text-[11px] text-amber-700 font-medium mt-1">Checkpoint: Camp <code>${esc(cp.campaignId)}</code> · ${cpDone}/${cpTot} Ad Set(s) saved${activeNames ? ` · Interrupted in "${esc(activeNames)}" (auto-deletes partial set &amp; restarts cleanly)` : ''}</p>` : ''}
               ${q.validation && q.validation.errors && q.validation.errors.length ? `<p class="text-[11px] text-rose-600 mt-1">${esc(q.validation.errors.join(' | '))}</p>` : ''}
               ${q.validation && q.validation.warnings && q.validation.warnings.length ? `<p class="text-[11px] text-amber-700 mt-1">⚠ ${esc(q.validation.warnings.join(' | '))}</p>` : ''}
               ${q.result && q.result.adsManagerUrl ? `<a href="${esc(q.result.adsManagerUrl)}" target="_blank" class="inline-block text-[11px] font-semibold text-[#1877F2] hover:underline mt-1">Open in Ads Manager ↗</a>` : ''}
@@ -1590,6 +1712,7 @@ function renderQueue() {
           </label>
           <div class="flex items-center gap-1 text-xs shrink-0 flex-wrap justify-end">
             ${canContinue ? `<button onclick="resumeQueueItems(['${esc(q.uid)}'])" class="px-2.5 py-1 rounded-lg bg-amber-500 text-white hover:bg-amber-600 font-semibold shadow-sm" title="Continue from last completed Ad Set (deletes any incomplete mid-way Ad Set automatically)">Continue</button>` : ''}
+            ${canDiscardPartial ? `<button onclick="discardQueueCampaign('${esc(q.uid)}', ${cpDone})" class="px-2 py-1 rounded-lg bg-rose-600 text-white hover:bg-rose-700 font-semibold shadow-sm" title="Less than 3 Ad Sets completed — Delete partial campaign from Meta and reset to Draft">Delete &amp; Reset</button>` : ''}
             <button onclick="duplicateQueueItem('${esc(q.uid)}')" class="px-2 py-1 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-semibold" title="Duplicate campaign details while keeping all Ad Sets">Dup</button>
             <button onclick="editQueueItem('${esc(q.uid)}')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Edit</button>
             <button onclick="removeQueueItem('${esc(q.uid)}')" class="px-2 py-1 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 font-semibold">✕</button>
@@ -1708,6 +1831,21 @@ async function resumeAllInterruptedQueue() {
   const resumable = getVisibleQueue().filter(isQueueItemResumable);
   if (!resumable.length) return showErrorBanner('No interrupted or paused campaigns to continue.');
   await resumeQueueItems(resumable.map(q => q.uid));
+}
+
+async function discardQueueCampaign(uid, cpDone = 0) {
+  if (!uid) return;
+  if (!confirm(`Delete partial Meta campaign (${cpDone} Ad Set(s)) and reset this campaign to Draft?`)) return;
+  try {
+    const res = await api('/api/launch/discard', { method: 'POST', body: JSON.stringify({ uid }) });
+    if (Array.isArray(res.items)) STATE.queue = res.items;
+    renderQueue();
+    if (!res.ok) {
+      const errMsg = (res.results || []).map(r => r.error).filter(Boolean).join(' | ');
+      return showErrorBanner(errMsg || 'Could not reset partial campaign.');
+    }
+    showToast('Deleted partial Meta campaign & reset to Draft!', 'success');
+  } catch (e) { showErrorBanner(e.message); }
 }
 
 let LAUNCH_LOGS_CACHE = [];
@@ -2294,6 +2432,12 @@ function clearPanelSearch() {
   renderPanelTable();
 }
 
+function clearPanelExcludeSearch() {
+  const el = document.getElementById('panelSearchExclude');
+  if (el) el.value = '';
+  renderPanelTable();
+}
+
 function handlePanelSearchEnter() {
   const q = (document.getElementById('panelSearch').value || '').trim();
   if (!q) return;
@@ -2393,14 +2537,20 @@ function getFilteredPanelRows() {
     }
   }
 
-  // 4. Text & ID Search filter
-  const raw = (document.getElementById('panelSearch').value || '').trim();
+  // 4. Text & ID Search filter (Include + Separate Exclude)
+  const raw = (document.getElementById('panelSearch')?.value || '').trim();
   const clrBtn = document.getElementById('panelSearchClear');
   if (clrBtn) clrBtn.classList.toggle('hidden', !raw);
+  const excRaw = (document.getElementById('panelSearchExclude')?.value || '').trim();
+  const excClrBtn = document.getElementById('panelSearchExcludeClear');
+  if (excClrBtn) excClrBtn.classList.toggle('hidden', !excRaw);
 
+  const getHay = r => [r.id, r.campaignId, r.adsetId, ...((r.adsetIds || []).map(String)), r.name, r.campaignName, r.adsetName, r.account];
+  if (excRaw) {
+    baseRows = baseRows.filter(r => !matchesMultiSearch(excRaw, getHay(r)));
+  }
   if (raw) {
     const tokens = getSearchTokens(raw);
-    const getHay = r => [r.id, r.campaignId, r.adsetId, ...((r.adsetIds || []).map(String)), r.name, r.campaignName, r.adsetName, r.account];
     baseRows = baseRows.filter(r => matchesMultiSearch(raw, getHay(r)));
     if (tokens.length >= 2) {
       baseRows.sort((a, b) => getSearchMatchOrderIndex(raw, getHay(a)) - getSearchMatchOrderIndex(raw, getHay(b)));
@@ -3174,13 +3324,78 @@ function clearAnalyzerSearch() {
   setAnalyzerSearch('');
 }
 
+function setAnalyzerExcludeSearch(val) {
+  STATE.analyzerSearchExclude = String(val || '');
+  const clr = document.getElementById('btnAnaSearchExcludeClear');
+  if (clr) clr.classList.toggle('hidden', !STATE.analyzerSearchExclude.trim());
+  renderAnalyzerFilterChips();
+  renderAnalyzerTable();
+}
+
+function clearAnalyzerExcludeSearch() {
+  const el = document.getElementById('anaSearchExclude');
+  if (el) el.value = '';
+  setAnalyzerExcludeSearch('');
+}
+
+async function loadAnalyzerCheckpoint() {
+  try {
+    const res = await api('/api/analyzer/checkpoint');
+    STATE.analyzerCheckpoint = (res && res.checkpoint) || null;
+    renderAnalyzerCheckpointBanner();
+  } catch {}
+}
+
+function renderAnalyzerCheckpointBanner() {
+  const el = document.getElementById('anaContinueRelaunchBanner');
+  if (!el) return;
+  const cp = STATE.analyzerCheckpoint;
+  const total = cp && Array.isArray(cp.items) ? cp.items.length : 0;
+  const doneSet = new Set((cp && Array.isArray(cp.completedAdsetIds)) ? cp.completedAdsetIds.map(String) : []);
+  const remaining = cp && !cp.completed ? cp.items.filter(i => !doneSet.has(String(i.adsetId))).length : 0;
+  if (!cp || cp.completed || remaining <= 0) {
+    el.classList.add('hidden');
+    el.innerHTML = '';
+    return;
+  }
+  el.classList.remove('hidden');
+  el.innerHTML = `
+    <div>
+      <strong class="text-amber-900">⏸ Interrupted Analyzer Relaunch Found:</strong>
+      <span class="text-amber-800 ml-1">${doneSet.size}/${total} completed · <strong>${remaining}</strong> remaining${cp.activeAdset && cp.activeAdset.adsetName ? ` (interrupted inside "${esc(cp.activeAdset.adsetName)}" — will auto-clean &amp; restart)` : ''}</span>
+    </div>
+    <div class="flex items-center gap-2">
+      <button type="button" onclick="resumeAnalyzerCheckpoint()" class="px-3 py-1 rounded-lg bg-amber-600 text-white font-bold hover:bg-amber-700 shadow-sm">Continue Relaunch (${remaining})</button>
+      <button type="button" onclick="dismissAnalyzerCheckpoint()" class="px-2.5 py-1 rounded-lg bg-white border border-amber-300 text-amber-800 font-semibold hover:bg-amber-100">Dismiss</button>
+    </div>`;
+}
+
+async function resumeAnalyzerCheckpoint() {
+  await withBusyAction('ana_resume', 'Resuming Analyzer Relaunch...', 'Cleaning up interrupted Ad Set and continuing remaining items...', null, async () => {
+    try {
+      const res = await api('/api/analyzer/resume', { method: 'POST', body: '{}' });
+      STATE.activeAnalyzerJobId = res.jobId || null;
+      showLiveBanner(15, `Resuming ${res.remaining || ''} Analyzer Relaunch item(s)...`);
+      renderApplyBannerProgress('anaApplyStatusBanner', `Continuing interrupted Relaunch (${res.remaining || ''} remaining)...`);
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+
+async function dismissAnalyzerCheckpoint() {
+  await api('/api/analyzer/checkpoint/clear', { method: 'POST', body: '{}' }).catch(() => {});
+  STATE.analyzerCheckpoint = null;
+  renderAnalyzerCheckpointBanner();
+}
+
 function getFilteredAnalyzerRows({ ignoreCategory = false } = {}) {
   const stateFilter = STATE.analyzerStateFilter || 'ALL';
   const q = String(STATE.analyzerSearch || '').trim().toLowerCase();
+  const excQ = String(STATE.analyzerSearchExclude || '').trim().toLowerCase();
   const getHay = r => [r.account, r.state, r.adsetName, r.adsetId, r.campaignName, r.campaignId, r.offer, r.lang, r.product, r.reason, r.suggest];
   const rows = (STATE.analyzerRows || []).filter(r => {
     if (!ignoreCategory && STATE.analyzerFilter !== 'ALL' && r.suggest !== STATE.analyzerFilter) return false;
     if (stateFilter !== 'ALL' && (r.state || 'Unmapped') !== stateFilter) return false;
+    if (excQ && matchesMultiSearch(excQ, getHay(r))) return false;
     if (q) {
       if (!matchesMultiSearch(q, getHay(r))) return false;
     }
@@ -3456,9 +3671,11 @@ function renderRulesAll() {
   const autoOn = !!(sched.autoApply && sched.autoApply.enabled);
   const bgtOn = !!(sched.budgetAuto && sched.budgetAuto.enabled);
   const nightOn = !!(sched.nightlyCut && sched.nightlyCut.enabled);
+  const salesCutOn = !!(sched.salesCut && sched.salesCut.enabled);
+  const highSpendOn = !!(sched.highSpendCut && sched.highSpendCut.enabled);
   const pusherOn = !!(sched.pusherAuto && sched.pusherAuto.enabled);
 
-  document.getElementById('navRulesAutoDot').classList.toggle('hidden', !(autoOn || bgtOn || nightOn || pusherOn));
+  document.getElementById('navRulesAutoDot').classList.toggle('hidden', !(autoOn || bgtOn || nightOn || salesCutOn || highSpendOn || pusherOn));
   const setToggleBtn = (id, on) => {
     const el = document.getElementById(id);
     if (!el) return;
@@ -3468,9 +3685,25 @@ function renderRulesAll() {
   setToggleBtn('btnToggleAutoApply', autoOn);
   setToggleBtn('btnToggleBudgetAuto', bgtOn);
   setToggleBtn('btnToggleNightlyCut', nightOn);
+  setToggleBtn('btnToggleSalesCut', salesCutOn);
+  setToggleBtn('btnToggleHighSpendCut', highSpendOn);
   setToggleBtn('btnTogglePusherAuto', pusherOn);
   setToggleBtn('btnTogglePusherAutoRules', pusherOn);
   document.getElementById('schedIntervalMin').value = (sched.autoApply && sched.autoApply.intervalMin) || 30;
+  const fmtHm = (obj, dh, dm) => `${String(obj && obj.hour != null ? obj.hour : dh).padStart(2, '0')}:${String(obj && obj.minute != null ? obj.minute : dm).padStart(2, '0')}`;
+  if (document.getElementById('schedNightlyTime')) document.getElementById('schedNightlyTime').value = fmtHm(sched.nightlyCut, 23, 30);
+  if (document.getElementById('schedHighSpendTime')) document.getElementById('schedHighSpendTime').value = fmtHm(sched.highSpendCut, 2, 0);
+  if (document.getElementById('schedSalesCutTime')) document.getElementById('schedSalesCutTime').value = fmtHm(sched.salesCut, 3, 0);
+  const cfgObj = st.config || {};
+  if (document.getElementById('budgetAutoMeta')) {
+    document.getElementById('budgetAutoMeta').textContent = `1 sale→max ₹600 · +300/sale · ${cfgObj.budgetGapMinutes || 30}m`;
+  }
+  if (document.getElementById('highSpendCutMeta')) {
+    document.getElementById('highSpendCutMeta').textContent = `Yest > ₹${cfgObj.highSpendCutThreshold || 5000} → -${cfgObj.highSpendCutPct || 40}% (${fmtHm(sched.highSpendCut, 2, 0)} Auto)`;
+  }
+  if (document.getElementById('salesCutMeta')) {
+    document.getElementById('salesCutMeta').textContent = `0/1→₹300 · 2→₹600 · Yest ${fmtHm(sched.salesCut, 3, 0)} Auto`;
+  }
 
   // Populate Auto Ad Pusher timer UI
   const pSched = sched.pusherAuto || {};
@@ -3538,6 +3771,9 @@ function renderRulesAll() {
   document.getElementById('cfgCptMax').value = c.cptMax ?? 250;
   document.getElementById('cfgBudgetTrig').value = c.budgetTriggerPct ?? 80;
   document.getElementById('cfgBudgetInc').value = c.budgetIncreasePct ?? 10;
+  if (document.getElementById('cfgBudgetGapMin')) document.getElementById('cfgBudgetGapMin').value = c.budgetGapMinutes ?? 30;
+  if (document.getElementById('cfgHighSpendThreshold')) document.getElementById('cfgHighSpendThreshold').value = c.highSpendCutThreshold ?? 5000;
+  if (document.getElementById('cfgHighSpendCutPct')) document.getElementById('cfgHighSpendCutPct').value = c.highSpendCutPct ?? 40;
   document.getElementById('cfgMinImprRates').value = c.minImprRates ?? 150;
   document.getElementById('cfgCtrMin').value = c.ctrMin ?? 1;
   document.getElementById('cfgCpcMax').value = c.cpcMax ?? 22;
@@ -4022,8 +4258,16 @@ async function triggerNightlyJob(apply) {
 async function triggerSalesCutJob(apply) {
   await withBusyAction('rules_salescut', apply ? 'Running Sales Budget Cut...' : 'Sales Cut Dry Run...', 'Checking active budgets against today’s order count (₹300/order tier).', null, async () => {
     try {
-      await api(apply ? '/api/rules/sales-cut/apply' : '/api/rules/sales-cut/dry-run', { method: 'POST', body: '{}' });
+      await api(apply ? '/api/rules/sales-cut/apply' : '/api/rules/sales-cut/dry-run', { method: 'POST', body: JSON.stringify({ datePreset: 'today' }) });
       showLiveBanner(10, 'Sales budget cut scan running...');
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+async function triggerHighSpendCutJob(apply) {
+  await withBusyAction('rules_highspend', apply ? 'Applying High-Spend Cut...' : 'High-Spend Cut Dry Run...', 'Scanning previous day high-spend ad sets (> ₹5,000 → -40% cut).', null, async () => {
+    try {
+      await api(apply ? '/api/rules/high-spend/apply' : '/api/rules/high-spend/dry-run', { method: 'POST', body: JSON.stringify({ datePreset: 'yesterday' }) });
+      showLiveBanner(10, 'High-Spend cut scan running...');
     } catch (e) { showErrorBanner(e.message); }
   });
 }
@@ -4062,11 +4306,31 @@ async function toggleRulesSchedule(which) {
     const sched = (STATE.rulesState && STATE.rulesState.schedules) || {};
     const cur = sched[which] && sched[which].enabled;
     const payload = {};
+    const parseHm = (id, dh, dm) => {
+      const val = document.getElementById(id)?.value || '';
+      const m = val.match(/^(\d{1,2}):(\d{2})$/);
+      return m ? { hour: parseInt(m[1], 10), minute: parseInt(m[2], 10) } : { hour: dh, minute: dm };
+    };
     if (which === 'autoApply') payload.autoApply = { enabled: !cur, intervalMin: Number(document.getElementById('schedIntervalMin').value) || 30 };
-    if (which === 'budgetAuto') payload.budgetAuto = { enabled: !cur };
-    if (which === 'nightlyCut') payload.nightlyCut = { enabled: !cur };
+    if (which === 'budgetAuto') payload.budgetAuto = { enabled: !cur, intervalMin: Number(document.getElementById('cfgBudgetGapMin')?.value) || 30 };
+    if (which === 'nightlyCut') payload.nightlyCut = { enabled: !cur, ...parseHm('schedNightlyTime', 23, 30) };
+    if (which === 'salesCut') payload.salesCut = { enabled: !cur, ...parseHm('schedSalesCutTime', 3, 0) };
+    if (which === 'highSpendCut') payload.highSpendCut = { enabled: !cur, ...parseHm('schedHighSpendTime', 2, 0) };
     await api('/api/rules/schedules', { method: 'PUT', body: JSON.stringify(payload) });
     await loadRulesState();
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+async function saveScheduleTime(which, hhmm) {
+  const m = String(hhmm || '').match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return;
+  try {
+    const sched = (STATE.rulesState && STATE.rulesState.schedules) || {};
+    const cur = !!(sched[which] && sched[which].enabled);
+    const payload = { [which]: { enabled: cur, hour: parseInt(m[1], 10), minute: parseInt(m[2], 10) } };
+    await api('/api/rules/schedules', { method: 'PUT', body: JSON.stringify(payload) });
+    await loadRulesState();
+    showToast(`Schedule time saved (${hhmm} IST).`, 'success');
   } catch (e) { showErrorBanner(e.message); }
 }
 
@@ -4138,6 +4402,9 @@ async function saveRulesConfig() {
       cptMax: Number(document.getElementById('cfgCptMax').value),
       budgetTriggerPct: Number(document.getElementById('cfgBudgetTrig').value),
       budgetIncreasePct: Number(document.getElementById('cfgBudgetInc').value),
+      budgetGapMinutes: Number(document.getElementById('cfgBudgetGapMin')?.value) || 30,
+      highSpendCutThreshold: Number(document.getElementById('cfgHighSpendThreshold')?.value) || 5000,
+      highSpendCutPct: Number(document.getElementById('cfgHighSpendCutPct')?.value) || 40,
       minImprRates: Number(document.getElementById('cfgMinImprRates').value),
       ctrMin: Number(document.getElementById('cfgCtrMin').value),
       cpcMax: Number(document.getElementById('cfgCpcMax').value),
@@ -4215,8 +4482,30 @@ function switchSettingsTab(tab) {
   if (tab === 'accounts') renderAccountsGrid();
   if (tab === 'locations') renderLocationsView();
   if (tab === 'library') renderLibraryView();
-  if (tab === 'team') loadTeamAndLimitsSettings();
+  if (tab === 'team') { loadTeamAndLimitsSettings(); loadMediaCacheStats(); }
   renderUserAdminBadge();
+}
+
+async function loadMediaCacheStats() {
+  const el = document.getElementById('settingsMediaCacheStats');
+  if (!el) return;
+  try {
+    const res = await api('/api/media-cache/stats');
+    const s = res.stats || {};
+    el.textContent = `Tier-1 Disk Temp: ${s.tier1Files || 0} file(s) (${s.tier1Mb || 0}/${s.tier1MaxMb || 350} MB, ${s.tier1TtlHours || 3}h TTL) · Tier-2 Evergreen Hash Cache: ${s.tier2Entries || 0}/${s.tier2MaxEntries || 20000} entries (${s.tier2Kb || 0} KB, auto-pruned if unused > ${s.tier2UnusedDays || 21}d)`;
+  } catch (e) {
+    el.textContent = `Cache stats unavailable: ${e.message}`;
+  }
+}
+
+async function clearMediaCacheNow() {
+  if (!confirm('Clear Tier-1 temp files & Tier-2 evergreen Meta image/video hashes? Next launch will re-upload fresh hashes once per account.')) return;
+  try {
+    const res = await api('/api/media-cache/clear', { method: 'POST', body: '{}' });
+    const c = res.cleared || {};
+    showToast(`Cleared ${c.tempFiles || 0} temp file(s) & ${c.assetEntries || 0} cached hash(es).`, 'success');
+    await loadMediaCacheStats();
+  } catch (e) { showErrorBanner(e.message); }
 }
 
 function renderAccountsGrid() {
@@ -5289,6 +5578,7 @@ async function launchAdSetsIntoSelectedCampaigns() {
     product: document.getElementById('aslProduct').value,
     inheritTargeting: !!document.getElementById('aslInheritTargeting')?.checked,
     state: document.getElementById('aslState')?.value || 'APTS',
+    excludeState: (document.getElementById('aslExcludeState')?.value || '').trim(),
     ig: document.getElementById('aslIG')?.value || 'Broad (No IG)',
     budget: parseFloat(document.getElementById('aslBudget').value) || 500,
     bidStrategy: document.getElementById('aslBidStrategy').value,
@@ -5465,12 +5755,16 @@ function getFilteredTopAds() {
   const lang = document.getElementById('topAdsLangFilter')?.value || 'ALL';
   const maxCpt = parseFloat(document.getElementById('topAdsMaxCpt')?.value) || 250;
   const q = document.getElementById('topAdsSearch')?.value || '';
+  const excQ = document.getElementById('topAdsSearchExclude')?.value || '';
+  const excClr = document.getElementById('topAdsExcludeClear');
+  if (excClr) excClr.classList.toggle('hidden', !excQ.trim());
   const getHay = r => [r.account, r.state, r.product, r.offer, r.lang, r.adName, r.adsetName, r.campaignName, r.adId, r.adsetId];
   const list = (data.ads || []).filter(r => {
     if (r.cpt > maxCpt) return false;
     if (prod !== 'ALL' && r.product !== prod) return false;
     if (offer !== 'ALL' && r.offer !== offer) return false;
     if (lang !== 'ALL' && r.lang !== lang) return false;
+    if (excQ && matchesMultiSearch(excQ, getHay(r))) return false;
     if (q && !matchesMultiSearch(q, getHay(r))) return false;
     return true;
   });

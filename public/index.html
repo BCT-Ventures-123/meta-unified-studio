@@ -325,18 +325,23 @@
                   </div>
                   <select id="fState" onchange="onBuilderStateChange()" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-[#1877F2]"></select>
                   <p id="fStateDetailsHint" class="mt-1 text-[11px] text-slate-500 truncate"></p>
+                  <div class="mt-1.5">
+                    <label class="block text-[11px] font-semibold text-rose-700 mb-0.5">Exclude City / State (optional)</label>
+                    <input id="fExcludeState" list="excludeLocSuggestions" type="text" placeholder="e.g. Hyderabad, Mumbai (leave blank = none)" class="w-full rounded-xl border border-rose-200 bg-rose-50/40 px-2.5 py-1.5 text-xs outline-none focus:border-rose-500" />
+                    <datalist id="excludeLocSuggestions"></datalist>
+                  </div>
                 </div>
-                <div class="grid grid-cols-2 gap-2">
+                <div class="grid grid-cols-3 gap-2">
                   <div>
-                    <label class="block text-xs font-semibold text-slate-700 mb-1">Budget Mode</label>
-                    <select id="fBudgetMode" onchange="updateNamePreview()" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-sm outline-none">
+                    <label class="block text-xs font-semibold text-slate-700 mb-1">Budget</label>
+                    <select id="fBudgetMode" onchange="updateNamePreview()" class="w-full rounded-xl border border-slate-300 bg-white px-2 py-2 text-sm outline-none">
                       <option value="ABO">ABO</option>
                       <option value="CBO">CBO</option>
                     </select>
                   </div>
                   <div>
-                    <label class="block text-xs font-semibold text-slate-700 mb-1">Camp #</label>
-                    <select id="fCampNum" onchange="updateNamePreview()" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-sm outline-none">
+                    <label class="block text-xs font-semibold text-slate-700 mb-1">Start Camp</label>
+                    <select id="fCampNum" onchange="updateNamePreview()" class="w-full rounded-xl border border-slate-300 bg-white px-2 py-2 text-sm outline-none">
                       <option value="Camp 1">Camp 1</option>
                       <option value="Camp 2">Camp 2</option>
                       <option value="Camp 3">Camp 3</option>
@@ -349,10 +354,20 @@
                       <option value="Camp 10">Camp 10</option>
                     </select>
                   </div>
+                  <div>
+                    <label class="block text-xs font-semibold text-indigo-700 mb-1">Launch Camps</label>
+                    <select id="fCampCount" onchange="onBuilderCampCountChange()" class="w-full rounded-xl border border-indigo-300 bg-indigo-50/50 px-2 py-2 text-sm font-bold text-indigo-900 outline-none">
+                      <option value="1" selected>1 Camp</option>
+                      <option value="2">2 Camps (Multi-IG)</option>
+                      <option value="3">3 Camps (Multi-IG)</option>
+                      <option value="4">4 Camps (Multi-IG)</option>
+                      <option value="5">5 Camps (Multi-IG)</option>
+                    </select>
+                  </div>
                 </div>
               </div>
 
-              <div>
+              <div id="builderSingleIgWrap">
                 <div class="flex items-center justify-between text-xs font-semibold text-slate-700 mb-1">
                   <span>IG Detailed Targeting Preset</span>
                   <div class="flex items-center gap-2">
@@ -362,6 +377,13 @@
                 </div>
                 <select id="fIG" onchange="onBuilderIGChange()" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-[#1877F2]"></select>
                 <p id="fIgKeywordsPreview" class="mt-1 text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 line-clamp-2"></p>
+              </div>
+              <div id="builderMultiIgWrap" class="hidden rounded-xl border border-indigo-200 bg-indigo-50/50 p-3 space-y-2">
+                <div class="flex items-center justify-between text-xs">
+                  <span class="font-bold text-indigo-900">Select IG per Campaign (Same State, Ad Sets &amp; Settings)</span>
+                  <span class="text-[11px] text-indigo-700">Stages all in top of queue</span>
+                </div>
+                <div id="builderMultiIgRows" class="grid grid-cols-1 sm:grid-cols-2 gap-2"></div>
               </div>
 
               <!-- Step 2: Ad Sets -->
@@ -564,6 +586,10 @@
                       <select id="aslIG" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5"></select>
                     </div>
                   </div>
+                  <div>
+                    <label class="block font-semibold text-rose-700 mb-1">Exclude City / State (optional)</label>
+                    <input id="aslExcludeState" list="excludeLocSuggestions" type="text" placeholder="e.g. Hyderabad, Mumbai (leave blank = none)" class="w-full rounded-xl border border-rose-200 bg-rose-50/40 px-2.5 py-1.5 text-xs outline-none focus:border-rose-500" />
+                  </div>
                   <div class="grid grid-cols-3 gap-2">
                     <div>
                       <label class="block font-semibold text-slate-700 mb-1">ABO Budget (₹)</label>
@@ -733,11 +759,18 @@
                 </div>
               </div>
 
-              <div class="relative flex items-center">
-                <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none"></i>
-                <input id="panelSearch" type="text" oninput="renderPanelTable()" onkeydown="if (event.key === 'Enter') handlePanelSearchEnter()" placeholder="Search name, Campaign ID, Ad Set ID..." class="w-60 sm:w-68 rounded-xl border border-slate-300 pl-8 pr-16 py-1.5 text-xs outline-none focus:border-indigo-500" />
-                <button id="panelSearchClear" onclick="clearPanelSearch()" class="hidden absolute right-12 text-slate-400 hover:text-slate-700 text-xs px-1" title="Clear search">✕</button>
-                <button onclick="lookupPanelIdFromSearch()" class="absolute right-1.5 px-2 py-0.5 rounded-lg bg-slate-100 hover:bg-indigo-50 text-[10px] font-bold text-slate-700 hover:text-indigo-700 border border-slate-200" title="Look up Campaign ID / Ad Set ID directly on Meta">Find ID</button>
+              <div class="flex flex-wrap items-center gap-2">
+                <div class="relative flex items-center">
+                  <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none"></i>
+                  <input id="panelSearch" type="text" oninput="renderPanelTable()" onkeydown="if (event.key === 'Enter') handlePanelSearchEnter()" placeholder="Include (name, ID, comma)..." class="w-52 sm:w-60 rounded-xl border border-slate-300 pl-8 pr-16 py-1.5 text-xs outline-none focus:border-indigo-500" />
+                  <button id="panelSearchClear" onclick="clearPanelSearch()" class="hidden absolute right-12 text-slate-400 hover:text-slate-700 text-xs px-1" title="Clear include search">✕</button>
+                  <button onclick="lookupPanelIdFromSearch()" class="absolute right-1.5 px-2 py-0.5 rounded-lg bg-slate-100 hover:bg-indigo-50 text-[10px] font-bold text-slate-700 hover:text-indigo-700 border border-slate-200" title="Look up Campaign ID / Ad Set ID directly on Meta">Find ID</button>
+                </div>
+                <div class="relative flex items-center">
+                  <i data-lucide="ban" class="w-3.5 h-3.5 text-rose-400 absolute left-2.5 pointer-events-none"></i>
+                  <input id="panelSearchExclude" type="text" oninput="renderPanelTable()" placeholder="Exclude (comma)..." class="w-36 sm:w-44 rounded-xl border border-rose-200 bg-rose-50/40 pl-7 pr-6 py-1.5 text-xs outline-none focus:border-rose-500" title="Hide rows matching any of these comma-separated terms" />
+                  <button id="panelSearchExcludeClear" onclick="clearPanelExcludeSearch()" class="hidden absolute right-1.5 text-rose-400 hover:text-rose-700 text-xs px-1" title="Clear exclude">✕</button>
+                </div>
               </div>
             </div>
 
@@ -965,8 +998,13 @@
               </select>
               <div class="relative inline-flex items-center">
                 <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none"></i>
-                <input id="anaSearch" type="text" oninput="setAnalyzerSearch(this.value)" placeholder="Search campaign, ad set, state, ID, offer..." class="w-56 sm:w-64 rounded-lg border border-slate-300 bg-white pl-8 pr-6 py-1 text-xs outline-none focus:border-[#1877F2]" />
-                <button id="btnAnaSearchClear" onclick="clearAnalyzerSearch()" class="hidden absolute right-1.5 text-slate-400 hover:text-slate-700 font-bold px-1" title="Clear search">×</button>
+                <input id="anaSearch" type="text" oninput="setAnalyzerSearch(this.value)" placeholder="Include campaign, ad set, ID..." class="w-48 sm:w-56 rounded-lg border border-slate-300 bg-white pl-8 pr-6 py-1 text-xs outline-none focus:border-[#1877F2]" />
+                <button id="btnAnaSearchClear" onclick="clearAnalyzerSearch()" class="hidden absolute right-1.5 text-slate-400 hover:text-slate-700 font-bold px-1" title="Clear include search">×</button>
+              </div>
+              <div class="relative inline-flex items-center">
+                <i data-lucide="ban" class="w-3.5 h-3.5 text-rose-400 absolute left-2 pointer-events-none"></i>
+                <input id="anaSearchExclude" type="text" oninput="setAnalyzerExcludeSearch(this.value)" placeholder="Exclude..." class="w-36 sm:w-44 rounded-lg border border-rose-200 bg-rose-50/40 pl-7 pr-6 py-1 text-xs outline-none focus:border-rose-500" title="Hide rows matching any of these comma-separated terms" />
+                <button id="btnAnaSearchExcludeClear" onclick="clearAnalyzerExcludeSearch()" class="hidden absolute right-1.5 text-rose-400 hover:text-rose-700 font-bold px-1" title="Clear exclude search">×</button>
               </div>
               <span id="anaMatchCount" class="text-[11px] font-semibold text-slate-500"></span>
             </div>
@@ -976,6 +1014,7 @@
             </div>
           </div>
 
+          <div id="anaContinueRelaunchBanner" class="hidden rounded-2xl border border-amber-300 bg-amber-50 p-3.5 text-xs shadow-sm flex flex-wrap items-center justify-between gap-2"></div>
           <div id="anaParallelLanes" class="hidden grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs"></div>
           <div id="anaApplyStatusBanner" class="hidden rounded-2xl border p-4 text-xs shadow-sm space-y-2"></div>
 
@@ -1172,9 +1211,16 @@
           </div>
 
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="relative flex-1 min-w-[260px]">
-              <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5 pointer-events-none"></i>
-              <input id="topAdsSearch" type="text" oninput="renderTopAdsCurrentLever()" placeholder="Multi-search names/states/IDs with comma (e.g. APTS, MH, Cycle)..." class="w-full rounded-xl border border-slate-300 bg-white pl-8 pr-3 py-1.5 text-xs outline-none focus:border-rose-500" />
+            <div class="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
+              <div class="relative flex-1 min-w-[200px]">
+                <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5 pointer-events-none"></i>
+                <input id="topAdsSearch" type="text" oninput="renderTopAdsCurrentLever()" placeholder="Include (comma e.g. APTS, MH, Cycle)..." class="w-full rounded-xl border border-slate-300 bg-white pl-8 pr-3 py-1.5 text-xs outline-none focus:border-rose-500" />
+              </div>
+              <div class="relative w-full sm:w-56">
+                <i data-lucide="ban" class="w-3.5 h-3.5 text-rose-400 absolute left-2.5 top-2.5 pointer-events-none"></i>
+                <input id="topAdsSearchExclude" type="text" oninput="renderTopAdsCurrentLever()" placeholder="Exclude (e.g. Gujarati, Ended)..." class="w-full rounded-xl border border-rose-200 bg-rose-50/40 pl-7 pr-6 py-1.5 text-xs outline-none focus:border-rose-500" />
+                <button id="topAdsExcludeClear" onclick="document.getElementById('topAdsSearchExclude').value=''; renderTopAdsCurrentLever()" class="hidden absolute right-2 top-1.5 text-rose-400 hover:text-rose-700 text-xs font-bold">✕</button>
+              </div>
             </div>
             <div class="flex items-center gap-2 flex-wrap">
               <div id="topAdsSelectedWrap" class="hidden inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-rose-50 border border-rose-200 text-[11px] font-bold text-rose-700">
@@ -1328,8 +1374,8 @@
             </div>
           </div>
 
-          <!-- 4 Auto-Pilot Toggles (Admin Locked if operator) -->
-          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <!-- 6 Auto-Pilot Toggles (Admin Locked if operator) -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             <div class="rounded-xl border border-slate-200 bg-slate-50 p-3 flex items-center justify-between gap-2">
               <div>
                 <p class="text-xs font-bold text-slate-900">Auto-Apply Pause/Unpause</p>
@@ -1343,7 +1389,7 @@
             <div class="rounded-xl border border-slate-200 bg-slate-50 p-3 flex items-center justify-between gap-2">
               <div>
                 <p class="text-xs font-bold text-slate-900">Budget Auto-Raise</p>
-                <p id="budgetAutoMeta" class="text-[11px] text-slate-500">₹300/order · 3h gap · +10%</p>
+                <p id="budgetAutoMeta" class="text-[11px] text-slate-500">1 sale→max ₹600 · +300/sale · 30m</p>
               </div>
               <div class="flex items-center gap-1.5">
                 <button onclick="triggerBudgetJob(false)" class="px-2 py-1 rounded-lg text-[11px] font-semibold bg-white border border-slate-300 hover:bg-slate-100">Dry</button>
@@ -1352,22 +1398,36 @@
             </div>
             <div class="rounded-xl border border-slate-200 bg-slate-50 p-3 flex items-center justify-between gap-2">
               <div>
-                <p class="text-xs font-bold text-slate-900">11:30 PM Budget Cut</p>
-                <p id="nightlyCutMeta" class="text-[11px] text-slate-500">Floor ₹300 · &lt;80% spend</p>
+                <p class="text-xs font-bold text-slate-900">Nightly Spend Cut</p>
+                <p id="nightlyCutMeta" class="text-[11px] text-slate-500">Floor ₹300 · &lt;80% spend (Today)</p>
               </div>
               <div class="flex items-center gap-1.5">
+                <input type="time" id="schedNightlyTime" value="23:30" onchange="saveScheduleTime('nightlyCut', this.value)" class="rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-semibold admin-lockable" />
                 <button onclick="triggerNightlyJob(false)" class="px-2 py-1 rounded-lg text-[11px] font-semibold bg-white border border-slate-300 hover:bg-slate-100">Dry</button>
                 <button onclick="toggleRulesSchedule('nightlyCut')" id="btnToggleNightlyCut" class="px-3 py-1 rounded-lg text-xs font-bold bg-slate-200 text-slate-700 admin-lockable">OFF</button>
               </div>
             </div>
-            <div class="rounded-xl border border-amber-200 bg-amber-50/70 p-3 flex items-center justify-between gap-2">
+            <div class="rounded-xl border border-rose-200 bg-rose-50/70 p-3 flex items-center justify-between gap-2">
               <div>
-                <p class="text-xs font-bold text-slate-900">Manual Sales Cut</p>
-                <p class="text-[11px] text-slate-600">0/1→₹300 · 2→₹600 · +₹300/ord</p>
+                <p class="text-xs font-bold text-slate-900">2:00 AM High-Spend -40%</p>
+                <p id="highSpendCutMeta" class="text-[11px] text-slate-600">Yest &gt; ₹5,000 → -40% budget</p>
               </div>
               <div class="flex items-center gap-1.5">
-                <button onclick="triggerSalesCutJob(false)" class="px-2 py-1 rounded-lg text-[11px] font-semibold bg-white border border-slate-300 hover:bg-slate-100">Dry</button>
-                <button onclick="triggerSalesCutJob(true)" class="px-2.5 py-1 rounded-lg text-xs font-bold bg-amber-600 text-white hover:bg-amber-700 admin-lockable">Cut Now</button>
+                <input type="time" id="schedHighSpendTime" value="02:00" onchange="saveScheduleTime('highSpendCut', this.value)" class="rounded-lg border border-rose-200 bg-white px-1.5 py-1 text-[11px] font-semibold admin-lockable" />
+                <button onclick="triggerHighSpendCutJob(false)" class="px-2 py-1 rounded-lg text-[11px] font-semibold bg-white border border-slate-300 hover:bg-slate-100">Dry</button>
+                <button onclick="toggleRulesSchedule('highSpendCut')" id="btnToggleHighSpendCut" class="px-3 py-1 rounded-lg text-xs font-bold bg-slate-200 text-slate-700 admin-lockable">OFF</button>
+              </div>
+            </div>
+            <div class="rounded-xl border border-amber-200 bg-amber-50/70 p-3 flex items-center justify-between gap-2">
+              <div>
+                <p class="text-xs font-bold text-slate-900">Sales Budget Cut</p>
+                <p id="salesCutMeta" class="text-[11px] text-slate-600">0/1→₹300 · 2→₹600 · Yest 03:00 Auto</p>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <input type="time" id="schedSalesCutTime" value="03:00" onchange="saveScheduleTime('salesCut', this.value)" class="rounded-lg border border-amber-200 bg-white px-1.5 py-1 text-[11px] font-semibold admin-lockable" />
+                <button onclick="triggerSalesCutJob(false)" class="px-2 py-1 rounded-lg text-[11px] font-semibold bg-white border border-slate-300 hover:bg-slate-100" title="Dry run today's orders">Dry</button>
+                <button onclick="triggerSalesCutJob(true)" class="px-2 py-1 rounded-lg text-[11px] font-bold bg-amber-600 text-white hover:bg-amber-700 admin-lockable" title="Cut budgets right now using today's orders">Cut</button>
+                <button onclick="toggleRulesSchedule('salesCut')" id="btnToggleSalesCut" class="px-2.5 py-1 rounded-lg text-xs font-bold bg-slate-200 text-slate-700 admin-lockable">OFF</button>
               </div>
             </div>
             <div class="rounded-xl border border-violet-200 bg-violet-50/60 p-3 flex items-center justify-between gap-2">
@@ -1482,6 +1542,9 @@
                 <div><label class="block font-semibold text-slate-600 mb-1">Keep CPT &lt; ₹</label><input id="cfgCptMax" type="number" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 font-semibold admin-lockable" /></div>
                 <div><label class="block font-semibold text-slate-600 mb-1">Budget Trig %</label><input id="cfgBudgetTrig" type="number" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 font-semibold admin-lockable" /></div>
                 <div><label class="block font-semibold text-slate-600 mb-1">Budget +Inc %</label><input id="cfgBudgetInc" type="number" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 font-semibold admin-lockable" /></div>
+                <div><label class="block font-semibold text-slate-600 mb-1">Raise Gap (min)</label><input id="cfgBudgetGapMin" type="number" min="5" max="1440" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 font-semibold admin-lockable" /></div>
+                <div><label class="block font-semibold text-rose-700 mb-1">High Spend &gt; ₹</label><input id="cfgHighSpendThreshold" type="number" min="100" step="100" class="w-full rounded-xl border border-rose-200 bg-white px-2.5 py-1.5 font-semibold admin-lockable" /></div>
+                <div><label class="block font-semibold text-rose-700 mb-1">High Spend Cut %</label><input id="cfgHighSpendCutPct" type="number" min="5" max="95" class="w-full rounded-xl border border-rose-200 bg-white px-2.5 py-1.5 font-semibold admin-lockable" /></div>
               </div>
             </div>
           </div>
@@ -1885,6 +1948,20 @@
                   <option value="admin">Admin</option>
                 </select>
                 <button onclick="saveTeamUser()" class="px-3 py-1.5 rounded-xl bg-[#1877F2] text-white font-semibold admin-lockable">+ Add Member</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- TWO-TIER MEDIA CACHE MANAGER -->
+          <div class="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-4 space-y-2 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 class="text-sm font-bold text-slate-900">Two-Tier Evergreen Media Cache</h4>
+                <p id="settingsMediaCacheStats" class="text-[11px] text-slate-600">Loading cache stats... (Tier-1 temp disk ≤ 350MB · Tier-2 permanent hashes w/ 21d unused cleanup)</p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <button type="button" onclick="loadMediaCacheStats()" class="px-3 py-1.5 rounded-xl bg-white border border-slate-300 font-semibold hover:bg-slate-50">Refresh Stats</button>
+                <button type="button" onclick="clearMediaCacheNow()" class="px-3 py-1.5 rounded-xl bg-rose-600 text-white font-semibold hover:bg-rose-700 admin-lockable">Clear Media Cache</button>
               </div>
             </div>
           </div>

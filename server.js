@@ -40,8 +40,13 @@ const {
   getLanguagesForOffer,
   listFilesInDriveFolder,
   groupLocalFiles,
+  downloadMediaBuffer,
   clearFolderCache
 } = require('./lib/drive');
+const {
+  getMediaCacheStats,
+  clearAllMediaCaches
+} = require('./lib/media_cache');
 const {
   verifyAccountHealth,
   searchLocationsInMeta,
@@ -51,6 +56,7 @@ const {
   metaRequest,
   parseMetaError,
   resolveGeo,
+  resolveExcludeGeo,
   resolveIGTargeting,
   resolveAccountPageId,
   resolveAdSetMediaGroups,
@@ -60,6 +66,7 @@ const {
   rollbackEmptyCampaign,
   rollbackEmptyAdSet,
   deleteAdSetCompletely,
+  deleteCampaignCompletely,
   fetchCampaignResumeState,
   createCampaignShell,
   createAdSet,
@@ -78,6 +85,7 @@ const {
   runBudgetJob,
   runNightlyBudgetJob,
   runSalesBudgetCutJob,
+  runHighSpendCutJob,
   refreshStateDashboard,
   listCustomConversions,
   resetStoredRulesState,
@@ -138,7 +146,9 @@ const {
   applyAnalyzerActions,
   scanAdPusher,
   pushTopUpAds,
-  runAutoPusherCycle
+  runAutoPusherCycle,
+  loadRelaunchCheckpoint,
+  clearRelaunchCheckpoint
 } = require('./lib/analyzer_pusher');
 const {
   getLastTopAdsScan,
@@ -362,10 +372,125 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
   const list = Array.isArray(items) ? items : [];
   const launchResults = [];
   const uploadCache = new Map();
-  uploadCache._mediaCache = new Map();
   const jobId = job.jobId;
   const shouldStop = () => isJobStopped(jobId);
   const resumeMode = !!(opts && opts.resumeMode);
+
+  // 1) Pre-read & resolve all queued campaigns' specs + Drive/local/TopAds groups UPFRONT cleanly
+  broadcast('progress', { jobId, owner: session.username, pct: 3, label: `Pre-reading ${list.length} campaign(s) & media index...` });
+  const preparedMap = new Map();
+  const uniqueDriveFiles = new Map();
+  let totalBatchAdsets = 0;
+
+  await runBoundedPool(list, 6, async item => {
+    const acctName = String(item.accountName || '').trim().toUpperCase();
+    const acct = st.accounts[acctName] || {};
+    const storedItem = (st.stagedQueue || []).find(q => q.uid === item.uid) || item;
+    const rawAdsets = (storedItem && Array.isArray(storedItem.adsets) && storedItem.adsets.length ? storedItem.adsets : item.adsets) || [];
+    const existingCp = (storedItem && storedItem.launchCheckpoint && storedItem.launchCheckpoint.campaignId && !storedItem.launchCheckpoint.completed)
+      ? storedItem.launchCheckpoint
+      : null;
+    const effLaunchStatus = (existingCp && existingCp.launchStatus) ? existingCp.launchStatus : launchStatus;
+
+    const campSpec = {
+      accountName: acctName,
+      product: String(storedItem.product || 'AT').toUpperCase(),
+      state: String(storedItem.state || 'APTS'),
+      excludeState: String(storedItem.excludeState || '').trim(),
+      budgetMode: String(storedItem.budgetMode || 'ABO').toUpperCase(),
+      ig: String(storedItem.ig || 'IG 1'),
+      campName: String(storedItem.campName || computeCampName(storedItem.product, storedItem.state, storedItem.ig, storedItem.budgetMode, storedItem.campNum || 'Camp 1')),
+      budget: parseFloat(storedItem.budget) || 500,
+      bidStrategy: String(storedItem.bidStrategy || 'Cost Cap'),
+      bid: parseFloat(storedItem.bid) || 0,
+      advAudience: String(storedItem.advAudience || 'OFF (Recommended)'),
+      ageMin: parseInt(storedItem.ageMin, 10) || 24,
+      ageMax: parseInt(storedItem.ageMax, 10) || 64,
+      gender: String(storedItem.gender || 'ALL').toUpperCase(),
+      placements: String(storedItem.placements || 'Feed + Story + Reels (Dominant)'),
+      partnership: String(storedItem.partnership || 'Auto'),
+      valueRule: String(storedItem.valueRule || 'None'),
+      attribution: String(storedItem.attribution || '7-1-1'),
+      destUrl: String(storedItem.destUrl || acct.destUrl || DEFAULT_LINK),
+      launchStatus: effLaunchStatus === 'PAUSED' ? 'PAUSED' : 'ACTIVE'
+    };
+
+    const preparedAdsets = await Promise.all(rawAdsets.map(async (as, aIdx) => {
+      const subSpec = {
+        ...campSpec,
+        product: String(as.product || campSpec.product).toUpperCase(),
+        offer: String(as.offer || '').trim(),
+        lang: String(as.lang || '').trim(),
+        budget: parseFloat(as.budget || campSpec.budget) || 500,
+        bidStrategy: String(as.bidStrategy || campSpec.bidStrategy),
+        bid: parseFloat(as.bid !== undefined && as.bid !== '' ? as.bid : campSpec.bid) || 0,
+        adsCount: parseInt(as.adsCount || storedItem.adsCount, 10) || 6,
+        driveStartNum: parseInt(as.driveStartNum, 10) || 1,
+        mediaSource: as.mediaSource || 'drive',
+        localFiles: as.localFiles || [],
+        topAdIds: Array.isArray(as.topAdIds) ? as.topAdIds : [],
+        maxCpt: parseFloat(as.maxCpt) || 250,
+        asName: String(as.asName || computeAdsetName(as.product || campSpec.product, as.offer, as.lang, aIdx + 1))
+      };
+      try {
+        if (subSpec.mediaSource === 'top_ads') {
+          const last = getLastTopAdsScan();
+          const wantIds = new Set(subSpec.topAdIds.map(String));
+          const pool = wantIds.size
+            ? (last.ads || []).filter(x => wantIds.has(String(x.uid)) || wantIds.has(String(x.adId)))
+            : queryCachedTopAds({ product: subSpec.product, offer: subSpec.offer, lang: subSpec.lang, maxCpt: subSpec.maxCpt });
+          const chosen = pool.slice(0, subSpec.adsCount || 6);
+          return { aIdx, raw: as, subSpec, topAdsList: chosen, groups: chosen, reason: chosen.length ? 'OK' : `No Top Ads cached for ${subSpec.product} / ${subSpec.offer} / ${subSpec.lang}` };
+        }
+        const mediaRes = await resolveAdSetMediaGroups(subSpec);
+        return { aIdx, raw: as, subSpec, topAdsList: null, groups: mediaRes.groups || [], reason: mediaRes.reason || 'OK' };
+      } catch (e) {
+        return { aIdx, raw: as, subSpec, topAdsList: null, groups: [], reason: e.message || 'Drive lookup failed' };
+      }
+    }));
+
+    const skippedAdsets = [];
+    const validEntries = [];
+    for (const entry of preparedAdsets) {
+      if (!entry.groups.length) {
+        skippedAdsets.push({ name: entry.subSpec.asName, reason: entry.reason });
+      } else {
+        validEntries.push(entry);
+        const cap = Math.min(entry.subSpec.adsCount || 6, entry.groups.length);
+        for (let gi = 0; gi < cap; gi++) {
+          const grp = entry.groups[gi];
+          if (!grp || entry.subSpec.mediaSource === 'top_ads') continue;
+          for (const f of [grp.main, grp.thumb]) {
+            if (f && f.id && !f.local && !uniqueDriveFiles.has(String(f.id))) {
+              uniqueDriveFiles.set(String(f.id), f);
+            }
+          }
+        }
+      }
+    }
+
+    totalBatchAdsets += validEntries.length;
+    preparedMap.set(item.uid, { storedItem, rawAdsets, existingCp, campSpec, validEntries, skippedAdsets });
+  });
+
+  // Pre-warm unique Drive files into Tier 1 disk cache once so parallel accounts never double-download
+  if (uniqueDriveFiles.size > 0 && !shouldStop()) {
+    const driveList = Array.from(uniqueDriveFiles.values());
+    let dlDone = 0;
+    broadcast('log', { jobId, owner: session.username, type: 'info', msg: `💾 Pre-warming ${driveList.length} unique Drive media file(s) into Tier-1 temp disk cache...` });
+    await runBoundedPool(driveList, 4, async fObj => {
+      if (shouldStop()) return;
+      try {
+        await downloadMediaBuffer(fObj);
+      } catch {
+        // Ignore here; individual ad creation reports exact error if persistent
+      } finally {
+        dlDone++;
+        const warmPct = 4 + Math.round((dlDone / driveList.length) * 6);
+        broadcast('progress', { jobId, owner: session.username, pct: warmPct, label: `Media cache warm: ${dlDone}/${driveList.length} file(s)...` });
+      }
+    });
+  }
 
   // Group items by account so 4 accounts launch in parallel while holding per-account locks
   const byAcct = new Map();
@@ -377,9 +502,21 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
 
   const targetAccts = Array.from(byAcct.keys()).map(name => ({ name, ...(st.accounts[name] || {}) }));
   let completedCamps = 0;
+  let completedBatchAdsets = 0;
+  const effectiveTotalAdsets = Math.max(1, totalBatchAdsets);
+
+  const reportAdsetProgress = (labelOverride) => {
+    const pct = Math.min(98, Math.max(10, 10 + Math.round((completedBatchAdsets / effectiveTotalAdsets) * 88)));
+    broadcast('progress', {
+      jobId,
+      owner: session.username,
+      pct,
+      label: labelOverride || `Processed ${completedBatchAdsets}/${effectiveTotalAdsets} Ad Set(s) (${completedCamps}/${list.length} camp)...`
+    });
+  };
 
   try {
-    broadcast('progress', { jobId, owner: session.username, pct: 4, label: `${resumeMode ? 'Resuming' : 'Starting'} launch for ${list.length} campaign(s) [${launchStatus}]...` });
+    broadcast('progress', { jobId, owner: session.username, pct: 10, label: `${resumeMode ? 'Resuming' : 'Starting'} ${list.length} campaign(s) · ${effectiveTotalAdsets} Ad Set(s) [${launchStatus}]...` });
 
     await mapAccountsBounded(targetAccts, async acctWrap => {
       const acctName = acctWrap.name;
@@ -418,24 +555,21 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
         }
         await resolveAccountPageId(acct, shouldStop);
 
-        // Run up to 3 campaigns side-by-side per account, with sequential Ad Sets (1 at a time) per campaign
-        await runBoundedPool(acctItems, 3, async (item) => {
+        // Run up to 2 campaigns side-by-side per account × 2 Ad Sets in parallel per campaign (4×2×2)
+        await runBoundedPool(acctItems, 2, async (item) => {
           if (shouldStop()) {
             broadcast('log', { jobId, owner: session.username, type: 'error', msg: `🛑 Job stopped — skipped campaign ${item.campName} on ${acctName}.` });
             return;
           }
 
-          const storedItem = (st.stagedQueue || []).find(q => q.uid === item.uid) || item;
-          const rawAdsets = (storedItem && Array.isArray(storedItem.adsets) && storedItem.adsets.length ? storedItem.adsets : item.adsets) || [];
-          const existingCp = (storedItem && storedItem.launchCheckpoint && storedItem.launchCheckpoint.campaignId && !storedItem.launchCheckpoint.completed)
-            ? storedItem.launchCheckpoint
-            : null;
-          const effLaunchStatus = (existingCp && existingCp.launchStatus) ? existingCp.launchStatus : launchStatus;
+          const prep = preparedMap.get(item.uid) || {};
+          const rawAdsets = prep.rawAdsets || item.adsets || [];
+          const existingCp = prep.existingCp || null;
 
           let targetCampId = null;
           let cp = null;
           const createdAdsets = [];
-          const skippedAdsets = [];
+          const skippedAdsets = [...(prep.skippedAdsets || [])];
           let totalAds = 0;
 
           const updateItemState = (patch) => {
@@ -447,84 +581,24 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
           updateAccountLock(acctName, `Launching ${acctItems.length} camp(s) · ${item.campName}`);
 
           try {
-            const campSpec = {
-              accountName: acctName,
-              product: String(storedItem.product || 'AT').toUpperCase(),
-              state: String(storedItem.state || 'APTS'),
-              budgetMode: String(storedItem.budgetMode || 'ABO').toUpperCase(),
-              ig: String(storedItem.ig || 'IG 1'),
-              campName: String(storedItem.campName || computeCampName(storedItem.product, storedItem.state, storedItem.ig, storedItem.budgetMode, storedItem.campNum || 'Camp 1')),
-              budget: parseFloat(storedItem.budget) || 500,
-              bidStrategy: String(storedItem.bidStrategy || 'Cost Cap'),
-              bid: parseFloat(storedItem.bid) || 0,
-              advAudience: String(storedItem.advAudience || 'OFF (Recommended)'),
-              ageMin: parseInt(storedItem.ageMin, 10) || 24,
-              ageMax: parseInt(storedItem.ageMax, 10) || 64,
-              gender: String(storedItem.gender || 'ALL').toUpperCase(),
-              placements: String(storedItem.placements || 'Feed + Story + Reels (Dominant)'),
-              partnership: String(storedItem.partnership || 'Auto'),
-              valueRule: String(storedItem.valueRule || 'None'),
-              attribution: String(storedItem.attribution || '7-1-1'),
-              destUrl: String(storedItem.destUrl || acct.destUrl || DEFAULT_LINK),
-              launchStatus: effLaunchStatus === 'PAUSED' ? 'PAUSED' : 'ACTIVE'
-            };
+            const campSpec = prep.campSpec;
+            const validEntries = prep.validEntries || [];
+
+            for (const s of skippedAdsets) {
+              broadcast('log', { jobId, owner: session.username, type: 'error', msg: `⚠️ Removed/Skipped AdSet "${s.name}" (not created): ${s.reason}` });
+            }
 
             if (!rawAdsets.length) {
               throw new Error('No Ad Sets configured in campaign.');
             }
-
-            // Pre-check Drive/local creatives for all ad sets in parallel BEFORE creating any campaign/adset on Meta
-            const preparedAdsets = await Promise.all(rawAdsets.map(async (as, aIdx) => {
-              const subSpec = {
-                ...campSpec,
-                product: String(as.product || campSpec.product).toUpperCase(),
-                offer: String(as.offer || '').trim(),
-                lang: String(as.lang || '').trim(),
-                budget: parseFloat(as.budget || campSpec.budget) || 500,
-                bidStrategy: String(as.bidStrategy || campSpec.bidStrategy),
-                bid: parseFloat(as.bid !== undefined && as.bid !== '' ? as.bid : campSpec.bid) || 0,
-                adsCount: parseInt(as.adsCount || storedItem.adsCount, 10) || 6,
-                driveStartNum: parseInt(as.driveStartNum, 10) || 1,
-                mediaSource: as.mediaSource || 'drive',
-                localFiles: as.localFiles || [],
-                topAdIds: Array.isArray(as.topAdIds) ? as.topAdIds : [],
-                maxCpt: parseFloat(as.maxCpt) || 250,
-                asName: String(as.asName || computeAdsetName(as.product || campSpec.product, as.offer, as.lang, aIdx + 1))
-              };
-              try {
-                if (subSpec.mediaSource === 'top_ads') {
-                  const last = getLastTopAdsScan();
-                  const wantIds = new Set(subSpec.topAdIds.map(String));
-                  const pool = wantIds.size
-                    ? (last.ads || []).filter(x => wantIds.has(String(x.uid)) || wantIds.has(String(x.adId)))
-                    : queryCachedTopAds({ product: subSpec.product, offer: subSpec.offer, lang: subSpec.lang, maxCpt: subSpec.maxCpt });
-                  const chosen = pool.slice(0, subSpec.adsCount || 6);
-                  return { aIdx, raw: as, subSpec, topAdsList: chosen, groups: chosen, reason: chosen.length ? 'OK' : `No Top Ads cached for ${subSpec.product} / ${subSpec.offer} / ${subSpec.lang}` };
-                }
-                const mediaRes = await resolveAdSetMediaGroups(subSpec);
-                return { aIdx, raw: as, subSpec, topAdsList: null, groups: mediaRes.groups || [], reason: mediaRes.reason || 'OK' };
-              } catch (e) {
-                return { aIdx, raw: as, subSpec, topAdsList: null, groups: [], reason: e.message || 'Drive lookup failed' };
-              }
-            }));
-
-            const validEntries = [];
-            for (const entry of preparedAdsets) {
-              if (!entry.groups.length) {
-                skippedAdsets.push({ name: entry.subSpec.asName, reason: entry.reason });
-                broadcast('log', { jobId, owner: session.username, type: 'error', msg: `⚠️ Removed/Skipped AdSet "${entry.subSpec.asName}" (not created): ${entry.reason}` });
-              } else {
-                validEntries.push(entry);
-              }
-            }
-
             if (!validEntries.length) {
               throw new Error(`All ${rawAdsets.length} Ad Set(s) had no Drive/local creatives (${skippedAdsets.map(s => `${s.name}: ${s.reason}`).join('; ')}).`);
             }
 
-            // Pre-resolve geo & IG targeting once per campaign so sequential ad sets share them
-            const [preGeo, preIG] = await Promise.all([
+            // Pre-resolve geo, exclude geo & IG targeting once per campaign
+            const [preGeo, preExcludeGeo, preIG] = await Promise.all([
               resolveGeo(campSpec.state, acct.token),
+              campSpec.excludeState ? resolveExcludeGeo(campSpec.excludeState, acct.token) : Promise.resolve(null),
               campSpec.ig && !/broad/i.test(campSpec.ig) ? resolveIGTargeting(campSpec.ig, acct.token, acct.id) : Promise.resolve(null)
             ]);
 
@@ -547,9 +621,19 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
                   liveByName.get(las.name).push(las);
                 }
 
-                // 1) Always delete the in-progress partial Ad Set if execution stopped/crashed inside it
-                if (existingCp.activeAdset && existingCp.activeAdset.adsetId && liveById.has(String(existingCp.activeAdset.adsetId))) {
-                  const partialAs = liveById.get(String(existingCp.activeAdset.adsetId));
+                // 1) Always delete any in-progress partial Ad Sets if execution stopped/crashed inside them
+                const leftoverPartials = [];
+                if (existingCp.activeAdset && existingCp.activeAdset.adsetId) {
+                  leftoverPartials.push(existingCp.activeAdset);
+                }
+                if (existingCp.activeAdsets && typeof existingCp.activeAdsets === 'object') {
+                  for (const val of Object.values(existingCp.activeAdsets)) {
+                    if (val && val.adsetId) leftoverPartials.push(val);
+                  }
+                }
+                for (const lp of leftoverPartials) {
+                  if (!liveById.has(String(lp.adsetId))) continue;
+                  const partialAs = liveById.get(String(lp.adsetId));
                   const partialCount = partialAs.adsList.length;
                   broadcast('log', { jobId, owner: session.username, type: 'info', msg: `🗑️ Deleting incomplete partial AdSet "${partialAs.name}" (ID: ${partialAs.id}, ${partialCount} ad(s)) before continuing cleanly...` });
                   await deleteAdSetCompletely(acct, partialAs.id, partialAs.adsList.map(a => a.id));
@@ -660,9 +744,14 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
                 }),
               skippedAdsets: [...skippedAdsets],
               activeAdset: null,
+              activeAdsets: {},
               completed: false,
               updatedAt: new Date().toISOString()
             };
+            if (doneByAIdx.size > 0) {
+              completedBatchAdsets += doneByAIdx.size;
+              reportAdsetProgress();
+            }
             updateItemState({
               status: 'launching',
               statusText: `${resumedFromCheckpoint ? 'Resuming' : 'Launching'} (${cp.completedAdsets.length}/${validEntries.length} Ad Sets)...`,
@@ -670,24 +759,23 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
               result: { ok: false, partial: true, campaignId: targetCampId, campaignName: campSpec.campName, adsManagerUrl, totalAds, adsets: createdAdsets.map(({ _raw, ...rest }) => rest) }
             });
 
-            // Launch valid Ad Sets strictly sequentially (1 at a time) inside this campaign
+            // Launch remaining valid Ad Sets with ADSET_CONCURRENCY = 2 inside this campaign
             let stoppedMidway = false;
-            for (let slot = 0; slot < validEntries.length; slot++) {
+            const pendingSlots = validEntries
+              .map((entry, slot) => ({ entry, slot }))
+              .filter(({ entry }) => !doneByAIdx.has(entry.aIdx));
+
+            await runBoundedPool(pendingSlots, 2, async ({ entry, slot }) => {
               if (shouldStop()) {
                 stoppedMidway = true;
-                broadcast('log', { jobId, owner: session.username, type: 'error', msg: `🛑 Stop triggered before Ad Set ${slot + 1}/${validEntries.length} on "${campSpec.campName}".` });
-                break;
-              }
-
-              const entry = validEntries[slot];
-              if (doneByAIdx.has(entry.aIdx)) {
-                continue;
+                return;
               }
 
               const hasVid = adSetHasVideoMedia(entry.topAdsList || entry.groups);
               const subSpec = {
                 ...entry.subSpec,
                 _preResolvedGeo: preGeo,
+                _preResolvedExcludeGeo: preExcludeGeo,
                 _preResolvedIG: preIG,
                 _preResolvedGroups: entry.groups,
                 _hasVideo: hasVid,
@@ -704,13 +792,15 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
               let adsetId = null;
               try {
                 adsetId = await createAdSet(acct, subSpec, targetCampId);
-                cp.activeAdset = {
+                const activeMeta = {
                   aIdx: entry.aIdx,
                   asName: subSpec.asName,
                   adsetId: String(adsetId),
                   expectedAds,
                   startedAt: new Date().toISOString()
                 };
+                cp.activeAdsets[String(entry.aIdx)] = activeMeta;
+                cp.activeAdset = activeMeta;
                 cp.updatedAt = new Date().toISOString();
                 updateItemState({
                   status: 'launching',
@@ -750,9 +840,11 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
                   );
                 }
 
+                delete cp.activeAdsets[String(entry.aIdx)];
+                cp.activeAdset = Object.values(cp.activeAdsets)[0] || null;
+
                 if (!adIds.length) {
                   await deleteAdSetCompletely(acct, adsetId);
-                  cp.activeAdset = null;
                   cp.skippedAdsets.push({ name: subSpec.asName, reason: '0 ads published — empty ad set removed' });
                   cp.updatedAt = new Date().toISOString();
                   updateItemState({ launchCheckpoint: cp });
@@ -764,7 +856,6 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
                   createdAdsets.push(doneObj);
                   doneByAIdx.set(entry.aIdx, doneObj);
 
-                  cp.activeAdset = null;
                   cp.completedAdsets.push({
                     aIdx: entry.aIdx,
                     asName: subSpec.asName,
@@ -793,8 +884,9 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
                 }
               } catch (asErr) {
                 const errText = asErr.message || String(asErr);
+                delete cp.activeAdsets[String(entry.aIdx)];
+                cp.activeAdset = Object.values(cp.activeAdsets)[0] || null;
                 if (/Emergency Stop|STOPPED/i.test(errText)) {
-                  // Clean up partial mid-way Ad Set immediately so the campaign stops cleanly between Ad Sets
                   if (adsetId) {
                     broadcast('log', { jobId, owner: session.username, type: 'info', msg: `🗑️ Stop hit mid-AdSet "${subSpec.asName}" — deleting partial AdSet (${adsetId}) so Continue restarts cleanly from here...` });
                     await deleteAdSetCompletely(acct, adsetId);
@@ -809,15 +901,13 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
                       detail: `Stopped mid-AdSet "${subSpec.asName}"; deleted partial AdSet (${adsetId}) so Continue recreates it cleanly.`
                     });
                   }
-                  cp.activeAdset = null;
                   cp.updatedAt = new Date().toISOString();
                   stoppedMidway = true;
-                  break;
+                  return;
                 }
                 if (adsetId) {
                   await deleteAdSetCompletely(acct, adsetId);
                 }
-                cp.activeAdset = null;
                 cp.skippedAdsets.push({ name: subSpec.asName, reason: errText });
                 cp.updatedAt = new Date().toISOString();
                 updateItemState({ launchCheckpoint: cp });
@@ -833,8 +923,11 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
                   detail: `Skipped "${subSpec.asName}": ${errText}`
                 });
                 broadcast('log', { jobId, owner: session.username, type: 'error', msg: `⚠️ Skipped AdSet "${subSpec.asName}" (${adsetId ? 'cleaned up empty ad set' : 'not created'}): ${errText}. Continuing remaining Ad Sets.` });
+              } finally {
+                completedBatchAdsets++;
+                reportAdsetProgress();
               }
-            }
+            });
 
             if (stoppedMidway || (shouldStop() && (createdAdsets.length + skippedAdsets.length) < validEntries.length)) {
               if (!createdAdsets.length) {
@@ -975,8 +1068,7 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
             launchResults.push({ ok: false, uid: item.uid, error: msg, skippedAdsets });
           } finally {
             completedCamps++;
-            const pct = Math.min(98, Math.round((completedCamps / Math.max(1, list.length)) * 100));
-            broadcast('progress', { jobId, owner: session.username, pct, label: `Processed ${completedCamps}/${list.length} campaign(s)...` });
+            reportAdsetProgress();
           }
         });
       } catch (acctErr) {
@@ -1580,6 +1672,60 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === 'POST' && pathname === '/api/launch/discard') {
+      const body = await readJsonBody(req);
+      const st = loadStore();
+      const uids = new Set(Array.isArray(body.uids) ? body.uids.map(String) : (body.uid ? [String(body.uid)] : []));
+      if (!uids.size) return sendJson(res, 400, { ok: false, error: 'Missing campaign uid to delete & reset.' });
+
+      const resetResults = [];
+      for (const q of (st.stagedQueue || [])) {
+        if (!uids.has(String(q.uid))) continue;
+        if (q.status === 'launching' || q.status === 'published') {
+          resetResults.push({ uid: q.uid, ok: false, error: `Cannot discard campaign with status "${q.status}".` });
+          continue;
+        }
+        const cp = q.launchCheckpoint;
+        const campId = (cp && cp.campaignId) || (q.result && q.result.campaignId) || '';
+        const completedCount = (cp && Array.isArray(cp.completedAdsets) ? cp.completedAdsets.length : 0)
+          || (q.result && Array.isArray(q.result.adsets) ? q.result.adsets.length : 0);
+        if (!body.force && completedCount >= 3) {
+          resetResults.push({ uid: q.uid, ok: false, error: `${completedCount} Ad Sets already completed (>= 3) — use Continue instead of deleting.` });
+          continue;
+        }
+        const acctName = String(q.accountName || '').toUpperCase();
+        const acct = st.accounts[acctName];
+        if (campId && acct && acct.token) {
+          const del = await deleteCampaignCompletely(acct, campId);
+          if (!del.ok) {
+            resetResults.push({ uid: q.uid, ok: false, error: `Failed to delete Meta campaign ${campId}: ${del.error}` });
+            continue;
+          }
+          appendLaunchLog({
+            account: acctName,
+            campaignName: q.campName || '',
+            campaignId: String(campId),
+            stage: 'CAMPAIGN_DISCARDED',
+            status: 'warning',
+            detail: `Deleted partial Meta campaign (${completedCount} Ad Set(s)) and reset queue row for fresh launch.`
+          });
+        }
+        const patch = {
+          status: 'draft',
+          statusText: 'Draft (Reset for Fresh Launch)',
+          launchCheckpoint: null,
+          result: null,
+          validation: null,
+          selected: true
+        };
+        updateQueueItemPatch(q.uid, patch);
+        broadcast('item_update', { uid: q.uid, ...patch });
+        resetResults.push({ uid: q.uid, ok: true, deletedCampId: campId });
+      }
+      const nextSt = loadStore();
+      return sendJson(res, 200, { ok: resetResults.every(r => r.ok), results: resetResults, items: nextSt.stagedQueue });
+    }
+
     if (req.method === 'GET' && pathname === '/api/launch/logs') {
       return sendJson(res, 200, { ok: true, logs: loadLaunchLogs() });
     }
@@ -1902,6 +2048,47 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === 'GET' && pathname === '/api/analyzer/checkpoint') {
+      return sendJson(res, 200, { ok: true, checkpoint: loadRelaunchCheckpoint() });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/analyzer/checkpoint/clear') {
+      clearRelaunchCheckpoint();
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/analyzer/resume') {
+      const cp = loadRelaunchCheckpoint();
+      if (!cp || cp.completed || !Array.isArray(cp.items) || !cp.items.length) {
+        return sendJson(res, 400, { ok: false, error: 'No pending Analyzer Relaunch checkpoint found.' });
+      }
+      const doneSet = new Set(Array.isArray(cp.completedAdsetIds) ? cp.completedAdsetIds.map(String) : []);
+      const remaining = cp.items.filter(i => !doneSet.has(String(i.adsetId)));
+      if (!remaining.length) {
+        clearRelaunchCheckpoint();
+        return sendJson(res, 400, { ok: false, error: 'All Analyzer Relaunch items are already complete.' });
+      }
+      const accts = Array.from(new Set(remaining.map(i => i.account).filter(Boolean)));
+      const preflight = preFlightCheckAccounts(accts, remaining.length * 6);
+      if (!preflight.ok) return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
+
+      const job = registerJob({ owner: session.username, task: 'Resume Analyzer Relaunch', accounts: accts });
+      sendJson(res, 202, { ok: true, started: true, resumed: true, jobId: job.jobId, remaining: remaining.length });
+      applyAnalyzerActions({
+        resume: true,
+        userName: session.displayName,
+        jobId: job.jobId,
+        onProgress: (msg, meta) => {
+          broadcast('log', { jobId: job.jobId, owner: session.username, type: 'info', msg });
+          broadcast('analyzer_progress', { jobId: job.jobId, owner: session.username, msg, ...(meta || {}) });
+        }
+      })
+        .then(resData => broadcast('analyzer_done', { ...resData, jobId: job.jobId, owner: session.username }))
+        .catch(err => broadcast('analyzer_done', { ok: false, jobId: job.jobId, owner: session.username, error: err.message }))
+        .finally(() => finishJob(job.jobId));
+      return;
+    }
+
     if (req.method === 'POST' && pathname === '/api/analyzer/apply') {
       const body = await readJsonBody(req);
       const items = (Array.isArray(body.items) ? body.items : []).filter(i => i.action && i.action !== 'Keep');
@@ -2088,10 +2275,12 @@ const server = http.createServer(async (req, res) => {
       if (body.budgetAuto) {
         const prev = rs.schedules.budgetAuto;
         const enabled = !!body.budgetAuto.enabled;
+        const intervalMin = Math.max(5, parseInt(body.budgetAuto.intervalMin || prev.intervalMin || (rs.config && rs.config.budgetGapMinutes) || 30, 10));
         rs.schedules.budgetAuto = {
           ...prev,
           enabled,
-          nextRunAt: enabled ? new Date(now + 3 * 3600 * 1000).toISOString() : null
+          intervalMin,
+          nextRunAt: enabled ? new Date(now + intervalMin * 60 * 1000).toISOString() : null
         };
       }
       if (body.nightlyCut) {
@@ -2102,6 +2291,26 @@ const server = http.createServer(async (req, res) => {
           enabled,
           hour: body.nightlyCut.hour != null ? parseInt(body.nightlyCut.hour, 10) : (prev.hour ?? 23),
           minute: body.nightlyCut.minute != null ? parseInt(body.nightlyCut.minute, 10) : (prev.minute ?? 30)
+        };
+      }
+      if (body.salesCut) {
+        const prev = rs.schedules.salesCut || {};
+        const enabled = !!body.salesCut.enabled;
+        rs.schedules.salesCut = {
+          ...prev,
+          enabled,
+          hour: body.salesCut.hour != null ? parseInt(body.salesCut.hour, 10) : (prev.hour ?? 3),
+          minute: body.salesCut.minute != null ? parseInt(body.salesCut.minute, 10) : (prev.minute ?? 0)
+        };
+      }
+      if (body.highSpendCut) {
+        const prev = rs.schedules.highSpendCut || {};
+        const enabled = !!body.highSpendCut.enabled;
+        rs.schedules.highSpendCut = {
+          ...prev,
+          enabled,
+          hour: body.highSpendCut.hour != null ? parseInt(body.highSpendCut.hour, 10) : (prev.hour ?? 2),
+          minute: body.highSpendCut.minute != null ? parseInt(body.highSpendCut.minute, 10) : (prev.minute ?? 0)
         };
       }
       if (body.pusherAuto) {
@@ -2199,17 +2408,52 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/api/rules/sales-cut/dry-run') {
       const st = getRulesStatePayload();
       if (st.isRulesRunning) return sendJson(res, 409, { ok: false, error: `Already running: ${st.currentTaskName}` });
-      sendJson(res, 202, { ok: true, started: true });
-      runSalesBudgetCutJob({ apply: false, source: `manual:${session.displayName}` }).catch(err => broadcast('rules_done', { ok: false, error: err.message }));
+      const body = await readJsonBody(req).catch(() => ({}));
+      const datePreset = body.datePreset === 'yesterday' ? 'yesterday' : 'today';
+      sendJson(res, 202, { ok: true, started: true, datePreset });
+      runSalesBudgetCutJob({ apply: false, source: `manual:${session.displayName}`, datePreset }).catch(err => broadcast('rules_done', { ok: false, error: err.message }));
       return;
     }
 
     if (req.method === 'POST' && pathname === '/api/rules/sales-cut/apply') {
       const st = getRulesStatePayload();
       if (st.isRulesRunning) return sendJson(res, 409, { ok: false, error: `Already running: ${st.currentTaskName}` });
-      sendJson(res, 202, { ok: true, started: true });
-      runSalesBudgetCutJob({ apply: true, source: `manual:${session.displayName}` }).catch(err => broadcast('rules_done', { ok: false, error: err.message }));
+      const body = await readJsonBody(req).catch(() => ({}));
+      const datePreset = body.datePreset === 'yesterday' ? 'yesterday' : 'today';
+      sendJson(res, 202, { ok: true, started: true, datePreset });
+      runSalesBudgetCutJob({ apply: true, source: `manual:${session.displayName}`, datePreset }).catch(err => broadcast('rules_done', { ok: false, error: err.message }));
       return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/rules/high-spend/dry-run') {
+      const st = getRulesStatePayload();
+      if (st.isRulesRunning) return sendJson(res, 409, { ok: false, error: `Already running: ${st.currentTaskName}` });
+      const body = await readJsonBody(req).catch(() => ({}));
+      const datePreset = body.datePreset === 'today' ? 'today' : 'yesterday';
+      sendJson(res, 202, { ok: true, started: true, datePreset });
+      runHighSpendCutJob({ apply: false, source: `manual:${session.displayName}`, datePreset }).catch(err => broadcast('rules_done', { ok: false, error: err.message }));
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/rules/high-spend/apply') {
+      const st = getRulesStatePayload();
+      if (st.isRulesRunning) return sendJson(res, 409, { ok: false, error: `Already running: ${st.currentTaskName}` });
+      const body = await readJsonBody(req).catch(() => ({}));
+      const datePreset = body.datePreset === 'today' ? 'today' : 'yesterday';
+      sendJson(res, 202, { ok: true, started: true, datePreset });
+      runHighSpendCutJob({ apply: true, source: `manual:${session.displayName}`, datePreset }).catch(err => broadcast('rules_done', { ok: false, error: err.message }));
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/media-cache/stats') {
+      return sendJson(res, 200, { ok: true, stats: getMediaCacheStats() });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/media-cache/clear') {
+      if (!requireAdmin()) return;
+      const cleared = clearAllMediaCaches();
+      appendTeamActivity({ user: session.displayName, module: 'Media Cache', account: 'ALL', summary: `Cleared Tier-1 (${cleared.tempFiles} temp) & Tier-2 (${cleared.assetEntries} hash) caches` });
+      return sendJson(res, 200, { ok: true, cleared, stats: getMediaCacheStats() });
     }
 
     if (req.method === 'POST' && pathname === '/api/rules/dashboard/refresh') {
@@ -2308,8 +2552,9 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+server.keepAliveTimeout = 65000;
+server.headersTimeout = 66000;
 server.requestTimeout = 0;
-server.headersTimeout = 0;
 
 server.listen(PORT, HOST, () => {
   setPusherAutoRunner(async (sched, source) => {
