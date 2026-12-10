@@ -111,9 +111,23 @@ const {
   cancelJob,
   cancelJobsForOwner,
   finishJob,
+  getJobInfo,
+  waitForAccountLock,
+  withSemaphore,
   isJobStopped,
   mapAccountsBounded
 } = require('./lib/gateway');
+const {
+  ACTIVITY_CATEGORIES,
+  categoryForTask,
+  appendActivityLine,
+  queryActivity,
+  getActivitySummary,
+  clearActivity,
+  setActivityBroadcaster,
+  activityToCsv,
+  activityToExcelXml
+} = require('./lib/activity_log');
 const {
   authenticateLogin,
   getSessionFromRequest,
@@ -171,12 +185,44 @@ loadUsersStore();
 // Global SSE broadcast state
 const sseClients = new Set();
 
-function broadcast(eventName, payload) {
+function sseSend(eventName, payload) {
   const frame = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
   for (const res of sseClients) {
     try { res.write(frame); } catch { sseClients.delete(res); }
   }
 }
+
+// jobId -> category, remembered after the job finishes so late lines still land in the right log
+const jobLogCategory = new Map();
+function logCategoryForJob(jobId) {
+  if (!jobId) return 'other';
+  if (jobLogCategory.has(jobId)) return jobLogCategory.get(jobId);
+  const job = getJobInfo(jobId);
+  if (!job) return 'other';
+  const cat = categoryForTask(job.task);
+  jobLogCategory.set(jobId, cat);
+  if (jobLogCategory.size > 500) jobLogCategory.delete(jobLogCategory.keys().next().value);
+  return cat;
+}
+
+function broadcast(eventName, payload) {
+  sseSend(eventName, payload);
+  // Persist every job log line into its category's Activity Log
+  if (eventName === 'log' && payload && payload.msg) {
+    try {
+      const job = payload.jobId ? getJobInfo(payload.jobId) : null;
+      appendActivityLine({
+        cat: logCategoryForJob(payload.jobId),
+        jobId: payload.jobId || '',
+        user: payload.owner || (job && job.owner) || '',
+        msg: payload.msg,
+        type: payload.type || 'info'
+      });
+    } catch {}
+  }
+}
+
+setActivityBroadcaster(sseSend);
 
 setGatewayBroadcaster(broadcast);
 
@@ -518,16 +564,30 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
   try {
     broadcast('progress', { jobId, owner: session.username, pct: 10, label: `${resumeMode ? 'Resuming' : 'Starting'} ${list.length} campaign(s) · ${effectiveTotalAdsets} Ad Set(s) [${launchStatus}]...` });
 
-    await mapAccountsBounded(targetAccts, async acctWrap => {
+    // Launch every account at the same time
+    const tokenUseCount = new Map();
+    for (const a of targetAccts) if (a.token) tokenUseCount.set(a.token, (tokenUseCount.get(a.token) || 0) + 1);
+    await Promise.all(targetAccts.map(async acctWrap => {
       const acctName = acctWrap.name;
       const acctItems = byAcct.get(acctName) || [];
       const acct = st.accounts[acctName];
 
-      const lk = acquireAccountLock(acctName, {
+      // Wait in line if another job holds this account (never skip campaigns because of a lock)
+      const lk = await waitForAccountLock(acctName, {
         holder: session.displayName,
         task: resumeMode ? 'Resuming' : 'Launching',
         detail: `${acctItems.length} campaign(s)`,
         jobId
+      }, {
+        shouldStop,
+        onWait: (lock, waitedSec) => {
+          const note = `Waiting for ${lock.holder} (${lock.task}) to finish on ${acctName}`;
+          for (const item of acctItems) {
+            updateQueueItemPatch(item.uid, { status: 'launching', statusText: `⏳ ${note}...` });
+            broadcast('item_update', { uid: item.uid, status: 'launching', statusText: `⏳ ${note}...` });
+          }
+          broadcast('log', { jobId, owner: session.username, type: 'info', msg: `⏳ ${note} — queued ${acctItems.length} campaign(s), waited ${waitedSec}s so far.` });
+        }
       });
 
       if (!lk.ok) {
@@ -555,8 +615,12 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
         }
         await resolveAccountPageId(acct, shouldStop);
 
-        // Run up to 2 campaigns side-by-side per account × 2 Ad Sets in parallel per campaign (4×2×2)
-        await runBoundedPool(acctItems, 2, async (item) => {
+        // Run up to 2 campaigns side-by-side per account × 2 Ad Sets in parallel per campaign.
+        // Accounts sharing one token (e.g. MA1 + MA4) share 2 campaign slots and take turns campaign by campaign.
+        const tokenKey = `launch_tok_${String(acct.token || acctName).slice(-24)}`;
+        const tokenShared = (tokenUseCount.get(acct.token) || 0) > 1;
+        const launchOne = async (item) => (tokenShared ? withSemaphore(tokenKey, 2, () => launchOneInner(item)) : launchOneInner(item));
+        const launchOneInner = async (item) => {
           if (shouldStop()) {
             broadcast('log', { jobId, owner: session.username, type: 'error', msg: `🛑 Job stopped — skipped campaign ${item.campName} on ${acctName}.` });
             return;
@@ -1070,7 +1134,40 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
             completedCamps++;
             reportAdsetProgress();
           }
-        });
+        };
+
+        await runBoundedPool(acctItems, 2, launchOne);
+
+        // Auto-retry campaigns that failed for a temporary reason (rate limit / timeout / Meta 5xx)
+        for (let round = 1; round <= LAUNCH_MAX_RETRY_ROUNDS && !shouldStop(); round++) {
+          const lastByUid = new Map();
+          for (const r of launchResults) lastByUid.set(r.uid, r);
+          const retryItems = acctItems.filter(it => {
+            const r = lastByUid.get(it.uid);
+            return r && !r.ok && isTransientLaunchError(r.error);
+          });
+          if (!retryItems.length) break;
+          const waitSec = round * 30;
+          broadcast('log', { jobId, owner: session.username, type: 'info', msg: `🔁 ${acctName}: retrying ${retryItems.length} campaign(s) that hit a temporary error (round ${round}/${LAUNCH_MAX_RETRY_ROUNDS}) in ${waitSec}s...` });
+          await sleepWithStopLocal(waitSec * 1000, shouldStop);
+          if (shouldStop()) break;
+          const retryUids = new Set(retryItems.map(it => it.uid));
+          for (let i = launchResults.length - 1; i >= 0; i--) {
+            if (retryUids.has(launchResults[i].uid)) launchResults.splice(i, 1);
+          }
+          // Refresh the saved checkpoint so the retry resumes instead of duplicating
+          const fresh = loadStore();
+          for (const it of retryItems) {
+            const stored = (fresh.stagedQueue || []).find(q => q.uid === it.uid);
+            const prep = preparedMap.get(it.uid);
+            if (prep) {
+              const cpNow = stored && stored.launchCheckpoint;
+              prep.existingCp = (cpNow && cpNow.campaignId && !cpNow.completed) ? cpNow : null;
+            }
+            completedCamps = Math.max(0, completedCamps - 1);
+          }
+          await runBoundedPool(retryItems, 2, launchOne);
+        }
       } catch (acctErr) {
         const errMsg = acctErr.message || String(acctErr);
         for (const item of acctItems) {
@@ -1087,7 +1184,7 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
       } finally {
         releaseAccountLock(acctName, jobId);
       }
-    }, 4);
+    }));
 
     const stopped = shouldStop();
     broadcast('progress', { jobId, owner: session.username, pct: 100, label: stopped ? 'Launch stopped.' : 'Launch completed.' });
@@ -1097,6 +1194,26 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
     if (uploadCache._mediaCache) uploadCache._mediaCache.clear();
     finishJob(jobId);
   }
+}
+
+const LAUNCH_MAX_RETRY_ROUNDS = 2;
+
+function isTransientLaunchError(msg) {
+  const m = String(msg || '');
+  if (!m) return false;
+  if (/stopped|no ad sets configured|had no drive|missing credentials|permission|invalid parameter|1359036|too many adgroups/i.test(m)) return false;
+  return /rate limit|API_LIMIT_REACHED|too many calls|user request limit|#4\b|#17\b|#32\b|#613\b|80004|80000|\b(code|error)\s*[:#]?\s*(1|2)\b|\[(1|2)\]|unexpected error|temporar|try again|timed? ?out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|socket hang up|fetch failed|network|\b50[0234]\b|service unavailable|bad gateway/i.test(m);
+}
+
+function sleepWithStopLocal(ms, shouldStop) {
+  return new Promise(resolve => {
+    const end = Date.now() + ms;
+    const tick = () => {
+      if (shouldStop() || Date.now() >= end) return resolve();
+      setTimeout(tick, Math.min(1000, end - Date.now()));
+    };
+    tick();
+  });
 }
 
 const MIME_TYPES = {
@@ -1796,6 +1913,50 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, data);
     }
 
+    // ── CENTRAL ACTIVITY LOGS (per category, downloadable) ──
+    if (req.method === 'GET' && pathname === '/api/activity-logs/summary') {
+      return sendJson(res, 200, { ok: true, categories: getActivitySummary() });
+    }
+
+    if (req.method === 'GET' && (pathname === '/api/activity-logs' || pathname === '/api/activity-logs/export')) {
+      const q = reqUrl.searchParams;
+      const isExport = pathname.endsWith('/export');
+      const filters = {
+        cat: q.get('cat') || 'launch',
+        account: q.get('account') || '',
+        status: q.get('status') || '',
+        q: q.get('q') || '',
+        since: q.get('since') || '',
+        until: q.get('until') || '',
+        dryRun: q.get('dryRun') || '',
+        kind: q.get('kind') || '',
+        limit: isExport ? 1e9 : (q.get('limit') || 500),
+        offset: q.get('offset') || 0
+      };
+      const out = queryActivity(filters);
+      if (isExport) {
+        const fmt = q.get('format') === 'xls' ? 'xls' : 'csv';
+        const day = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+        const fname = `meta-studio-logs-${String(filters.cat).replace(/[^a-z_]/gi, '')}-${day}.${fmt}`;
+        const body = fmt === 'xls' ? activityToExcelXml(out.items, filters.cat) : activityToCsv(out.items);
+        res.writeHead(200, {
+          'Content-Type': fmt === 'xls' ? 'application/vnd.ms-excel; charset=utf-8' : 'text/csv; charset=utf-8',
+          'Content-Disposition': `attachment; filename="${fname}"`,
+          'Cache-Control': 'no-store'
+        });
+        return res.end(body);
+      }
+      return sendJson(res, 200, { ok: true, categories: ACTIVITY_CATEGORIES, ...out });
+    }
+
+    if (req.method === 'DELETE' && pathname === '/api/activity-logs') {
+      if (!requireAdmin()) return;
+      const cat = reqUrl.searchParams.get('cat') || 'all';
+      clearActivity(cat);
+      appendTeamActivity({ user: session.displayName, module: 'Activity Logs', account: 'ALL', summary: `Cleared ${cat} log(s)` });
+      return sendJson(res, 200, { ok: true });
+    }
+
     if (req.method === 'GET' && pathname === '/api/panel/logs') {
       return sendJson(res, 200, { ok: true, logs: loadPanelEditLogs() });
     }
@@ -2159,12 +2320,14 @@ const server = http.createServer(async (req, res) => {
       const targetLiveAds = body.targetLiveAds || curSched.targetLiveAds || 6;
       const rawPm = String(body.partnershipMode || curSched.partnershipMode || 'config').trim().toLowerCase();
       const partnershipMode = ['template', 'block', 'config'].includes(rawPm) ? rawPm : 'config';
-      const job = registerJob({ owner: session.username, task: 'Auto-Push Run', accounts: Array.isArray(accounts) ? accounts : [accounts] });
-      sendJson(res, 202, { ok: true, started: true, jobId: job.jobId });
+      const dryRun = !!body.dryRun;
+      const job = registerJob({ owner: session.username, task: dryRun ? 'Auto-Push Dry Run' : 'Auto-Push Run', accounts: Array.isArray(accounts) ? accounts : [accounts] });
+      sendJson(res, 202, { ok: true, started: true, jobId: job.jobId, dryRun });
       runAutoPusherCycle({
         accounts,
         targetLiveAds,
         partnershipMode,
+        dryRun,
         userName: `Manual Auto-Push (${session.displayName})`,
         source: `manual:${session.displayName}`,
         jobId: job.jobId,

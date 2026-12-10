@@ -152,6 +152,10 @@
               <i data-lucide="wrench" class="w-3.5 h-3.5 text-slate-700"></i>
               <span>Cleanup &amp; Tools</span>
             </button>
+            <button onclick="switchMode('logs')" id="modeBtn-logs" class="mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition">
+              <i data-lucide="scroll-text" class="w-3.5 h-3.5 text-slate-700"></i>
+              <span>Logs</span>
+            </button>
           </nav>
 
           <!-- RIGHT CONTROLS: THEME + ACTIVITY LOGS + SETTINGS + USER/ADMIN LOCK -->
@@ -847,6 +851,9 @@
                 <option value="cpt_asc">CPT: Lowest → Highest</option>
               </select>
               <button type="button" id="panelDateSortToggleBtn" onclick="togglePanelDateSort()" title="Click to sort by Created Date (Descending / Ascending)" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-300 transition">Created ⇅</button>
+              <button type="button" id="panelSpendSortToggleBtn" onclick="togglePanelMetricSort('spend')" title="Click to sort by Spend (High → Low, click again for Low → High)" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-300 transition">Spend ⇅</button>
+              <button type="button" id="panelCptSortToggleBtn" onclick="togglePanelMetricSort('cpt')" title="Click to sort by CPT (High → Low, click again for Low → High)" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-300 transition">CPT ⇅</button>
+              <button type="button" id="panelSalesSortToggleBtn" onclick="togglePanelMetricSort('sales')" title="Click to sort by Sales (High → Low, click again for Low → High)" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-300 transition">Sales ⇅</button>
             </div>
 
             <div class="inline-flex items-center gap-1">
@@ -898,14 +905,27 @@
               <button onclick="applyPanelQuickAdjust('budget', 'pct', 20)" class="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 font-semibold hover:bg-emerald-100">+20% Budget</button>
               <button onclick="applyPanelQuickAdjust('budget', 'flat', 50)" class="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 font-semibold hover:bg-emerald-100">+₹50</button>
               <button onclick="applyPanelQuickAdjust('budget', 'flat', -50)" class="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-700 font-semibold hover:bg-amber-100">-₹50</button>
-              <div class="inline-flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-lg px-1.5 py-0.5">
-                <select id="panelCustomBudgetOp" class="bg-transparent text-[11px] font-semibold text-slate-700 outline-none">
-                  <option value="pct">+%</option>
-                  <option value="flat">+₹</option>
+              <div id="panelBidBudgetEditor" class="inline-flex flex-wrap items-center gap-1.5 bg-indigo-50/60 border border-indigo-200 rounded-lg px-2 py-1">
+                <span class="text-[11px] font-bold text-indigo-800">Budget</span>
+                <select id="panelCustomBudgetOp" class="bg-white border border-slate-200 rounded px-1 py-0.5 text-[11px] font-semibold text-slate-700 outline-none">
+                  <option value="inc_flat">+₹</option>
+                  <option value="dec_flat">−₹</option>
+                  <option value="inc_pct">+%</option>
+                  <option value="dec_pct">−%</option>
                   <option value="set">Set ₹</option>
                 </select>
-                <input id="panelCustomBudgetVal" type="number" placeholder="Amt" class="w-14 bg-white border border-slate-200 rounded px-1.5 py-0.5 text-[11px] font-semibold outline-none" />
-                <button onclick="applyPanelCustomBudget()" class="px-2 py-0.5 rounded bg-indigo-600 text-white font-semibold hover:bg-indigo-700">Apply</button>
+                <input id="panelCustomBudgetVal" type="number" min="0" step="any" placeholder="e.g. 50" onkeydown="if(event.key==='Enter')applyPanelBidBudgetTogether()" class="w-16 bg-white border border-slate-200 rounded px-1.5 py-0.5 text-[11px] font-semibold outline-none" />
+                <span class="text-[11px] font-bold text-indigo-800 ml-1">Bid</span>
+                <select id="panelCustomBidOp" class="bg-white border border-slate-200 rounded px-1 py-0.5 text-[11px] font-semibold text-slate-700 outline-none">
+                  <option value="inc_flat">+₹</option>
+                  <option value="dec_flat">−₹</option>
+                  <option value="inc_pct">+%</option>
+                  <option value="dec_pct">−%</option>
+                  <option value="set">Set ₹</option>
+                </select>
+                <input id="panelCustomBidVal" type="number" min="0" step="any" placeholder="e.g. 3" onkeydown="if(event.key==='Enter')applyPanelBidBudgetTogether()" class="w-16 bg-white border border-slate-200 rounded px-1.5 py-0.5 text-[11px] font-semibold outline-none" />
+                <button onclick="applyPanelBidBudgetTogether()" title="Applies the Budget and/or Bid change to all ticked rows. New values show in the table (old → new). Nothing is sent to Meta until you click Push Edits." class="px-2 py-0.5 rounded bg-indigo-600 text-white font-semibold hover:bg-indigo-700">Apply to Ticked</button>
+                <button onclick="resetPanelBidBudgetEdits()" title="Undo staged budget/bid changes on ticked rows" class="px-2 py-0.5 rounded bg-white border border-slate-300 text-slate-600 font-semibold hover:bg-slate-100">Undo</button>
               </div>
               <span class="text-slate-300">|</span>
             </div>
@@ -1105,6 +1125,7 @@
               <input id="pusherSchedAccounts" type="text" value="ALL" placeholder="ALL" title="Accounts (ALL or comma list)" class="w-20 rounded-lg border border-slate-300 px-2 py-1 font-semibold text-center admin-lockable" />
               <input id="pusherSchedTargetAds" type="number" min="1" max="15" value="6" title="Target live ads" class="w-12 rounded-lg border border-slate-300 px-1.5 py-1 font-semibold text-center admin-lockable" />
               <button onclick="savePusherSchedule()" class="px-2.5 py-1 rounded-lg bg-slate-900 text-white font-semibold hover:bg-slate-800 admin-lockable">Save Timer</button>
+              <button onclick="runAutoPusherDryRun()" class="px-2.5 py-1 rounded-lg bg-white text-violet-700 border border-violet-300 font-semibold hover:bg-violet-50" title="Test: show which ad sets would get how many ads. Nothing is created on Meta.">Dry Run Auto-Push</button>
               <button onclick="runAutoPusherManual()" class="px-2.5 py-1 rounded-lg bg-violet-50 text-violet-700 border border-violet-200 font-semibold hover:bg-violet-100">Run Auto-Push Now</button>
             </div>
           </div>
@@ -1269,6 +1290,7 @@
                 <button type="button" onclick="clearTopAdsSelection()" class="underline hover:text-rose-900">Clear</button>
               </div>
               <div id="topAdsSummaryPill" class="text-[11px] font-semibold text-slate-600 px-3 py-1 rounded-full bg-slate-100">Not scanned yet</div>
+              <div class="inline-flex items-center gap-1"><button type="button" id="topAdsSortBtn-spend" onclick="toggleTopAdsSort('spend')" title="Sort Top Ads by Spend: High → Low, click again for Low → High, third click resets" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-indigo-50 transition">Spend ⇅</button><button type="button" id="topAdsSortBtn-cpt" onclick="toggleTopAdsSort('cpt')" title="Sort Top Ads by CPT: High → Low, click again for Low → High, third click resets" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-indigo-50 transition">CPT ⇅</button><button type="button" id="topAdsSortBtn-sales" onclick="toggleTopAdsSort('sales')" title="Sort Top Ads by Sales: High → Low, click again for Low → High, third click resets" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-indigo-50 transition">Sales ⇅</button></div>
             </div>
           </div>
         </div>
@@ -1424,6 +1446,7 @@
               </div>
               <div class="flex items-center gap-2">
                 <input type="number" id="schedIntervalMin" value="30" min="5" max="180" class="w-12 rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-xs font-semibold text-center admin-lockable" />
+                <button onclick="triggerRulesDryRun()" class="px-2 py-1 rounded-lg text-[11px] font-semibold bg-white border border-slate-300 hover:bg-slate-100" title="Test: show which ads would be paused / unpaused right now. Nothing changes on Meta.">Dry</button>
                 <button onclick="toggleRulesSchedule('autoApply')" id="btnToggleAutoApply" class="px-3 py-1 rounded-lg text-xs font-bold bg-slate-200 text-slate-700 admin-lockable">OFF</button>
               </div>
             </div>
@@ -1463,11 +1486,12 @@
               <div>
                 <p class="text-xs font-bold text-slate-900">Sales Budget Cut</p>
                 <p id="salesCutMeta" class="text-[11px] text-slate-600">0/1→₹300 · 2→₹600 · Yest 03:00 Auto</p>
+                <p id="salesCutDataRange" class="text-[10px] font-semibold text-amber-800"></p>
               </div>
               <div class="flex items-center gap-1.5">
                 <input type="time" id="schedSalesCutTime" value="03:00" onchange="saveScheduleTime('salesCut', this.value)" class="rounded-lg border border-amber-200 bg-white px-1.5 py-1 text-[11px] font-semibold admin-lockable" />
-                <button onclick="triggerSalesCutJob(false)" class="px-2 py-1 rounded-lg text-[11px] font-semibold bg-white border border-slate-300 hover:bg-slate-100" title="Dry run today's orders">Dry</button>
-                <button onclick="triggerSalesCutJob(true)" class="px-2 py-1 rounded-lg text-[11px] font-bold bg-amber-600 text-white hover:bg-amber-700 admin-lockable" title="Cut budgets right now using today's orders">Cut</button>
+                <button onclick="triggerSalesCutJob(false)" class="px-2 py-1 rounded-lg text-[11px] font-semibold bg-white border border-slate-300 hover:bg-slate-100" title="Test on YESTERDAY's full-day spend & orders (same data the 3 AM run uses). Nothing changes on Meta.">Dry</button>
+                <button onclick="triggerSalesCutJob(true)" class="px-2 py-1 rounded-lg text-[11px] font-bold bg-amber-600 text-white hover:bg-amber-700 admin-lockable" title="Cut budgets right now using YESTERDAY's full-day spend & orders">Cut</button>
                 <button onclick="toggleRulesSchedule('salesCut')" id="btnToggleSalesCut" class="px-2.5 py-1 rounded-lg text-xs font-bold bg-slate-200 text-slate-700 admin-lockable">OFF</button>
               </div>
             </div>
@@ -1477,6 +1501,7 @@
                 <p id="pusherAutoRulesMeta" class="text-[11px] text-slate-500">0, 9, 14 IST · Own Page</p>
               </div>
               <div class="flex items-center gap-1.5">
+                <button onclick="runAutoPusherDryRun()" class="px-2 py-1 rounded-lg text-[11px] font-semibold bg-white border border-violet-300 text-violet-700 hover:bg-violet-50" title="Test: show which ad sets would get how many ads. Nothing is created on Meta.">Dry</button>
                 <button onclick="runAutoPusherManual()" class="px-2 py-1 rounded-lg text-[11px] font-semibold bg-white border border-slate-300 hover:bg-slate-100">Run</button>
                 <button onclick="togglePusherAutoSchedule()" id="btnTogglePusherAutoRules" class="px-3 py-1 rounded-lg text-xs font-bold bg-slate-200 text-slate-700 admin-lockable">OFF</button>
               </div>
@@ -1815,6 +1840,64 @@
         </div>
       </section>
 
+      <!-- ACTIVITY LOGS: one separate, downloadable log per task -->
+      <section id="view-logs" class="hidden space-y-4">
+        <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="text-sm sm:text-base font-bold text-slate-900">Activity Logs</h2>
+              <p class="text-xs text-slate-500">Every launch, push, edit, timer and automation (including dry runs) is saved here in its own log. Times are IST.</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 text-xs">
+              <button onclick="downloadActivityLogs('csv')" class="px-3 py-1.5 rounded-lg font-semibold bg-[#1877F2] text-white hover:bg-[#166FE5]">Download CSV</button>
+              <button onclick="downloadActivityLogs('xls')" class="px-3 py-1.5 rounded-lg font-semibold bg-emerald-600 text-white hover:bg-emerald-700">Download Excel</button>
+              <button onclick="downloadActivityLogs('csv', 'all')" class="px-3 py-1.5 rounded-lg font-semibold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100">Download All Logs</button>
+              <button onclick="clearActivityLogs()" class="px-3 py-1.5 rounded-lg font-semibold bg-white border border-rose-300 text-rose-700 hover:bg-rose-50 admin-lockable">Clear This Log</button>
+            </div>
+          </div>
+          <div id="activityLogTabs" class="flex flex-wrap gap-1.5"></div>
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <select id="actLogAccount" onchange="loadActivityLogs()" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700"></select>
+            <select id="actLogStatus" onchange="loadActivityLogs()" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700">
+              <option value="ALL">All statuses</option>
+              <option value="SUCCESS">Success</option>
+              <option value="FAILED">Failed</option>
+              <option value="DRY RUN">Dry run</option>
+              <option value="WARNING">Warning</option>
+              <option value="INFO">Info</option>
+            </select>
+            <select id="actLogKind" onchange="loadActivityLogs()" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700">
+              <option value="all">Actions + messages</option>
+              <option value="event">Actions only</option>
+              <option value="line">Messages only</option>
+            </select>
+            <label class="text-slate-500">From</label>
+            <input id="actLogSince" type="date" onchange="loadActivityLogs()" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-slate-700" />
+            <label class="text-slate-500">To</label>
+            <input id="actLogUntil" type="date" onchange="loadActivityLogs()" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-slate-700" />
+            <input id="actLogSearch" type="text" placeholder="Search campaign, ad set, error..." oninput="onActivityLogSearch()" class="flex-1 min-w-[180px] rounded-lg border border-slate-300 bg-white px-2 py-1 text-slate-700" />
+            <button type="button" id="actLogSortBtn" onclick="toggleActivityLogSort()" class="px-2 py-1 rounded-lg border border-slate-300 bg-white font-semibold text-slate-700 hover:bg-slate-100">Time ↓ Newest</button>
+            <button onclick="loadActivityLogs()" class="px-2 py-1 rounded-lg border border-slate-300 bg-white font-semibold text-slate-700 hover:bg-slate-100">Refresh</button>
+          </div>
+          <div id="actLogMeta" class="text-[11px] text-slate-500"></div>
+          <div class="overflow-x-auto border border-slate-200 rounded-xl max-h-[70vh] overflow-y-auto">
+            <table class="w-full text-left text-xs">
+              <thead class="bg-slate-50 text-slate-600 sticky top-0">
+                <tr>
+                  <th class="p-2 whitespace-nowrap">Time (IST)</th>
+                  <th class="p-2">Status</th>
+                  <th class="p-2">Account</th>
+                  <th class="p-2">User</th>
+                  <th class="p-2">What</th>
+                  <th class="p-2">Change</th>
+                  <th class="p-2">Detail / Error</th>
+                </tr>
+              </thead>
+              <tbody id="actLogBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
     </main>
   </div>
 
@@ -2371,5 +2454,7 @@
   </div>
 
   <script src="/app.js"></script>
+  <script src="/logs.js"></script>
+  <script src="/sort-toggles.js"></script>
 </body>
 </html>

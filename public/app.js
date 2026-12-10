@@ -420,6 +420,7 @@ async function submitAdminPin() {
 function connectSSE() {
   if (sseSource) sseSource.close();
   const es = new EventSource('/api/events');
+  es.addEventListener('activity_log', () => { if (typeof window.onActivityLogEvent === 'function') window.onActivityLogEvent(); });
   sseSource = es;
 
   es.addEventListener('team_status', e => {
@@ -849,7 +850,7 @@ function populateDropdowns() {
 function switchMode(mode) {
   STATE.activeMode = mode;
   localStorage.setItem('studio_mode', mode);
-  ['launch', 'panel', 'analyzer', 'topads', 'rules', 'tools'].forEach(m => {
+  ['launch', 'panel', 'analyzer', 'topads', 'rules', 'tools', 'logs'].forEach(m => {
     const el = document.getElementById(`view-${m}`);
     if (el) el.classList.toggle('hidden', m !== mode);
     const btn = document.getElementById(`modeBtn-${m}`);
@@ -863,6 +864,7 @@ function switchMode(mode) {
   if (mode === 'panel') renderPanelTable();
   if (mode === 'analyzer') loadAnalyzerCheckpoint().catch(() => {});
   if (mode === 'topads') initTopAdsDefaults();
+  if (mode === 'logs' && typeof initActivityLogsView === 'function') initActivityLogsView();
   lucide.createIcons();
 }
 
@@ -2681,22 +2683,37 @@ function onPanelDatePresetChange() {
   }
 }
 
+const PANEL_SORT_TOGGLES = [
+  { metric: 'created', label: 'Created', btnId: 'panelDateSortToggleBtn' },
+  { metric: 'spend', label: 'Spend', btnId: 'panelSpendSortToggleBtn' },
+  { metric: 'cpt', label: 'CPT', btnId: 'panelCptSortToggleBtn' },
+  { metric: 'sales', label: 'Sales', btnId: 'panelSalesSortToggleBtn' }
+];
+
 function updatePanelDateSortBtn() {
-  const btn = document.getElementById('panelDateSortToggleBtn');
-  if (!btn) return;
   const cur = document.getElementById('panelSortBy')?.value || 'account_series';
-  const isDesc = cur === 'created_desc';
-  const isAsc = cur === 'created_asc';
-  btn.textContent = isDesc ? 'Created ↓' : (isAsc ? 'Created ↑' : 'Created ⇅');
-  btn.className = (isDesc || isAsc)
-    ? 'rounded-lg border border-indigo-400 bg-indigo-50 px-2 py-1 font-bold text-indigo-700 hover:bg-indigo-100 transition'
-    : 'rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-300 transition';
+  PANEL_SORT_TOGGLES.forEach(t => {
+    const btn = document.getElementById(t.btnId);
+    if (!btn) return;
+    const isDesc = cur === `${t.metric}_desc`;
+    const isAsc = cur === `${t.metric}_asc`;
+    btn.textContent = isDesc ? `${t.label} ↓ High→Low` : (isAsc ? `${t.label} ↑ Low→High` : `${t.label} ⇅`);
+    if (t.metric === 'created') btn.textContent = isDesc ? 'Created ↓ Newest' : (isAsc ? 'Created ↑ Oldest' : 'Created ⇅');
+    btn.className = (isDesc || isAsc)
+      ? 'rounded-lg border border-indigo-400 bg-indigo-50 px-2 py-1 font-bold text-indigo-700 hover:bg-indigo-100 transition'
+      : 'rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-300 transition';
+  });
+}
+
+// One click = High→Low (Newest for dates), next click flips to Low→High
+function togglePanelMetricSort(metric) {
+  const cur = document.getElementById('panelSortBy')?.value || 'account_series';
+  const next = cur === `${metric}_desc` ? `${metric}_asc` : `${metric}_desc`;
+  setPanelSort(next);
 }
 
 function togglePanelDateSort() {
-  const cur = document.getElementById('panelSortBy')?.value || 'account_series';
-  const next = cur === 'created_desc' ? 'created_asc' : 'created_desc';
-  setPanelSort(next);
+  togglePanelMetricSort('created');
 }
 
 function setPanelSort(val) {
@@ -3377,17 +3394,58 @@ function panelEditAboBudget(id, key, val, previewOnly = false) {
   }
 }
 
-function applyPanelCustomBudget() {
-  const op = document.getElementById('panelCustomBudgetOp')?.value || 'pct';
-  const raw = document.getElementById('panelCustomBudgetVal')?.value;
-  const amount = parseFloat(raw);
-  if (!Number.isFinite(amount) || (op === 'set' ? amount <= 0 : amount === 0)) {
-    return showErrorBanner('Enter a valid non-zero budget amount to apply.');
-  }
-  applyPanelQuickAdjust('budget', op, amount);
+// Converts the editor's op (inc_flat / dec_flat / inc_pct / dec_pct / set) + typed amount into (mode, signedAmount)
+function parsePanelEditOp(op, raw) {
+  const amt = parseFloat(raw);
+  if (raw === '' || raw == null || !Number.isFinite(amt)) return null;
+  if (op === 'set') return amt > 0 ? { mode: 'set', amount: amt } : { error: 'Set amount must be greater than 0.' };
+  if (amt === 0) return null;
+  const a = Math.abs(amt);
+  if (op === 'inc_flat') return { mode: 'flat', amount: a };
+  if (op === 'dec_flat') return { mode: 'flat', amount: -a };
+  if (op === 'inc_pct') return { mode: 'pct', amount: a };
+  if (op === 'dec_pct') return { mode: 'pct', amount: -a };
+  // legacy values
+  if (op === 'pct' || op === 'flat') return { mode: op, amount: amt };
+  return null;
 }
 
-function applyPanelQuickAdjust(kind, mode, amount) {
+function applyPanelBidBudgetTogether() {
+  if (STATE.panelMode === 'ads') return showErrorBanner('Budget / Bid edits work on Campaigns or Ad Sets, not Ads.');
+  const ticked = STATE.panelRows.filter(r => r.selected);
+  if (!ticked.length) return showErrorBanner('Tick at least one row first.');
+  const b = parsePanelEditOp(document.getElementById('panelCustomBudgetOp')?.value, document.getElementById('panelCustomBudgetVal')?.value);
+  const d = parsePanelEditOp(document.getElementById('panelCustomBidOp')?.value, document.getElementById('panelCustomBidVal')?.value);
+  if (b && b.error) return showErrorBanner(`Budget: ${b.error}`);
+  if (d && d.error) return showErrorBanner(`Bid: ${d.error}`);
+  if (!b && !d) return showErrorBanner('Type a Budget amount, a Bid amount, or both.');
+  if (b) applyPanelQuickAdjust('budget', b.mode, b.amount, { render: false });
+  if (d) applyPanelQuickAdjust('bid', d.mode, d.amount, { render: false });
+  renderPanelTable();
+  const parts = [];
+  const fmt = (x, label) => (x.mode === 'set' ? `${label} set to ₹${x.amount}` : `${label} ${x.amount > 0 ? '+' : '−'}${x.mode === 'pct' ? `${Math.abs(x.amount)}%` : `₹${Math.abs(x.amount)}`}`);
+  if (b) parts.push(fmt(b, 'Budget'));
+  if (d) parts.push(fmt(d, 'Bid'));
+  showToast(`${parts.join(' & ')} staged on ${ticked.length} row(s). Check old → new in the table, then click Push Edits.`, 'info');
+}
+
+function resetPanelBidBudgetEdits() {
+  const ticked = STATE.panelRows.filter(r => r.selected);
+  if (!ticked.length) return showErrorBanner('Tick the rows to undo first.');
+  ticked.forEach(r => {
+    r.newBudgetRs = r.curBudgetRs || '';
+    r.newBidRs = STATE.panelMode === 'campaigns' ? (r.curAdSetBidRs || '') : (r.curBidRs || '');
+    r.aboBudgetOp = 'pct';
+    r.aboBudgetVal = '';
+  });
+  renderPanelTable();
+}
+
+function applyPanelCustomBudget() {
+  applyPanelBidBudgetTogether();
+}
+
+function applyPanelQuickAdjust(kind, mode, amount, opts = {}) {
   if (STATE.panelMode === 'ads') return;
   const ticked = STATE.panelRows.filter(r => r.selected);
   if (!ticked.length) return showErrorBanner('Tick at least one row first.');
@@ -3432,10 +3490,14 @@ function applyPanelQuickAdjust(kind, mode, amount) {
       }
     } else if (kind === 'bid') {
       const base = parseFloat(r.newBidRs || (STATE.panelMode === 'campaigns' ? r.curAdSetBidRs : r.curBidRs)) || 0;
-      r.newBidRs = Math.max(1, Math.round(base + amount));
+      if (!base && mode !== 'set') return; // no bid on this row (e.g. lowest-cost) — only "Set ₹" can add one
+      const nextBid = mode === 'set'
+        ? amount
+        : (mode === 'pct' ? base * (1 + amount / 100) : base + amount);
+      r.newBidRs = Math.max(1, Math.round(nextBid * 100) / 100);
     }
   });
-  renderPanelTable();
+  if (opts.render !== false) renderPanelTable();
 }
 
 function applyPanelQuickStatus(stVal) {
@@ -4831,9 +4893,9 @@ async function triggerNightlyJob(apply) {
   });
 }
 async function triggerSalesCutJob(apply) {
-  await withBusyAction('rules_salescut', apply ? 'Running Sales Budget Cut...' : 'Sales Cut Dry Run...', 'Checking active budgets against today’s order count (₹300/order tier).', null, async () => {
+  await withBusyAction('rules_salescut', apply ? 'Running Sales Budget Cut...' : 'Sales Cut Dry Run...', `Checking active budgets against YESTERDAY's spend & orders (${getYesterdayIstLabel()}).`, null, async () => {
     try {
-      await api(apply ? '/api/rules/sales-cut/apply' : '/api/rules/sales-cut/dry-run', { method: 'POST', body: JSON.stringify({ datePreset: 'today' }) });
+      await api(apply ? '/api/rules/sales-cut/apply' : '/api/rules/sales-cut/dry-run', { method: 'POST', body: JSON.stringify({ datePreset: 'yesterday' }) });
       showLiveBanner(10, 'Sales budget cut scan running...');
     } catch (e) { showErrorBanner(e.message); }
   });
@@ -4945,6 +5007,18 @@ async function savePusherSchedule() {
     await loadRulesState();
     showToast('Auto Ad Pusher schedule saved!', 'success');
   } catch (e) { showErrorBanner(e.message); }
+}
+
+async function runAutoPusherDryRun() {
+  const cfg = { ...buildPusherSchedulePayload(null), dryRun: true };
+  await withBusyAction('pusher_auto_dry', 'Auto Ad Pusher Dry Run...', `Scanning ${cfg.accounts} — nothing will be created on Meta.`, null, async () => {
+    try {
+      const res = await api('/api/pusher/auto-run', { method: 'POST', body: JSON.stringify(cfg) });
+      STATE.activePusherJobId = (res && res.jobId) || null;
+      appendLog('Auto-Push DRY RUN started — results go to Logs › Auto-Push Timer.', 'info');
+      showLiveBanner(15, `Auto-Push Dry Run (${cfg.accounts})...`);
+    } catch (e) { showErrorBanner(e.message); }
+  });
 }
 
 async function runAutoPusherManual() {
@@ -6480,8 +6554,29 @@ function getFilteredTopAds() {
   });
   if (q && getSearchTokens(q).length >= 2) {
     list.sort((a, b) => getSearchMatchOrderIndex(q, getHay(a)) - getSearchMatchOrderIndex(q, getHay(b)));
+  } else if (STATE.topAdsSort) {
+    const [metric, dir] = STATE.topAdsSort.split('_');
+    const val = r => Number(r[metric] || 0);
+    list.sort((a, b) => (dir === 'asc' ? val(a) - val(b) : val(b) - val(a)));
   }
   return list;
+}
+
+// Spend / CPT / Sales toggles for Top Ads: first click High→Low, second Low→High, third click clears
+function toggleTopAdsSort(metric) {
+  const cur = STATE.topAdsSort || '';
+  STATE.topAdsSort = cur === `${metric}_desc` ? `${metric}_asc` : (cur === `${metric}_asc` ? '' : `${metric}_desc`);
+  ['spend', 'cpt', 'sales'].forEach(m => {
+    const btn = document.getElementById(`topAdsSortBtn-${m}`);
+    if (!btn) return;
+    const label = m === 'cpt' ? 'CPT' : (m === 'spend' ? 'Spend' : 'Sales');
+    const on = STATE.topAdsSort && STATE.topAdsSort.startsWith(`${m}_`);
+    btn.textContent = on ? `${label} ${STATE.topAdsSort.endsWith('desc') ? '↓ High→Low' : '↑ Low→High'}` : `${label} ⇅`;
+    btn.className = on
+      ? 'rounded-lg border border-indigo-400 bg-indigo-50 px-2 py-1 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100 transition'
+      : 'rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-indigo-50 transition';
+  });
+  renderTopAdsCurrentLever();
 }
 
 function renderTopAdsCurrentLever() {
@@ -6558,7 +6653,8 @@ function renderTopAdsLeverAdset(filtered) {
     }
     byAs.get(r.adsetId).ads.push(r);
   }
-  let groups = Array.from(byAs.values()).sort((a, b) => b.ads.length - a.ads.length || a.ads[0].cpt - b.ads[0].cpt);
+  // With a Spend/CPT/Sales toggle on, keep groups in the sorted order of their best ad
+  let groups = STATE.topAdsSort ? Array.from(byAs.values()) : Array.from(byAs.values()).sort((a, b) => b.ads.length - a.ads.length || a.ads[0].cpt - b.ads[0].cpt);
   if (pausedOnly) {
     groups = groups.filter(g => g.ads.some(a => String(a.effectiveStatus || '').toUpperCase() !== 'ACTIVE'));
   }
@@ -6787,9 +6883,15 @@ function buildTopAdSetsList(adsList) {
     topCount: g.ads.length,
     totalSales: Math.round(g.totalSales * 100) / 100,
     avgCpt: g.totalSales > 0 ? Math.round(g.totalSpend / g.totalSales) : g.bestCpt
-  })).sort((a, b) => preserveOrder
-    ? ((getSearchMatchOrderIndex(q, getHay(a)) - getSearchMatchOrderIndex(q, getHay(b))) || (a.bestCpt - b.bestCpt))
-    : ((a.bestCpt - b.bestCpt) || (b.totalSales - a.totalSales)));
+  })).sort((a, b) => {
+    if (preserveOrder) return (getSearchMatchOrderIndex(q, getHay(a)) - getSearchMatchOrderIndex(q, getHay(b))) || (a.bestCpt - b.bestCpt);
+    if (STATE.topAdsSort) {
+      const [metric, dir] = STATE.topAdsSort.split('_');
+      const val = x => Number(metric === 'spend' ? x.totalSpend : (metric === 'sales' ? x.totalSales : x.avgCpt)) || 0;
+      return dir === 'asc' ? val(a) - val(b) : val(b) - val(a);
+    }
+    return (a.bestCpt - b.bestCpt) || (b.totalSales - a.totalSales);
+  });
 }
 
 function renderTopAdSetsLeverState(srcAds) {
@@ -6894,7 +6996,7 @@ function renderTopAdsLeverGlobal(filtered) {
     if (!gMap.has(k)) gMap.set(k, { product: r.product, offer: r.offer, lang: r.lang, ads: [] });
     gMap.get(k).ads.push(r);
   }
-  const groups = Array.from(gMap.values()).sort((a, b) => a.ads[0].cpt - b.ads[0].cpt);
+  const groups = STATE.topAdsSort ? Array.from(gMap.values()) : Array.from(gMap.values()).sort((a, b) => a.ads[0].cpt - b.ads[0].cpt);
   if (!groups.length) {
     wrap.innerHTML = '<div class="bg-white rounded-2xl border border-slate-200 p-8 text-center text-xs text-slate-400">No Top Ads match your filters.</div>';
     updateTopAdsSelectionChrome();
@@ -6955,7 +7057,7 @@ function renderTopAdSetsLeverGlobal(filtered) {
     if (!gMap.has(k)) gMap.set(k, { product: s.product, offer: s.offer, lang: s.lang, sets: [] });
     gMap.get(k).sets.push(s);
   }
-  const groups = Array.from(gMap.values()).sort((a, b) => a.sets[0].bestCpt - b.sets[0].bestCpt);
+  const groups = STATE.topAdsSort ? Array.from(gMap.values()) : Array.from(gMap.values()).sort((a, b) => a.sets[0].bestCpt - b.sets[0].bestCpt);
   wrap.innerHTML = groups.map(g => {
     const shown = g.sets.slice(0, 12);
     const allChk = shown.length > 0 && shown.every(x => STATE.topAdSetsSelectedIds.has(x.adsetId));
