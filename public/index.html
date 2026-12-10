@@ -152,6 +152,10 @@
               <i data-lucide="wrench" class="w-3.5 h-3.5 text-slate-700"></i>
               <span>Cleanup &amp; Tools</span>
             </button>
+            <button onclick="switchMode('pin')" id="modeBtn-pin" class="mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition">
+              <i data-lucide="map-pin" class="w-3.5 h-3.5 text-slate-700"></i>
+              <span>Pin Campaigns <span class="text-[9px] font-bold text-amber-700">BETA</span></span>
+            </button>
             <button onclick="switchMode('logs')" id="modeBtn-logs" class="mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition">
               <i data-lucide="scroll-text" class="w-3.5 h-3.5 text-slate-700"></i>
               <span>Logs</span>
@@ -1841,6 +1845,8 @@
       </section>
 
       <!-- ACTIVITY LOGS: one separate, downloadable log per task -->
+      <section id="view-pin" class="hidden space-y-4"><div id="pinRoot" class="space-y-4"><div class="p-4 text-sm text-slate-500">Loading Pin Campaigns…</div></div></section>
+
       <section id="view-logs" class="hidden space-y-4">
         <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-3">
@@ -2465,6 +2471,7 @@
 
   <script src="/app.js"></script>
   <script src="/logs.js"></script>
+  <script src="/pin.js"></script>
   <script src="/sort-toggles.js"></script>
 </body>
 </html>

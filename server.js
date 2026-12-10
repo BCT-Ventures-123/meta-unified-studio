@@ -119,6 +119,7 @@ const {
   mapAccountsBounded
 } = require('./lib/gateway');
 const { applyRestore, mergeEnvLocationsOnStartup } = require('./lib/restore');
+const pinCampaigns = require('./lib/pin_campaigns');
 const {
   ACTIVITY_CATEGORIES,
   categoryForTask,
@@ -459,6 +460,8 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
       partnership: String(storedItem.partnership || 'Auto'),
       valueRule: String(storedItem.valueRule || 'None'),
       attribution: String(storedItem.attribution || '7-1-1'),
+      goal: String(storedItem.goal || 'CPT').toUpperCase() === 'ROAS' ? 'ROAS' : 'CPT',
+      minRoas: parseFloat(storedItem.minRoas) || 0,
       destUrl: String(storedItem.destUrl || acct.destUrl || DEFAULT_LINK),
       launchStatus: effLaunchStatus === 'PAUSED' ? 'PAUSED' : 'ACTIVE'
     };
@@ -481,6 +484,24 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
         asName: String(as.asName || computeAdsetName(as.product || campSpec.product, as.offer, as.lang, aIdx + 1))
       };
       try {
+        if (subSpec.mediaSource === 'mixed') {
+          // Pin campaigns: given top / real-sale ads first, Drive creatives fill the rest
+          const rows = (Array.isArray(as.topAdRows) ? as.topAdRows : []).slice(0, subSpec.adsCount || 6);
+          const need = Math.max(0, (subSpec.adsCount || 6) - rows.length);
+          let driveGroups = [];
+          let driveReason = '';
+          if (need > 0 && subSpec.offer) {
+            try {
+              const m = await resolveAdSetMediaGroups({ ...subSpec, mediaSource: 'drive', adsCount: need });
+              driveGroups = (m.groups || []).slice(0, need);
+              driveReason = m.reason || '';
+            } catch (e) {
+              driveReason = e.message || 'Drive lookup failed';
+            }
+          }
+          const groups = [...rows, ...driveGroups];
+          return { aIdx, raw: as, subSpec, topAdsList: rows, driveGroups, groups, reason: groups.length ? 'OK' : `No top/real-sale ads and no Drive creatives for ${subSpec.offer} / ${subSpec.lang}${driveReason ? ` (${driveReason})` : ''}` };
+        }
         if (subSpec.mediaSource === 'top_ads') {
           const last = getLastTopAdsScan();
           const wantIds = new Set(subSpec.topAdIds.map(String));
@@ -876,7 +897,39 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
                 broadcast('log', { jobId, owner: session.username, type: 'success', msg: `✅ AdSet Created! "${subSpec.asName}" (ID: ${adsetId})` });
 
                 let adIds = [];
-                if (subSpec.mediaSource === 'top_ads') {
+                if (subSpec.mediaSource === 'mixed') {
+                  const rows = entry.topAdsList || [];
+                  if (rows.length) {
+                    const out = await deployTopAdsIntoAdSet({
+                      tgtAcct: acct,
+                      targetAdsetId: adsetId,
+                      sourceAds: rows,
+                      allAccountsMap: st.accounts,
+                      partnershipMode: subSpec.partnership,
+                      launchStatus: subSpec.launchStatus,
+                      maxAds: rows.length,
+                      uploadCache,
+                      shouldStop,
+                      onAdDone: (adNm, cnt, tot) => broadcast('log', { jobId, owner: session.username, type: 'info', msg: `   [${subSpec.asName}] Copied proven ad ${cnt}/${tot}: ${adNm}` })
+                    });
+                    for (let k = 0; k < (out.created || 0); k++) adIds.push(`top_${k + 1}`);
+                    if (!out.created && out.errors && out.errors.length) {
+                      broadcast('log', { jobId, owner: session.username, type: 'error', msg: `   [${subSpec.asName}] Proven ads not copied: ${out.errors[0]}` });
+                    }
+                  }
+                  const dg = entry.driveGroups || [];
+                  if (dg.length && !shouldStop()) {
+                    const ids = await createAdsForAdSet(
+                      acct,
+                      { ...subSpec, mediaSource: 'drive', _preResolvedGroups: dg, adsCount: dg.length },
+                      adsetId,
+                      msg => broadcast('log', { jobId, owner: session.username, type: 'info', msg: `   [${subSpec.asName}] ${msg}` }),
+                      shouldStop,
+                      uploadCache
+                    );
+                    adIds.push(...(ids || []));
+                  }
+                } else if (subSpec.mediaSource === 'top_ads') {
                   const out = await deployTopAdsIntoAdSet({
                     tgtAcct: acct,
                     targetAdsetId: adsetId,
@@ -2320,6 +2373,59 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // ---------- Pin Campaigns (Beta) ----------
+    if (pathname.startsWith('/api/pin/')) {
+      if (req.method === 'GET' && pathname === '/api/pin/state') {
+        return sendJson(res, 200, pinCampaigns.getPinState());
+      }
+      if (req.method === 'GET' && pathname === '/api/pin/rows/export') {
+        const csv = pinCampaigns.exportCsv();
+        res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="pin-code-sets-${new Date().toISOString().slice(0, 10)}.csv"` });
+        return res.end(csv);
+      }
+      if (req.method === 'POST') {
+        const body = await readJsonBody(req);
+        if (pathname === '/api/pin/settings') return sendJson(res, 200, pinCampaigns.updateSettings(body || {}));
+        if (pathname === '/api/pin/rows/import') {
+          const out = pinCampaigns.importRows(body.text || '', body.mode === 'replace' ? 'replace' : 'append');
+          return sendJson(res, out.ok ? 200 : 400, out);
+        }
+        if (pathname === '/api/pin/rows/add') {
+          const out = pinCampaigns.addRow(body || {});
+          return sendJson(res, out.ok ? 200 : 400, out);
+        }
+        if (pathname === '/api/pin/rows/update') return sendJson(res, 200, pinCampaigns.updateRows(body.ids || [], body.patch || {}));
+        if (pathname === '/api/pin/rows/delete') return sendJson(res, 200, pinCampaigns.deleteRows(body.ids || []));
+        if (pathname === '/api/pin/finder') {
+          sendJson(res, 202, { ok: true, started: true });
+          pinCampaigns.runFinder({ accounts: body.accounts || ['ALL'], days: body.days })
+            .then(out => broadcast('pin_finder_done', out))
+            .catch(err => broadcast('pin_finder_done', { ok: false, error: err.message }));
+          return;
+        }
+        if (pathname === '/api/pin/launch') {
+          const dryRun = body.dryRun !== false;
+          const rowIds = Array.isArray(body.rowIds) ? body.rowIds : null;
+          if (dryRun) return sendJson(res, 200, await pinCampaigns.runLaunch({ dryRun: true, source: 'manual', rowIds }));
+          sendJson(res, 202, { ok: true, started: true });
+          pinCampaigns.runLaunch({ dryRun: false, source: 'manual', rowIds, session })
+            .then(out => broadcast('pin_launch_done', out))
+            .catch(err => broadcast('pin_launch_done', { ok: false, error: err.message }));
+          return;
+        }
+        if (pathname === '/api/pin/rules') {
+          const dryRun = body.dryRun !== false;
+          if (dryRun) return sendJson(res, 200, await pinCampaigns.runDayRules({ dryRun: true, source: 'manual' }));
+          sendJson(res, 202, { ok: true, started: true });
+          pinCampaigns.runDayRules({ dryRun: false, source: 'manual' })
+            .then(out => broadcast('pin_rules_done', out))
+            .catch(err => broadcast('pin_rules_done', { ok: false, error: err.message }));
+          return;
+        }
+      }
+      return sendJson(res, 404, { ok: false, error: 'Unknown pin route' });
+    }
+
     if (req.method === 'POST' && pathname === '/api/pusher/auto-run') {
       const body = await readJsonBody(req);
       const rs = loadRulesStore();
@@ -2753,6 +2859,15 @@ server.listen(PORT, HOST, () => {
     }
   });
   startRulesScheduler(broadcast);
+  pinCampaigns.startPinScheduler({
+    broadcast,
+    launcher: (items, launchStatus, sess) => {
+      const session = sess || { username: 'pin-scheduler', displayName: 'Pin Scheduler' };
+      const accts = Array.from(new Set(items.map(x => String(x.accountName || '').toUpperCase()).filter(Boolean)));
+      const job = registerJob({ owner: session.username, task: 'Pin Launch', accounts: accts });
+      return handleLaunchQueue(items, launchStatus, session, job).then(out => { broadcast('launch_done', out); return out; });
+    }
+  });
   try {
     const envMerge = mergeEnvLocationsOnStartup();
     if (envMerge && envMerge.added) console.log(`   Added ${envMerge.added} location(s) from CUSTOM_LOCATIONS_JSON: ${envMerge.names.join(', ')}`);

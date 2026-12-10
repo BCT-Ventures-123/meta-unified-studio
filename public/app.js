@@ -421,6 +421,9 @@ function connectSSE() {
   if (sseSource) sseSource.close();
   const es = new EventSource('/api/events');
   es.addEventListener('activity_log', () => { if (typeof window.onActivityLogEvent === 'function') window.onActivityLogEvent(); });
+  ['pin_log', 'pin_finder_done', 'pin_launch_done', 'pin_rules_done'].forEach(t => es.addEventListener(t, e => {
+    if (typeof window.onPinEvent === 'function') { try { window.onPinEvent(t, JSON.parse(e.data || '{}')); } catch { } }
+  }));
   sseSource = es;
 
   es.addEventListener('team_status', e => {
@@ -850,7 +853,7 @@ function populateDropdowns() {
 function switchMode(mode) {
   STATE.activeMode = mode;
   localStorage.setItem('studio_mode', mode);
-  ['launch', 'panel', 'analyzer', 'topads', 'rules', 'tools', 'logs'].forEach(m => {
+  ['launch', 'panel', 'analyzer', 'topads', 'rules', 'tools', 'pin', 'logs'].forEach(m => {
     const el = document.getElementById(`view-${m}`);
     if (el) el.classList.toggle('hidden', m !== mode);
     const btn = document.getElementById(`modeBtn-${m}`);
@@ -865,6 +868,7 @@ function switchMode(mode) {
   if (mode === 'analyzer') loadAnalyzerCheckpoint().catch(() => {});
   if (mode === 'topads') initTopAdsDefaults();
   if (mode === 'logs' && typeof initActivityLogsView === 'function') initActivityLogsView();
+  if (mode === 'pin' && typeof initPinCampaignsView === 'function') initPinCampaignsView();
   lucide.createIcons();
 }
 
