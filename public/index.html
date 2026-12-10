@@ -1979,6 +1979,16 @@
               <input type="text" id="locSearchQuery" placeholder="Search Meta city/state..." class="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs" />
               <button onclick="searchMetaLocations()" id="btnSearchMetaLoc" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-[#1877F2] text-white">Search</button>
             </div>
+            <div class="rounded-lg border border-emerald-200 bg-emerald-50/60 p-2 space-y-1.5">
+              <p class="text-[11px] font-bold text-emerald-800">Pin codes — paste any number (comma, space or new line)</p>
+              <textarea id="locPinInput" rows="2" placeholder="110001, 110002, 560034..." class="w-full rounded-lg border border-emerald-200 bg-white px-2 py-1 text-xs font-mono outline-none"></textarea>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <button type="button" onclick="lookupPinCodes()" id="btnLookupPins" class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold hover:bg-emerald-700">Find pin codes</button>
+                <button type="button" onclick="addAllFoundPins()" id="btnAddAllPins" class="hidden px-2.5 py-1 rounded-lg bg-white border border-emerald-300 text-emerald-800 text-[11px] font-semibold hover:bg-emerald-50">Add all to stack</button>
+                <span id="locPinSummary" class="text-[11px] text-slate-600"></span>
+              </div>
+              <div id="locPinResults" class="max-h-40 overflow-y-auto text-[11px] space-y-0.5"></div>
+            </div>
             <div id="locSearchResults" class="space-y-1 max-h-36 overflow-y-auto thin-scroll text-xs"></div>
             <div class="flex items-center justify-between text-xs">
               <span class="font-semibold text-slate-600">Picked (<span id="locPickedCount">0</span>)</span>

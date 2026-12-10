@@ -50,6 +50,7 @@ const {
 const {
   verifyAccountHealth,
   searchLocationsInMeta,
+  lookupPinCodesInMeta,
   clearGeoCache,
   verifyLocationDetails,
   verifyIGKeywords,
@@ -117,6 +118,7 @@ const {
   isJobStopped,
   mapAccountsBounded
 } = require('./lib/gateway');
+const { applyRestore, mergeEnvLocationsOnStartup } = require('./lib/restore');
 const {
   ACTIVITY_CATEGORIES,
   categoryForTask,
@@ -1633,6 +1635,12 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, results });
     }
 
+    if (req.method === 'POST' && pathname === '/api/locations/pincodes') {
+      const body = await readJsonBody(req);
+      const out = await lookupPinCodesInMeta(body.pins || '', body.account || '');
+      return sendJson(res, 200, { ok: true, ...out });
+    }
+
     if (req.method === 'POST' && pathname === '/api/locations') {
       const body = await readJsonBody(req);
       const st = loadStore();
@@ -2698,11 +2706,15 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/api/admin/restore') {
       if (!requireAdmin()) return;
       const body = await readJsonBody(req);
-      if (body.store && typeof body.store === 'object') saveStore(body.store);
-      if (body.rules && typeof body.rules === 'object') saveRulesStore(body.rules);
-      if (body.users && typeof body.users === 'object' && Array.isArray(body.users.users)) saveUsersStore(body.users);
-      appendTeamActivity({ user: session.displayName, module: 'Admin Backup', account: 'ALL', summary: 'Restored saved accounts, URLs, rules & team credentials' });
-      return sendJson(res, 200, { ok: true });
+      let summary;
+      try {
+        summary = applyRestore(body, { loadRulesStore, saveRulesStore, saveUsersStore, clearGeoCache });
+      } catch (e) {
+        return sendJson(res, 400, { ok: false, error: e.message });
+      }
+      appendTeamActivity({ user: session.displayName, module: 'Admin Backup', account: 'ALL', summary: `Restored — ${summary.text}` });
+      const st = loadStore();
+      return sendJson(res, 200, { ok: true, summary, locations: st.locations || [] });
     }
 
     if (req.method === 'POST' && pathname === '/api/rules/stop') {
@@ -2741,6 +2753,10 @@ server.listen(PORT, HOST, () => {
     }
   });
   startRulesScheduler(broadcast);
+  try {
+    const envMerge = mergeEnvLocationsOnStartup();
+    if (envMerge && envMerge.added) console.log(`   Added ${envMerge.added} location(s) from CUSTOM_LOCATIONS_JSON: ${envMerge.names.join(', ')}`);
+  } catch (e) { console.log(`   Location merge from .env skipped: ${e.message}`); }
   console.log(`\n🚀 Meta Unified Studio running at: http://localhost:${PORT}`);
   console.log(`   Multi-user Locks, Per-Account API Counter & Rules Auto-Pilot active.`);
   console.log(`   Storage DATA_DIR: ${DATA_DIR} (${USING_EXTERNAL_VOLUME ? 'Persistent Volume' : 'Local ./data'})\n`);

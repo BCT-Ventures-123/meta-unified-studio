@@ -5349,7 +5349,7 @@ function renderLocationsView() {
     <div class="rounded-xl border border-slate-200 p-3 text-xs flex items-start justify-between gap-2">
       <div class="min-w-0">
         <p class="font-bold text-slate-900">${esc(l.name)}${l.verified ? ' <span class="text-[10px] font-bold text-emerald-700">✓ Verified</span>' : ''}</p>
-        <p class="text-[11px] text-slate-500 truncate">${esc(l.placesText)} (${l.radiusKm || 40}km)</p>
+        <p class="text-[11px] text-slate-500 truncate">${(() => { const z = (l.geoItems || []).filter(g => g.type === 'zip').length; return z ? `<span class="font-bold text-emerald-700">${z} pin code${z === 1 ? '' : 's'}</span> · ` : ''; })()}${esc(l.placesText)} (${l.radiusKm || 40}km)</p>
       </div>
       <div class="flex items-center gap-1 shrink-0">
         ${!l.builtIn ? `<button type="button" onclick="editCustomLocation('${esc(l.id)}')" class="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-blue-50 text-[#1877F2] font-semibold">Edit</button>` : ''}
@@ -5359,10 +5359,11 @@ function renderLocationsView() {
 }
 
 function renderPickedGeoItems() {
-  document.getElementById('locPickedCount').textContent = STATE.locPickedGeoItems.length;
+  const zipCount = STATE.locPickedGeoItems.filter(g => g.type === 'zip').length;
+  document.getElementById('locPickedCount').textContent = STATE.locPickedGeoItems.length + (zipCount ? ` · ${zipCount} pin code${zipCount === 1 ? '' : 's'}` : '');
   document.getElementById('locPickedList').innerHTML = STATE.locPickedGeoItems.map((g, i) =>
-    `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 text-[11px] font-semibold">${esc(g.name)} <button type="button" onclick="removePickedGeoItem(${i})" class="hover:text-rose-700">✕</button></span>`
-  ).join('');
+    `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full ${g.type === 'zip' ? 'bg-emerald-100 text-emerald-800' : 'bg-blue-100 text-blue-800'} text-[11px] font-semibold" title="${esc(g.type === 'zip' ? `${g.primary_city || ''}, ${g.region || ''}` : (g.region || g.type || ''))}">${esc(g.name)} <button type="button" onclick="removePickedGeoItem(${i})" class="hover:text-rose-700">✕</button></span>`
+  ).join('') + (STATE.locPickedGeoItems.length > 1 ? ` <button type="button" onclick="STATE.locPickedGeoItems=[];renderPickedGeoItems()" class="text-[11px] text-rose-600 font-semibold">Clear all</button>` : '');
 }
 
 function removePickedGeoItem(idx) {
@@ -5393,6 +5394,58 @@ function resetLocationForm() {
   renderPickedGeoItems();
 }
 
+async function lookupPinCodes() {
+  const raw = document.getElementById('locPinInput')?.value || '';
+  if (!raw.trim()) return showErrorBanner('Paste at least one pin code.');
+  const summary = document.getElementById('locPinSummary');
+  const btn = document.getElementById('btnLookupPins');
+  if (btn) { btn.disabled = true; btn.textContent = 'Finding...'; }
+  if (summary) summary.textContent = 'Looking up pin codes in Meta...';
+  try {
+    const res = await api('/api/locations/pincodes', { method: 'POST', body: JSON.stringify({ pins: raw }) });
+    STATE.locPinFound = res.found || [];
+    const nf = res.notFound || [];
+    if (summary) summary.textContent = `Found ${STATE.locPinFound.length} of ${res.requested}${nf.length ? ` · ${nf.length} not found` : ''}`;
+    document.getElementById('btnAddAllPins')?.classList.toggle('hidden', !STATE.locPinFound.length);
+    const rows = STATE.locPinFound.map(p =>
+      `<div class="flex items-center justify-between gap-2 px-1.5 py-0.5 rounded bg-white border border-slate-200"><span><strong>${esc(p.name)}</strong> · ${esc(p.primary_city || '')}${p.region ? ', ' + esc(p.region) : ''}</span><button type="button" onclick='pickGeoLocation(${JSON.stringify(p).replace(/'/g, "&#39;")})' class="text-[#1877F2] font-semibold">+ Add</button></div>`
+    );
+    if (nf.length) rows.push(`<div class="px-1.5 py-1 rounded bg-rose-50 border border-rose-200 text-rose-700"><strong>Not found in Meta (check these):</strong> ${nf.map(esc).join(', ')}</div>`);
+    document.getElementById('locPinResults').innerHTML = rows.join('');
+  } catch (e) {
+    if (summary) summary.textContent = '';
+    showErrorBanner(e.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Find pin codes'; }
+  }
+}
+
+function addAllFoundPins() {
+  const list = STATE.locPinFound || [];
+  let added = 0;
+  list.forEach(p => {
+    if (!STATE.locPickedGeoItems.some(x => x.key === p.key)) {
+      STATE.locPickedGeoItems.push(p);
+      added++;
+    }
+  });
+  renderPickedGeoItems();
+  showToast(`Added ${added} pin code(s) to the stack.`, 'success');
+}
+
+// Meta rejects an ad set where a pin code sits inside a picked city/state — warn before saving
+function findPinOverlaps(items) {
+  const zips = items.filter(g => g.type === 'zip');
+  const areas = items.filter(g => g.type === 'city' || g.type === 'region');
+  const out = [];
+  for (const a of areas) {
+    const nm = String(a.name || '').toLowerCase();
+    const inside = zips.filter(z => (a.type === 'region' ? String(z.region || '').toLowerCase() === nm : String(z.primary_city || '').toLowerCase() === nm));
+    if (inside.length) out.push(`${a.name} (${a.type === 'region' ? 'state' : 'city'}) already covers ${inside.length} pin code(s): ${inside.slice(0, 6).map(z => z.name).join(', ')}${inside.length > 6 ? '…' : ''}`);
+  }
+  return out;
+}
+
 async function searchMetaLocations() {
   const q = document.getElementById('locSearchQuery').value.trim();
   if (!q) return;
@@ -5416,6 +5469,8 @@ function pickGeoLocation(item) {
 async function saveCustomLocation() {
   const name = document.getElementById('locNameInput').value.trim();
   if (!name) return showErrorBanner('Location name is required.');
+  const overlaps = findPinOverlaps(STATE.locPickedGeoItems || []);
+  if (overlaps.length && !confirm(`Meta will reject overlapping locations:\n\n${overlaps.join('\n')}\n\nRemove the city/state or those pin codes first. Save anyway?`)) return;
   await withBusyAction('save_location', `Verifying & Saving "${name}"...`, 'Checking places against Meta Geolocation API.', null, async () => {
     try {
       const res = await api('/api/locations', {
@@ -5720,12 +5775,16 @@ async function restoreStudioBackupFile(inputEl) {
   try {
     const txt = await file.text();
     const parsed = JSON.parse(txt);
-    if (!confirm('Restore saved accounts, URLs, Rules, and Team users from this backup?')) return;
-    await api('/api/admin/restore', { method: 'POST', body: JSON.stringify(parsed) });
+    if (!confirm('Import this file? Accepted: Studio backup, Railway .env JSON or .env.json. Locations are merged by name — nothing saved here is deleted.')) return;
+    const res = await api('/api/admin/restore', { method: 'POST', body: JSON.stringify(parsed) });
+    if (Array.isArray(res.locations)) STATE.locations = res.locations;
     await refreshBootstrapQuiet();
     await loadRulesState();
     loadTeamAndLimitsSettings();
-    showToast('Studio state restored cleanly!', 'success');
+    if (typeof renderLocationsView === 'function' && document.getElementById('locationsListContainer')) renderLocationsView();
+    const text = (res.summary && res.summary.text) || 'Imported.';
+    alert(`Import complete\n\n${text}`);
+    showToast(text, 'success');
   } catch (e) {
     showErrorBanner(`Restore failed: ${e.message}`);
   } finally {
