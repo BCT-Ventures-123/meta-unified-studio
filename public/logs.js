@@ -101,6 +101,21 @@
       LOG_STATE.categories = d.categories.map(c => ({ key: c.key, label: c.label }));
       LOG_STATE.summary = Object.fromEntries(d.categories.map(c => [c.key, c]));
       renderTabs();
+      const note = document.getElementById('logsStorageNote');
+      if (note && d.storage) {
+        const st = d.storage;
+        note.classList.remove('hidden');
+        if (st.persistent) {
+          note.className = 'mt-1 text-[11px] font-semibold px-2 py-1 rounded-lg bg-emerald-50 text-emerald-800';
+          note.textContent = '✓ Saved on permanent storage — logs stay after every deploy / update.';
+        } else if (st.onRailway) {
+          note.className = 'mt-1 text-[11px] font-semibold px-2 py-1 rounded-lg bg-rose-50 text-rose-700';
+          note.textContent = '⚠ Logs are on a temporary disk — every deploy / update wipes them. Attach a Railway Volume to this service to keep them.';
+        } else {
+          note.className = 'mt-1 text-[11px] font-semibold px-2 py-1 rounded-lg bg-slate-100 text-slate-600';
+          note.textContent = 'Saved in this computer\'s data folder.';
+        }
+      }
     } catch {}
   }
 

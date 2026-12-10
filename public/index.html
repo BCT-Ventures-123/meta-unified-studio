@@ -1097,7 +1097,7 @@
                   <th class="p-3">Day-Wise Breakdown</th>
                   <th class="p-3">Suggestion</th>
                   <th class="p-3">Action (Your Choice)</th>
-                  <th class="p-3">Budget / Root</th>
+                  <th class="p-3">Budget · Bid / Root</th>
                   <th class="p-3">Result</th>
                 </tr>
               </thead>
@@ -1855,6 +1855,7 @@
             <div>
               <h2 class="text-sm sm:text-base font-bold text-slate-900">Activity Logs</h2>
               <p class="text-xs text-slate-500">Every launch, push, edit, timer and automation (including dry runs) is saved here in its own log. Times are IST.</p>
+              <p id="logsStorageNote" class="hidden mt-1 text-[11px] font-semibold px-2 py-1 rounded-lg"></p>
             </div>
             <div class="flex flex-wrap items-center gap-2 text-xs">
               <button onclick="downloadActivityLogs('csv')" class="px-3 py-1.5 rounded-lg font-semibold bg-[#1877F2] text-white hover:bg-[#166FE5]">Download CSV</button>
@@ -2438,26 +2439,35 @@
 
   <!-- DEPLOY TOP AD SETS (LEVEL 2 & LEVEL 3) INTO TARGET CAMPAIGNS (MAX 10 CAP) -->
   <div id="modalTopAdSetsDeploy" class="hidden fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-    <div class="w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-slate-200 p-5 space-y-3 text-xs">
+    <div class="w-full max-w-3xl max-h-[94vh] overflow-y-auto thin-scroll bg-white rounded-2xl shadow-2xl border border-slate-200 p-5 space-y-3 text-xs">
       <div class="flex items-center justify-between">
         <h3 id="topAdSetsDeployTitle" class="text-sm font-bold text-slate-900">Push Top Ad Sets into Target Campaigns</h3>
         <button onclick="closeModal('modalTopAdSetsDeploy')" class="p-1 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
       </div>
       <p id="topAdSetsDeploySub" class="text-[11px] text-slate-600"></p>
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+      <div class="grid grid-cols-1 sm:grid-cols-4 gap-2">
         <div>
           <label class="block font-semibold text-indigo-900 mb-1">Max Active Ad Sets / Camp</label>
           <input id="topAdSetsMaxPerCamp" type="number" value="10" min="1" max="20" oninput="renderTopAdSetsDeployCampaigns()" class="w-full rounded-lg border border-indigo-300 bg-indigo-50/40 px-2.5 py-1.5 font-bold text-indigo-900" />
         </div>
         <div>
-          <label class="block font-semibold mb-1">ABO Ad Set Budget (₹, optional)</label>
-          <input id="topAdSetsBudget" type="number" min="100" step="50" placeholder="Inherit Camp / 500" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold" />
+          <label class="block font-semibold mb-1">ABO Ad Set Budget (₹, all)</label>
+          <input id="topAdSetsBudget" type="number" min="100" step="50" placeholder="Inherit Camp / 500" oninput="renderTopAdSetsPerSet()" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold" />
         </div>
         <div>
-          <label class="block font-semibold mb-1">Bid Cap (₹, optional)</label>
-          <input id="topAdSetsBid" type="number" min="0" step="5" placeholder="Inherit" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold" />
+          <label class="block font-semibold mb-1">Bid Cap (₹, all)</label>
+          <input id="topAdSetsBid" type="number" min="0" step="5" placeholder="Inherit" oninput="renderTopAdSetsPerSet()" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold" />
+        </div>
+        <div>
+          <label class="block font-semibold text-emerald-900 mb-1">Top Ads per Ad Set (all)</label>
+          <input id="topAdSetsAdsPerSet" type="number" min="1" max="20" step="1" placeholder="All winners" oninput="renderTopAdSetsPerSet()" class="w-full rounded-lg border border-emerald-300 bg-emerald-50/40 px-2.5 py-1.5 font-bold text-emerald-900" />
         </div>
       </div>
+      <details open class="rounded-xl border border-slate-200">
+        <summary class="px-3 py-2 font-bold text-slate-800 cursor-pointer">New ad sets — Budget, Bid &amp; Ads for each <span class="font-normal text-slate-500">(blank = use the value above)</span></summary>
+        <div id="topAdSetsPerSetList" class="max-h-56 overflow-y-auto thin-scroll border-t border-slate-100"></div>
+        <p class="px-3 py-1.5 text-[10px] text-slate-500 border-t border-slate-100">Ads are picked best CPT first (within your Max CPT). If an ad set has fewer winners than the number you set, the next ads that got a sale in that ad set are added, ranked by sales.</p>
+      </details>
       <div class="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-indigo-50/60 border border-indigo-200 text-[11px]">
         <span id="topAdSetsLangPolicySummary" class="text-indigo-900 font-semibold">State ↔ Language Rule ON (Native per state · South + English · UP/Bihar + Bhojpuri · MH + Hindi/Eng/Marathi)</span>
         <label class="inline-flex items-center gap-1.5 font-semibold text-slate-700 cursor-pointer shrink-0">

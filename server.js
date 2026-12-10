@@ -2023,7 +2023,9 @@ const server = http.createServer(async (req, res) => {
 
     // ── CENTRAL ACTIVITY LOGS (per category, downloadable) ──
     if (req.method === 'GET' && pathname === '/api/activity-logs/summary') {
-      return sendJson(res, 200, { ok: true, categories: getActivitySummary() });
+      // Where logs live: a Railway Volume / STUDIO_DATA_DIR survives deploys; the container disk does not
+      const onRailway = !!(process.env.RAILWAY_ENVIRONMENT || process.env.RAILWAY_PROJECT_ID || process.env.RAILWAY_SERVICE_ID);
+      return sendJson(res, 200, { ok: true, categories: getActivitySummary(), storage: { persistent: USING_EXTERNAL_VOLUME, onRailway } });
     }
 
     if (req.method === 'GET' && (pathname === '/api/activity-logs' || pathname === '/api/activity-logs/export')) {

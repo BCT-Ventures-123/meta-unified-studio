@@ -3994,6 +3994,7 @@ async function runAnalyzerScan(mergeExisting = false) {
         ...r,
         action: 'Keep', // Safe default: decision belongs to user
         desiredBudgetRs: r.budgetRs || '',
+        desiredBidRs: r.bidRs || '',
         newOffer: r.offer,
         newLang: r.lang,
         nAds: 4,
@@ -4247,7 +4248,10 @@ function renderAnalyzerTable() {
           </select>
         </td>
         <td class="p-3 space-y-1">
-          <input type="number" value="${esc(r.desiredBudgetRs)}" onchange="updateAnaRow('${esc(r.uid)}', 'desiredBudgetRs', this.value)" placeholder="Budget ₹" class="w-20 rounded-lg border border-slate-300 px-2 py-1 text-xs" />
+          <div class="flex gap-1">
+            <label class="flex flex-col text-[10px] text-slate-500 font-semibold">Budget ₹<input type="number" min="0" step="50" value="${esc(r.desiredBudgetRs)}" onchange="updateAnaRow('${esc(r.uid)}', 'desiredBudgetRs', this.value)" placeholder="${r.isCbo ? 'CBO' : 'Budget'}" title="${r.isCbo ? 'CBO campaign — budget is set on the campaign' : 'Daily budget for the new ad set'}" class="w-20 rounded-lg border border-slate-300 px-2 py-1 text-xs text-slate-800 font-normal" /></label>
+            <label class="flex flex-col text-[10px] text-slate-500 font-semibold">Bid ₹<input type="number" min="0" step="5" value="${esc(r.desiredBidRs)}" onchange="updateAnaRow('${esc(r.uid)}', 'desiredBidRs', this.value)" placeholder="${r.bidRs ? r.bidRs : 'No cap'}" title="Bid for the new ad set${r.bidStrategy ? ' (' + esc(String(r.bidStrategy).replace(/_/g, ' ').toLowerCase()) + ')' : ''} — leave as is to copy the current bid" class="w-16 rounded-lg border border-slate-300 px-2 py-1 text-xs text-slate-800 font-normal" /></label>
+          </div>
           ${r.action === 'New Root' ? `
             <div class="flex gap-1">
               <select onchange="updateAnaRow('${esc(r.uid)}', 'newOffer', this.value)" class="rounded-lg border border-slate-300 bg-white px-1.5 py-0.5 text-[11px]">
@@ -7332,6 +7336,10 @@ async function openTopAdSetsDeployModal(leverKind) {
   document.getElementById('topAdSetsMaxPerCamp').value = '10';
   document.getElementById('topAdSetsBudget').value = '';
   document.getElementById('topAdSetsBid').value = '';
+  const perSetEl = document.getElementById('topAdSetsAdsPerSet');
+  if (perSetEl) perSetEl.value = '';
+  STATE.topAdSetsDeployCtx.perSet = {};
+  renderTopAdSetsPerSet();
   const ignoreEl = document.getElementById('topAdSetsIgnoreLangLock');
   if (ignoreEl) ignoreEl.checked = false;
   document.getElementById('modalTopAdSetsDeploy').classList.remove('hidden');
@@ -7405,6 +7413,76 @@ function toggleTopAdSetsDeployAllVisible() {
   });
 }
 
+// Ordered ads for a new Top Ad Set: winners (≤ Max CPT, best CPT first), then other ads from the
+// same ad set that got a sale, ranked by sales — used when the winners are fewer than the ads count.
+function topAdSetOrderedAds(srcAs) {
+  const winners = (srcAs.ads || []).slice().sort((a, b) => ((a.cpt || 99999) - (b.cpt || 99999)) || ((b.sales || 0) - (a.sales || 0)));
+  const have = new Set(winners.map(a => String(a.adId)));
+  const fillers = ((STATE.topAdsData && STATE.topAdsData.ads) || [])
+    .filter(a => String(a.adsetId) === String(srcAs.adsetId) && !have.has(String(a.adId)) && Number(a.sales || 0) > 0)
+    .sort((a, b) => ((b.sales || 0) - (a.sales || 0)) || ((a.cpt || 99999) - (b.cpt || 99999)));
+  return { winners, fillers };
+}
+
+function topAdSetsNum(id) {
+  const v = parseFloat(document.getElementById(id)?.value || '');
+  return (Number.isFinite(v) && v > 0) ? v : null;
+}
+
+// Per new ad set settings: own value if typed, else the "all" value from the top row
+function topAdSetsEffective(srcAs) {
+  const ctx = STATE.topAdSetsDeployCtx || {};
+  const own = (ctx.perSet && ctx.perSet[srcAs.adsetId]) || {};
+  const num = v => { const n = parseFloat(v); return (Number.isFinite(n) && n > 0) ? n : null; };
+  const adsCount = num(own.adsCount) || topAdSetsNum('topAdSetsAdsPerSet');
+  return {
+    budgetRs: num(own.budgetRs) || topAdSetsNum('topAdSetsBudget'),
+    bidRs: num(own.bidRs) || topAdSetsNum('topAdSetsBid'),
+    adsCount: adsCount ? Math.max(1, Math.min(20, Math.round(adsCount))) : null
+  };
+}
+
+function setTopAdSetPerSet(adsetId, field, val) {
+  const ctx = STATE.topAdSetsDeployCtx;
+  if (!ctx) return;
+  ctx.perSet = ctx.perSet || {};
+  ctx.perSet[adsetId] = { ...(ctx.perSet[adsetId] || {}), [field]: val };
+  renderTopAdSetsPerSet();
+}
+
+function renderTopAdSetsPerSet() {
+  const el = document.getElementById('topAdSetsPerSetList');
+  const ctx = STATE.topAdSetsDeployCtx;
+  if (!el || !ctx) return;
+  const allBudget = topAdSetsNum('topAdSetsBudget');
+  const allBid = topAdSetsNum('topAdSetsBid');
+  const allAds = topAdSetsNum('topAdSetsAdsPerSet');
+  el.innerHTML = `<table class="w-full text-[11px]">
+    <thead class="bg-slate-50 text-slate-500 uppercase text-[10px]"><tr><th class="p-1.5 text-left">Ad set</th><th class="p-1.5 text-left">Ads that will go</th><th class="p-1.5">Budget ₹</th><th class="p-1.5">Bid ₹</th><th class="p-1.5">Ads</th></tr></thead>
+    <tbody class="divide-y divide-slate-100">${ctx.sourceAdSets.map(s => {
+      const own = (ctx.perSet && ctx.perSet[s.adsetId]) || {};
+      const eff = topAdSetsEffective(s);
+      const { winners, fillers } = topAdSetOrderedAds(s);
+      const n = eff.adsCount;
+      let plan;
+      if (!n) plan = `<span class="text-slate-600">All ${winners.length} winner(s)</span>`;
+      else {
+        const w = Math.min(n, winners.length);
+        const f = Math.min(n - w, fillers.length);
+        const short = n - w - f;
+        plan = `<span class="text-emerald-700 font-semibold">${w} winner(s)</span>${f ? ` + <span class="text-amber-700 font-semibold">${f} next by sales</span>` : ''}${short > 0 ? ` <span class="text-rose-600 font-semibold">(only ${w + f} available)</span>` : ''}`;
+      }
+      const inp = (field, val, ph, w) => `<input type="number" min="0" value="${esc(val || '')}" placeholder="${esc(ph)}" onchange="setTopAdSetPerSet('${esc(s.adsetId)}', '${field}', this.value)" class="${w} rounded border border-slate-300 px-1.5 py-0.5 text-center">`;
+      return `<tr>
+        <td class="p-1.5 max-w-[220px]"><div class="font-semibold text-slate-800 truncate" title="${esc(s.adsetName)}">${esc(s.adsetName)}</div><div class="text-[10px] text-slate-500">${esc(s.account)} · ${esc(s.state || '')} · best ₹${esc(s.bestCpt)}</div></td>
+        <td class="p-1.5">${plan}</td>
+        <td class="p-1.5 text-center">${inp('budgetRs', own.budgetRs, allBudget || 'Inherit', 'w-20')}</td>
+        <td class="p-1.5 text-center">${inp('bidRs', own.bidRs, allBid || 'Inherit', 'w-16')}</td>
+        <td class="p-1.5 text-center">${inp('adsCount', own.adsCount, allAds || 'All', 'w-14')}</td>
+      </tr>`;
+    }).join('')}</tbody></table>`;
+}
+
 async function confirmTopAdSetsDeployExecution() {
   const ctx = STATE.topAdSetsDeployCtx;
   if (!ctx || !ctx.campaigns) return;
@@ -7420,7 +7498,12 @@ async function confirmTopAdSetsDeployExecution() {
     const res = await api('/api/top-ads/launch-adsets', {
       method: 'POST',
       body: JSON.stringify({
-        sourceAdSets: ctx.sourceAdSets,
+        sourceAdSets: ctx.sourceAdSets.map(s => {
+          const eff = topAdSetsEffective(s);
+          const { winners, fillers } = topAdSetOrderedAds(s);
+          // with an ads count: winners first, then sale-ranked fillers (kept in this order on the server)
+          return { ...s, ads: eff.adsCount ? [...winners, ...fillers] : s.ads, adsCount: eff.adsCount, budgetRs: eff.budgetRs, bidRs: eff.bidRs };
+        }),
         targetCampaigns,
         maxAdsetsPerCamp,
         ignoreLangLock,
