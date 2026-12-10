@@ -1032,6 +1032,7 @@ function renderAccountConfigCard({
   scope,
   subtitle = '',
   bidDisabled = false,
+  bidIsRoas = false,
   budgetLabel = 'Budget (₹)',
   partnershipMode = 'ON_OFF',
   onChangeFn = ''
@@ -1074,8 +1075,8 @@ function renderAccountConfigCard({
           <input type="number" min="100" step="50" value="${esc(ov.budget)}" onchange="${onChangeFn}('${esc(acct.name)}', 'budget', this.value)" class="w-full rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-semibold outline-none" />
         </div>
         <div class="col-span-2 sm:col-span-2">
-          <label class="block text-[10px] font-semibold text-slate-600 mb-0.5">Bid (₹)</label>
-          <input type="number" min="0" step="5" value="${esc(bidVal)}" ${bidDisabled ? 'disabled' : ''} onchange="${onChangeFn}('${esc(acct.name)}', 'bid', this.value)" class="w-full rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-semibold outline-none disabled:bg-slate-100 disabled:text-slate-400" />
+          <label class="block text-[10px] font-semibold text-slate-600 mb-0.5">${bidIsRoas ? 'ROAS goal (×)' : 'Bid (₹)'}</label>
+          <input type="number" min="0" step="${bidIsRoas ? '0.1' : '5'}" value="${esc(bidVal)}" ${bidDisabled ? 'disabled' : ''} onchange="${onChangeFn}('${esc(acct.name)}', 'bid', this.value)" class="w-full rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-semibold outline-none disabled:bg-slate-100 disabled:text-slate-400" />
         </div>
       </div>
     </div>`;
@@ -1207,6 +1208,7 @@ function renderBuilderMultiAcctUi() {
   const defBid = parseFloat(document.getElementById('fBid')?.value) || 120;
   const defVr = document.getElementById('fValueRule')?.value || 'None';
   const bidDisabled = (document.getElementById('fBidStrategy')?.value || '') === 'Highest Volume';
+  const bidIsRoas = (document.getElementById('fBidStrategy')?.value || '') === 'ROAS';
 
   const selectedAccts = STATE.accounts.filter(a => selectedSet.has(a.name));
   rowsEl.innerHTML = selectedAccts.map(acct => {
@@ -1220,6 +1222,7 @@ function renderBuilderMultiAcctUi() {
       ov,
       scope: 'builder',
       bidDisabled,
+      bidIsRoas: typeof bidIsRoas !== 'undefined' ? bidIsRoas : false,
       budgetLabel: 'Budget (₹)',
       partnershipMode: 'ON_OFF',
       onChangeFn: 'updateBuilderAcctOverride'
@@ -1427,12 +1430,44 @@ function onBuilderIGChange() {
   updateNamePreview();
 }
 
+// CBO adds a "ROAS" bid strategy (set on the campaign); with it, the Bid ₹ box becomes the ROAS goal
+function onBudgetModeChange() {
+  const mode = document.getElementById('fBudgetMode').value;
+  const sel = document.getElementById('fBidStrategy');
+  const hasRoas = Array.from(sel.options).some(o => o.value === 'ROAS');
+  if (mode === 'CBO' && !hasRoas) {
+    const o = document.createElement('option');
+    o.value = 'ROAS';
+    o.textContent = 'ROAS (Min ROAS goal)';
+    sel.appendChild(o);
+  } else if (mode !== 'CBO' && hasRoas) {
+    if (sel.value === 'ROAS') sel.value = 'Cost Cap';
+    sel.querySelector('option[value="ROAS"]').remove();
+  }
+  onBidStrategyChange();
+  updateNamePreview();
+}
+
 function onBidStrategyChange() {
   const strat = document.getElementById('fBidStrategy').value;
   const bidEl = document.getElementById('fBid');
+  const label = document.getElementById('fBidLabel');
+  const wasRoas = bidEl.dataset.mode === 'roas';
+  const isRoas = strat === 'ROAS';
+  if (isRoas !== wasRoas) {
+    // keep the ₹ bid and the ROAS goal separately, so switching back restores each
+    if (isRoas) { bidEl.dataset.rupeeBid = bidEl.value; bidEl.value = bidEl.dataset.roasGoal || '1.2'; }
+    else { bidEl.dataset.roasGoal = bidEl.value; bidEl.value = bidEl.dataset.rupeeBid || '120'; }
+    bidEl.dataset.mode = isRoas ? 'roas' : 'rupee';
+    // per-account rows follow the new unit
+    for (const ov of Object.values(STATE.builderAccountOverrides || {})) if (ov) ov.bid = parseFloat(bidEl.value) || 0;
+  }
+  if (label) label.textContent = isRoas ? 'ROAS goal (×)' : 'Bid (₹)';
+  bidEl.step = isRoas ? '0.1' : '5';
+  bidEl.title = isRoas ? 'Minimum ROAS for the campaign, e.g. 1.2 = ₹1.20 back for every ₹1 spent. 0 = highest value, no floor.' : '';
   bidEl.disabled = strat === 'Highest Volume';
   if (bidEl.disabled) bidEl.value = 0;
-  else if (Number(bidEl.value) === 0) bidEl.value = 120;
+  else if (!isRoas && Number(bidEl.value) === 0) bidEl.value = 120;
   if (STATE.builderMultiMode) renderBuilderMultiAcctUi();
 }
 
@@ -1880,7 +1915,9 @@ function buildQueueItemFromBuilder(overrides = {}) {
     campName,
     budget: rawBudget || 500,
     bidStrategy: strat,
-    bid: strat === 'Highest Volume' ? 0 : (rawBid || 0),
+    bid: (strat === 'Highest Volume' || strat === 'ROAS') ? 0 : (rawBid || 0),
+    goal: strat === 'ROAS' ? 'ROAS' : 'CPT',
+    minRoas: strat === 'ROAS' ? (rawBid > 0 ? rawBid : 0) : 0,
     attribution: document.getElementById('fAttribution').value,
     valueRule: overrides.valueRule !== undefined ? overrides.valueRule : document.getElementById('fValueRule').value,
     partnership: isAcctPartnerOn(acctObj) ? partnershipVal : 'OFF',
@@ -2045,8 +2082,10 @@ function duplicateQueueItem(uid) {
   onBuilderCampCountChange();
   document.getElementById('fCampNum').value = nextCampNumOption(q.accountName, q.product, q.state, q.ig, q.budgetMode, q.campNum || 'Camp 1');
   document.getElementById('fBudget').value = q.budget;
+  onBudgetModeChange();
   document.getElementById('fBidStrategy').value = q.bidStrategy;
-  document.getElementById('fBid').value = q.bid;
+  onBidStrategyChange();
+  document.getElementById('fBid').value = q.bidStrategy === 'ROAS' ? (q.minRoas || 0) : q.bid;
   if (q.attribution) document.getElementById('fAttribution').value = q.attribution;
   if (q.valueRule && Array.from(document.getElementById('fValueRule').options).some(o => o.value === q.valueRule)) {
     document.getElementById('fValueRule').value = q.valueRule;
@@ -2139,6 +2178,7 @@ function renderMultiCloneAccountConfigs() {
   const baseUrl = document.getElementById('fDestUrl')?.value.trim() || '';
   const keepUrl = !!document.getElementById('multiCloneKeepUrl')?.checked;
   const bidDisabled = (document.getElementById('fBidStrategy')?.value || '') === 'Highest Volume';
+  const bidIsRoas = (document.getElementById('fBidStrategy')?.value || '') === 'ROAS';
 
   wrap.innerHTML = accts.map(acctName => {
     const acct = STATE.accountMap[acctName];
@@ -2155,6 +2195,7 @@ function renderMultiCloneAccountConfigs() {
       ov,
       scope: 'multiclone',
       bidDisabled,
+      bidIsRoas: typeof bidIsRoas !== 'undefined' ? bidIsRoas : false,
       budgetLabel: 'Budget (₹)',
       partnershipMode: 'ON_OFF',
       onChangeFn: 'updateMultiCloneAcctOverride'
@@ -2185,7 +2226,7 @@ async function confirmMultiClone() {
     const chosenVr = (ov && vrRules.includes(ov.valueRule)) ? ov.valueRule : (vrRules.includes(baseItem.valueRule) ? baseItem.valueRule : 'None');
     const chosenUrl = (ov && ov.destUrl) || (keepUrl ? baseItem.destUrl : ((acct && acct.destUrl) || baseItem.destUrl));
     const chosenBudget = (ov && Number(ov.budget)) || baseItem.budget;
-    const chosenBid = strat === 'Highest Volume' ? 0 : ((ov && ov.bid !== undefined) ? Number(ov.bid) : baseItem.bid);
+    const chosenBid = strat === 'Highest Volume' ? 0 : ((ov && ov.bid !== undefined) ? Number(ov.bid) : (strat === 'ROAS' ? (baseItem.minRoas || 0) : baseItem.bid));
     const chosenPartner = isAcctPartnerOn(acct) ? ((ov && ov.partnership) || ((acct.name === baseItem.accountName && baseItem.partnership === 'OFF') ? 'OFF' : 'ON')) : 'OFF';
 
     for (const igName of igs) {
@@ -2279,7 +2320,7 @@ function renderQueue() {
                 <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold ${stColor}">${esc(q.statusText || q.status)}</span>
                 ${q.owner ? `<span class="text-[10px] text-slate-400">by ${esc(q.owner)}</span>` : ''}
               </div>
-              <p class="text-[11px] text-slate-500 mt-1">${q.budgetMode} ₹${q.budget}/day · ${q.bidStrategy}${q.bid ? ` ₹${q.bid}` : ''} · ${(q.adsets || []).length} ad set(s)${q.excludeState ? ` · <span class="text-rose-700 font-semibold">Excl: ${esc(q.excludeState)}</span>` : ''}${(() => { const g = window.GeoPicker ? GeoPicker.summary(q) : null; return g && (g.inc || g.exc) ? ` · <span class="font-semibold text-emerald-700">${g.only ? 'Only ' : '+'}${g.inc} place(s)</span>${g.exc ? ` <span class="font-semibold text-rose-700">−${g.exc}</span>` : ''}` : ''; })()}</p>
+              <p class="text-[11px] text-slate-500 mt-1">${q.budgetMode} ₹${q.budget}/day · ${q.bidStrategy === 'ROAS' ? `ROAS${q.minRoas ? ` ≥ ${q.minRoas}×` : ' (highest value)'}` : `${q.bidStrategy}${q.bid ? ` ₹${q.bid}` : ''}`} · ${(q.adsets || []).length} ad set(s)${q.excludeState ? ` · <span class="text-rose-700 font-semibold">Excl: ${esc(q.excludeState)}</span>` : ''}${(() => { const g = window.GeoPicker ? GeoPicker.summary(q) : null; return g && (g.inc || g.exc) ? ` · <span class="font-semibold text-emerald-700">${g.only ? 'Only ' : '+'}${g.inc} place(s)</span>${g.exc ? ` <span class="font-semibold text-rose-700">−${g.exc}</span>` : ''}` : ''; })()}</p>
               ${cp && cp.campaignId && !cp.completed ? `<p class="text-[11px] text-amber-700 font-medium mt-1">Checkpoint: Camp <code>${esc(cp.campaignId)}</code> · ${cpDone}/${cpTot} Ad Set(s) saved${activeNames ? ` · Interrupted in "${esc(activeNames)}" (auto-deletes partial set &amp; restarts cleanly)` : ''}</p>` : ''}
               ${q.validation && q.validation.errors && q.validation.errors.length ? `<p class="text-[11px] text-rose-600 mt-1">${esc(q.validation.errors.join(' | '))}</p>` : ''}
               ${q.validation && q.validation.warnings && q.validation.warnings.length ? `<p class="text-[11px] text-amber-700 mt-1">⚠ ${esc(q.validation.warnings.join(' | '))}</p>` : ''}
@@ -2347,8 +2388,10 @@ function editQueueItem(uid) {
   document.getElementById('fCampNum').value = q.campNum || 'Camp 1';
   document.getElementById('fIG').value = q.ig;
   document.getElementById('fBudget').value = q.budget;
+  onBudgetModeChange();
   document.getElementById('fBidStrategy').value = q.bidStrategy;
-  document.getElementById('fBid').value = q.bid;
+  onBidStrategyChange();
+  document.getElementById('fBid').value = q.bidStrategy === 'ROAS' ? (q.minRoas || 0) : q.bid;
   if (q.attribution) document.getElementById('fAttribution').value = q.attribution;
   if (q.valueRule && Array.from(document.getElementById('fValueRule').options).some(o => o.value === q.valueRule)) {
     document.getElementById('fValueRule').value = q.valueRule;
@@ -6674,6 +6717,7 @@ function renderAslMultiAcctConfig() {
       scope: 'asl',
       subtitle: `${campCnt} selected camp(s) · ${isAcctPartnerOn(acct) ? 'Partner ON' : 'Partner OFF'}`,
       bidDisabled,
+      bidIsRoas: typeof bidIsRoas !== 'undefined' ? bidIsRoas : false,
       budgetLabel: 'ABO Budget (₹)',
       partnershipMode: 'CONFIG_ON_OFF',
       onChangeFn: 'updateAslAcctOverride'
