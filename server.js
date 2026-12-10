@@ -444,8 +444,11 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
     const campSpec = {
       accountName: acctName,
       product: String(storedItem.product || 'AT').toUpperCase(),
-      state: String(storedItem.state || 'APTS'),
-      excludeState: String(storedItem.excludeState || '').trim(),
+      // Saved location + places/pin codes picked in the launch form ("||" parts are merged by resolveGeo)
+      state: storedItem.includeExtra
+        ? (storedItem.includeOnly ? String(storedItem.includeExtra) : `${String(storedItem.state || 'APTS')}||${storedItem.includeExtra}`)
+        : String(storedItem.state || 'APTS'),
+      excludeState: [String(storedItem.excludeState || '').trim(), String(storedItem.excludeExtra || '').trim()].filter(Boolean).join('||'),
       budgetMode: String(storedItem.budgetMode || 'ABO').toUpperCase(),
       ig: String(storedItem.ig || 'IG 1'),
       campName: String(storedItem.campName || computeCampName(storedItem.product, storedItem.state, storedItem.ig, storedItem.budgetMode, storedItem.campNum || 'Camp 1')),
@@ -685,7 +688,7 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
             // Pre-resolve geo, exclude geo & IG targeting once per campaign
             const [preGeo, preExcludeGeo, preIG] = await Promise.all([
               resolveGeo(campSpec.state, acct.token),
-              campSpec.excludeState ? resolveExcludeGeo(campSpec.excludeState, acct.token) : Promise.resolve(null),
+              resolveExcludeGeo(campSpec.excludeState, acct.token, campSpec.state),
               campSpec.ig && !/broad/i.test(campSpec.ig) ? resolveIGTargeting(campSpec.ig, acct.token, acct.id) : Promise.resolve(null)
             ]);
 
@@ -1730,6 +1733,11 @@ const server = http.createServer(async (req, res) => {
         placesText,
         radiusKm,
         geoItems,
+        // Places/pin codes to EXCLUDE whenever this location is used (picked from Meta search, so keys are verified)
+        excludeGeoItems: (Array.isArray(body.excludeGeoItems) ? body.excludeGeoItems : (idx >= 0 ? (st.locations[idx].excludeGeoItems || []) : []))
+          .filter(g => g && g.key)
+          .map(g => ({ key: String(g.key), type: String(g.type || 'city'), name: String(g.name || g.key), region: String(g.region || ''), primary_city: String(g.primary_city || ''), country_code: String(g.country_code || 'IN') }))
+          .slice(0, 2000),
         verified: true,
         builtIn: idx >= 0 ? !!st.locations[idx].builtIn : false,
         updatedAt: new Date().toISOString()
@@ -1746,6 +1754,38 @@ const server = http.createServer(async (req, res) => {
         states: st.locations.map(l => l.name),
         verification: { verified: true, count: verified.verifiedCount, summary: verified.summary }
       });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/locations/verify-targeting') {
+      // Ask Meta to check an include + exclude combination (returns audience size or Meta's exact error)
+      const body = await readJsonBody(req);
+      const st = loadStore();
+      const acctName = String(body.account || 'FA2').toUpperCase();
+      const acct = st.accounts[acctName];
+      if (!acct || !acct.token) return sendJson(res, 400, { ok: false, error: `Account ${acctName} is not configured.` });
+      try {
+        const include = String(body.include || '').trim();
+        if (!include) return sendJson(res, 400, { ok: false, error: 'Pick at least one location to include.' });
+        const geo = await resolveGeo(include, acct.token);
+        const excl = await resolveExcludeGeo(String(body.exclude || ''), acct.token, include);
+        const spec = { geo_locations: geo, age_min: 24, age_max: 64 };
+        if (excl && Object.keys(excl).length) spec.excluded_geo_locations = excl;
+        const actId = String(acct.id).startsWith('act_') ? acct.id : `act_${acct.id}`;
+        const r = await metaRequest(`/${actId}/reachestimate?targeting_spec=${encodeURIComponent(JSON.stringify(spec))}`, 'GET', null, acct.token);
+        if (r && r.error) return sendJson(res, 200, { ok: false, error: parseMetaError(r), geo, exclude: excl });
+        const d = (r && r.data) || {};
+        const count = k => (geo[k] || []).length + 0;
+        return sendJson(res, 200, {
+          ok: true,
+          account: acctName,
+          lower: d.users_lower_bound || 0,
+          upper: d.users_upper_bound || 0,
+          include: { regions: count('regions'), cities: count('cities'), zips: count('zips'), countries: count('countries') },
+          exclude: excl ? { regions: (excl.regions || []).length, cities: (excl.cities || []).length, zips: (excl.zips || []).length } : null
+        });
+      } catch (e) {
+        return sendJson(res, 200, { ok: false, error: e.message });
+      }
     }
 
     if (req.method === 'POST' && pathname === '/api/locations/delete') {
@@ -2378,7 +2418,23 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'GET' && pathname === '/api/pin/state') {
         return sendJson(res, 200, pinCampaigns.getPinState());
       }
-      if (req.method === 'GET' && pathname === '/api/pin/rows/export') {
+      if (req.method === 'GET' && pathname === '/api/pin/drive-languages') {
+        // Languages available in Drive across the chosen routes (which routes have each one)
+        const prod = (reqUrl.searchParams.get('product') || 'AT').toUpperCase() === 'MT' ? 'MT' : 'AT';
+        const routes = String(reqUrl.searchParams.get('routes') || '').split('|').map(x => x.trim()).filter(Boolean);
+        const byLang = new Map();
+        await Promise.all(routes.map(async r => {
+          const langs = await getLanguagesForOffer(prod, r).catch(() => []);
+          for (const l of langs || []) {
+            const k = String(l).trim().toLowerCase();
+            if (!byLang.has(k)) byLang.set(k, { name: String(l).trim().replace(/\w\S*/g, w => w[0].toUpperCase() + w.slice(1).toLowerCase()), routes: [] });
+            byLang.get(k).routes.push(r);
+          }
+        }));
+        const languages = Array.from(byLang.values()).sort((a, b) => b.routes.length - a.routes.length || a.name.localeCompare(b.name));
+        return sendJson(res, 200, { ok: true, product: prod, routes, languages });
+      }
+      if (req.method === 'GET' && pathname === '/api/pin/pairings/export') {
         const csv = pinCampaigns.exportCsv();
         res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="pin-code-sets-${new Date().toISOString().slice(0, 10)}.csv"` });
         return res.end(csv);
@@ -2386,16 +2442,11 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'POST') {
         const body = await readJsonBody(req);
         if (pathname === '/api/pin/settings') return sendJson(res, 200, pinCampaigns.updateSettings(body || {}));
-        if (pathname === '/api/pin/rows/import') {
-          const out = pinCampaigns.importRows(body.text || '', body.mode === 'replace' ? 'replace' : 'append');
-          return sendJson(res, out.ok ? 200 : 400, out);
-        }
-        if (pathname === '/api/pin/rows/add') {
-          const out = pinCampaigns.addRow(body || {});
-          return sendJson(res, out.ok ? 200 : 400, out);
-        }
-        if (pathname === '/api/pin/rows/update') return sendJson(res, 200, pinCampaigns.updateRows(body.ids || [], body.patch || {}));
-        if (pathname === '/api/pin/rows/delete') return sendJson(res, 200, pinCampaigns.deleteRows(body.ids || []));
+        if (pathname === '/api/pin/bases/save') return sendJson(res, 200, pinCampaigns.saveBase(body.base || {}));
+        if (pathname === '/api/pin/bases/delete') return sendJson(res, 200, pinCampaigns.deleteBase(String(body.id || '')));
+        if (pathname === '/api/pin/pairings/add') return sendJson(res, 200, pinCampaigns.addPairings({ sets: Array.isArray(body.sets) ? body.sets : [], baseId: String(body.baseId || ''), startDate: String(body.startDate || '') }));
+        if (pathname === '/api/pin/pairings/update') return sendJson(res, 200, pinCampaigns.updatePairings(body.ids || [], body.patch || {}));
+        if (pathname === '/api/pin/pairings/delete') return sendJson(res, 200, pinCampaigns.deletePairings(body.ids || []));
         if (pathname === '/api/pin/finder') {
           sendJson(res, 202, { ok: true, started: true });
           pinCampaigns.runFinder({ accounts: body.accounts || ['ALL'], days: body.days })
@@ -2405,10 +2456,10 @@ const server = http.createServer(async (req, res) => {
         }
         if (pathname === '/api/pin/launch') {
           const dryRun = body.dryRun !== false;
-          const rowIds = Array.isArray(body.rowIds) ? body.rowIds : null;
-          if (dryRun) return sendJson(res, 200, await pinCampaigns.runLaunch({ dryRun: true, source: 'manual', rowIds }));
+          const pairingIds = Array.isArray(body.pairingIds) ? body.pairingIds : null;
+          if (dryRun) return sendJson(res, 200, await pinCampaigns.runLaunch({ dryRun: true, source: 'manual', pairingIds }));
           sendJson(res, 202, { ok: true, started: true });
-          pinCampaigns.runLaunch({ dryRun: false, source: 'manual', rowIds, session })
+          pinCampaigns.runLaunch({ dryRun: false, source: 'manual', pairingIds, session })
             .then(out => broadcast('pin_launch_done', out))
             .catch(err => broadcast('pin_launch_done', { ok: false, error: err.message }));
           return;
@@ -2858,8 +2909,11 @@ server.listen(PORT, HOST, () => {
       finishJob(job.jobId);
     }
   });
-  startRulesScheduler(broadcast);
-  pinCampaigns.startPinScheduler({
+  // STUDIO_NO_SCHEDULERS=1: preview/demo copy — never run timed rules, auto-push or pin launches
+  const noSched = process.env.STUDIO_NO_SCHEDULERS === '1';
+  if (noSched) console.log('   Schedulers OFF (STUDIO_NO_SCHEDULERS=1)');
+  if (!noSched) startRulesScheduler(broadcast);
+  if (!noSched) pinCampaigns.startPinScheduler({
     broadcast,
     launcher: (items, launchStatus, sess) => {
       const session = sess || { username: 'pin-scheduler', displayName: 'Pin Scheduler' };

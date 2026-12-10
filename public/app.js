@@ -15,6 +15,8 @@ const STATE = {
   locations: [],
   locMap: {},
   locPickedGeoItems: [],
+  locExcludeItems: [],
+  locPickMode: 'include',
   editingLocationId: null,
   languages: [],
   igPresets: [],
@@ -240,13 +242,13 @@ async function resetAndRetryAccount(acctName) {
 
 async function retryRateLimitedAccount(acctName) {
   if (STATE.rateLimitContext === 'panel') {
-    document.getElementById('panelAccountFilter').value = acctName;
+    AcctMulti.set('panelAccountFilter', [acctName], true);
     await loadPanelData(true);
   } else if (STATE.rateLimitContext === 'analyzer') {
-    document.getElementById('anaAccountFilter').value = acctName;
+    AcctMulti.set('anaAccountFilter', [acctName], true);
     await runAnalyzerScan(true);
   } else if (STATE.rateLimitContext === 'pusher') {
-    document.getElementById('anaAccountFilter').value = acctName;
+    AcctMulti.set('anaAccountFilter', [acctName], true);
     await runPusherScan(true);
   }
 }
@@ -831,6 +833,16 @@ function populateDropdowns() {
   preserveSelect('geoCleanupAccountFilter', allAcctOpts, 'ALL');
   preserveSelect('cleanupQuotaAccount', acctOpts);
   preserveSelect('topAdSetsTgtAcctFilter', allAcctOpts, 'ALL');
+  if (window.AcctMulti) {
+    AcctMulti.enhance('panelAccountFilter');
+    AcctMulti.enhance('anaAccountFilter');
+    AcctMulti.enhance('aslAccountFilter', { onChange: () => renderAslCampaignsTable() });
+    AcctMulti.enhance('topAdsAccountFilter');
+    AcctMulti.enhance('topAdSetsTgtAcctFilter', { onChange: () => renderTopAdSetsDeployCampaigns() });
+    AcctMulti.enhance('geoCleanupAccountFilter');
+    AcctMulti.enhance('panelLogAccountFilter', { onChange: () => renderPanelEditLogs() });
+    ['panelAccountFilter', 'anaAccountFilter', 'aslAccountFilter', 'topAdsAccountFilter', 'topAdSetsTgtAcctFilter', 'geoCleanupAccountFilter', 'panelLogAccountFilter'].forEach(id => AcctMulti.refresh(id));
+  }
   preserveSelect('aslState', fStateHtml, STATE.states.includes('APTS') ? 'APTS' : '');
   preserveSelect('aslIG', igHtml);
   const allVrNames = Array.from(new Set(['None', ...STATE.accounts.flatMap(a => Array.isArray(a.valueRules) ? a.valueRules : [])]));
@@ -849,6 +861,20 @@ function populateDropdowns() {
   onBuilderCampCountChange();
   renderBuilderMultiAcctUi();
 }
+
+function mountGeoPickers() {
+  if (!window.GeoPicker) return;
+  if (document.getElementById('fGeoPicker')) GeoPicker.mount('fGeoPicker', {
+    getAccount: () => document.getElementById('fAccount')?.value || '',
+    getBase: () => ({ include: document.getElementById('fState')?.value || '', exclude: (document.getElementById('fExcludeState')?.value || '').trim() })
+  });
+  if (document.getElementById('aslGeoPicker')) GeoPicker.mount('aslGeoPicker', {
+    onlyLabel: 'Use ONLY these places (ignore Fallback State). With "Inherit" ticked, included places always replace the copied location.',
+    getAccount: () => '',
+    getBase: () => ({ include: document.getElementById('aslInheritTargeting')?.checked ? '' : (document.getElementById('aslState')?.value || ''), exclude: (document.getElementById('aslExcludeState')?.value || '').trim() })
+  });
+}
+document.addEventListener('DOMContentLoaded', mountGeoPickers);
 
 function switchMode(mode) {
   STATE.activeMode = mode;
@@ -1768,6 +1794,7 @@ function buildQueueItemFromBuilder(overrides = {}) {
     product: prod,
     state,
     excludeState,
+    ...(window.GeoPicker ? GeoPicker.value('fGeoPicker') : {}),
     ig,
     budgetMode,
     campNum,
@@ -1929,6 +1956,7 @@ function duplicateQueueItem(uid) {
   document.getElementById('fState').value = q.state;
   const exclEl = document.getElementById('fExcludeState');
   if (exclEl) exclEl.value = q.excludeState || '';
+  if (window.GeoPicker) GeoPicker.set('fGeoPicker', q);
   const cntEl = document.getElementById('fCampCount');
   if (cntEl) { cntEl.value = '1'; cntEl.disabled = false; }
   document.getElementById('fBudgetMode').value = q.budgetMode;
@@ -2170,7 +2198,7 @@ function renderQueue() {
                 <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold ${stColor}">${esc(q.statusText || q.status)}</span>
                 ${q.owner ? `<span class="text-[10px] text-slate-400">by ${esc(q.owner)}</span>` : ''}
               </div>
-              <p class="text-[11px] text-slate-500 mt-1">${q.budgetMode} ₹${q.budget}/day · ${q.bidStrategy}${q.bid ? ` ₹${q.bid}` : ''} · ${(q.adsets || []).length} ad set(s)${q.excludeState ? ` · <span class="text-rose-700 font-semibold">Excl: ${esc(q.excludeState)}</span>` : ''}</p>
+              <p class="text-[11px] text-slate-500 mt-1">${q.budgetMode} ₹${q.budget}/day · ${q.bidStrategy}${q.bid ? ` ₹${q.bid}` : ''} · ${(q.adsets || []).length} ad set(s)${q.excludeState ? ` · <span class="text-rose-700 font-semibold">Excl: ${esc(q.excludeState)}</span>` : ''}${(() => { const g = window.GeoPicker ? GeoPicker.summary(q) : null; return g && (g.inc || g.exc) ? ` · <span class="font-semibold text-emerald-700">${g.only ? 'Only ' : '+'}${g.inc} place(s)</span>${g.exc ? ` <span class="font-semibold text-rose-700">−${g.exc}</span>` : ''}` : ''; })()}</p>
               ${cp && cp.campaignId && !cp.completed ? `<p class="text-[11px] text-amber-700 font-medium mt-1">Checkpoint: Camp <code>${esc(cp.campaignId)}</code> · ${cpDone}/${cpTot} Ad Set(s) saved${activeNames ? ` · Interrupted in "${esc(activeNames)}" (auto-deletes partial set &amp; restarts cleanly)` : ''}</p>` : ''}
               ${q.validation && q.validation.errors && q.validation.errors.length ? `<p class="text-[11px] text-rose-600 mt-1">${esc(q.validation.errors.join(' | '))}</p>` : ''}
               ${q.validation && q.validation.warnings && q.validation.warnings.length ? `<p class="text-[11px] text-amber-700 mt-1">⚠ ${esc(q.validation.warnings.join(' | '))}</p>` : ''}
@@ -2232,6 +2260,7 @@ function editQueueItem(uid) {
   onBuilderAccountChange();
   document.getElementById('fProduct').value = q.product;
   document.getElementById('fState').value = q.state;
+  if (window.GeoPicker) GeoPicker.set('fGeoPicker', q);
   document.getElementById('fBudgetMode').value = q.budgetMode;
   document.getElementById('fCampNum').value = q.campNum || 'Camp 1';
   document.getElementById('fIG').value = q.ig;
@@ -2921,7 +2950,8 @@ async function clearPanelHierarchyFilter(which) {
 }
 
 async function loadPanelData(mergeExisting = false) {
-  const acct = document.getElementById('panelAccountFilter').value;
+  const acctList = AcctMulti.list('panelAccountFilter');
+  const acct = acctList.includes('ALL') ? 'ALL' : acctList.join(' + ');
   const includePaused = document.getElementById('panelIncludePaused').checked;
   const mode = STATE.panelMode;
   const label = mode === 'campaigns' ? 'Campaigns' : (mode === 'ads' ? 'Ads' : 'Ad Sets');
@@ -2940,7 +2970,7 @@ async function loadPanelData(mergeExisting = false) {
         showErrorBanner('Select both Start and End dates for Custom date range.');
         return;
       }
-      const payload = { view: mode, accounts: [acct], includePaused, ...datePayload };
+      const payload = { view: mode, accounts: acctList, includePaused, ...datePayload };
       if (mode === 'adsets' && scopeCamps.length) {
         payload.scopeItems = scopeCamps.map(c => ({ id: c.id, account: c.account }));
       } else if (mode === 'ads') {
@@ -2957,7 +2987,7 @@ async function loadPanelData(mergeExisting = false) {
         showToast('Server is running older Panel code — restart START_STUDIO.bat / node server.js so Ads view loads properly.', 'error');
       }
       if (mergeExisting && acct !== 'ALL') {
-        STATE.panelRows = [...STATE.panelRows.filter(x => x.account !== acct), ...freshRows];
+        STATE.panelRows = [...STATE.panelRows.filter(x => !acctList.includes(x.account)), ...freshRows];
       } else {
         STATE.panelRows = freshRows;
       }
@@ -2971,7 +3001,7 @@ async function loadPanelData(mergeExisting = false) {
       } else if (!mergeExisting) {
         hideRateLimitPopup();
       } else {
-        STATE.rateLimitAlertItems = STATE.rateLimitAlertItems.filter(x => x.account !== acct);
+        STATE.rateLimitAlertItems = STATE.rateLimitAlertItems.filter(x => !acctList.includes(x.account));
         if (!STATE.rateLimitAlertItems.length) hideRateLimitPopup();
         else renderRateLimitPopup();
       }
@@ -3010,14 +3040,15 @@ async function lookupPanelIdFromSearch() {
   if (!/\d{6,}/.test(q)) {
     return showErrorBanner('Enter a numeric Campaign ID, Ad Set ID, or Ad ID (6+ digits) to look up on Meta.');
   }
-  const acct = document.getElementById('panelAccountFilter').value;
+  const acctList = AcctMulti.list('panelAccountFilter');
+  const acct = acctList.includes('ALL') ? 'ALL' : acctList.join(' + ');
   const mode = STATE.panelMode;
   const datePayload = getPanelDatePayload();
   await withBusyAction('panel_lookup', 'Looking up ID on Meta...', `Searching ${acct === 'ALL' ? 'all accounts' : acct} for "${q}"`, null, async () => {
     try {
       const res = await api('/api/panel/lookup', {
         method: 'POST',
-        body: JSON.stringify({ query: q, view: mode, accounts: [acct], ...datePayload })
+        body: JSON.stringify({ query: q, view: mode, accounts: acctList, ...datePayload })
       });
       const freshRows = (res.rows || []).map(r => mapClientPanelRow(r, mode));
       if (!freshRows.length) {
@@ -3602,7 +3633,7 @@ function renderPanelEditLogs() {
   const q = String(document.getElementById('panelLogSearch')?.value || '').trim().toLowerCase();
 
   const rows = (STATE.panelLogs || []).filter(l => {
-    if (acct !== 'ALL' && !String(l.account || '').includes(acct)) return false;
+    if (!AcctMulti.has('panelLogAccountFilter', l.account)) return false;
     if (statusF === 'OK' && !l.ok) return false;
     if (statusF === 'FAIL' && l.ok) return false;
     if (q && !matchesMultiSearch(q, [l.user, l.account, l.action, l.level, l.targetName, l.targetId, l.change, l.error])) return false;
@@ -3872,7 +3903,8 @@ function hideAnalyzerParallelLanes() {
 }
 
 async function runAnalyzerScan(mergeExisting = false) {
-  const acct = document.getElementById('anaAccountFilter').value;
+  const acctList = AcctMulti.list('anaAccountFilter');
+  const acct = acctList.includes('ALL') ? 'ALL' : acctList.join(' + ');
   renderAnalyzerParallelLanes({
     1: { status: 'working', label: `${acct}: Fetching Active Ad Sets...`, done: 0 },
     2: { status: 'working', label: `${acct}: Pulling Daily Insights...`, done: 0 },
@@ -3883,7 +3915,7 @@ async function runAnalyzerScan(mergeExisting = false) {
       const res = await api('/api/analyzer/scan', {
         method: 'POST',
         body: JSON.stringify({
-          accounts: [acct],
+          accounts: acctList,
           nDays: Number(document.getElementById('anaMinDays').value) || 5,
           targetCpt: Number(document.getElementById('anaTargetCpt').value) || 300
         })
@@ -3898,7 +3930,7 @@ async function runAnalyzerScan(mergeExisting = false) {
         resultMsg: ''
       }));
       if (mergeExisting && acct !== 'ALL') {
-        STATE.analyzerRows = [...STATE.analyzerRows.filter(x => x.account !== acct), ...freshRows];
+        STATE.analyzerRows = [...STATE.analyzerRows.filter(x => !acctList.includes(x.account)), ...freshRows];
       } else {
         STATE.analyzerRows = freshRows;
       }
@@ -3906,7 +3938,7 @@ async function runAnalyzerScan(mergeExisting = false) {
       if (rl.length) showRateLimitPopup(rl, 'analyzer');
       else if (!mergeExisting) hideRateLimitPopup();
       else {
-        STATE.rateLimitAlertItems = STATE.rateLimitAlertItems.filter(x => x.account !== acct);
+        STATE.rateLimitAlertItems = STATE.rateLimitAlertItems.filter(x => !acctList.includes(x.account));
         if (!STATE.rateLimitAlertItems.length) hideRateLimitPopup();
         else renderRateLimitPopup();
       }
@@ -4217,19 +4249,20 @@ async function applyAnalyzerSelected() {
 }
 
 async function runPusherScan(mergeExisting = false) {
-  const acct = document.getElementById('anaAccountFilter').value;
+  const acctList = AcctMulti.list('anaAccountFilter');
+  const acct = acctList.includes('ALL') ? 'ALL' : acctList.join(' + ');
   await withBusyAction('pusher_scan', 'Scanning Ad Sets for Ad Pusher...', `Checking live ad counts & unused Drive creatives on ${acct === 'ALL' ? 'all available accounts' : acct}.`, 'btnPusherScan', async () => {
     try {
       const res = await api('/api/pusher/scan', {
         method: 'POST',
         body: JSON.stringify({
-          accounts: [acct],
+          accounts: acctList,
           targetLiveAds: Number(document.getElementById('pusherTargetAds').value) || 6
         })
       });
       const freshRows = (res.rows || []).map(r => ({ ...r, selected: r.canPush, resultMsg: '' }));
       if (mergeExisting && acct !== 'ALL') {
-        STATE.pusherRows = [...STATE.pusherRows.filter(x => x.account !== acct), ...freshRows];
+        STATE.pusherRows = [...STATE.pusherRows.filter(x => !acctList.includes(x.account)), ...freshRows];
       } else {
         STATE.pusherRows = freshRows;
       }
@@ -4237,7 +4270,7 @@ async function runPusherScan(mergeExisting = false) {
       if (rl.length) showRateLimitPopup(rl, 'pusher');
       else if (!mergeExisting) hideRateLimitPopup();
       else {
-        STATE.rateLimitAlertItems = STATE.rateLimitAlertItems.filter(x => x.account !== acct);
+        STATE.rateLimitAlertItems = STATE.rateLimitAlertItems.filter(x => !acctList.includes(x.account));
         if (!STATE.rateLimitAlertItems.length) hideRateLimitPopup();
         else renderRateLimitPopup();
       }
@@ -5353,7 +5386,7 @@ function renderLocationsView() {
     <div class="rounded-xl border border-slate-200 p-3 text-xs flex items-start justify-between gap-2">
       <div class="min-w-0">
         <p class="font-bold text-slate-900">${esc(l.name)}${l.verified ? ' <span class="text-[10px] font-bold text-emerald-700">✓ Verified</span>' : ''}</p>
-        <p class="text-[11px] text-slate-500 truncate">${(() => { const z = (l.geoItems || []).filter(g => g.type === 'zip').length; return z ? `<span class="font-bold text-emerald-700">${z} pin code${z === 1 ? '' : 's'}</span> · ` : ''; })()}${esc(l.placesText)} (${l.radiusKm || 40}km)</p>
+        <p class="text-[11px] text-slate-500 truncate">${(() => { const z = (l.geoItems || []).filter(g => g.type === 'zip').length; return z ? `<span class="font-bold text-emerald-700">${z} pin code${z === 1 ? '' : 's'}</span> · ` : ''; })()}${(l.excludeGeoItems || []).length ? `<span class="font-bold text-rose-700">−${l.excludeGeoItems.length} excluded</span> · ` : ''}${esc(l.placesText)} (${l.radiusKm || 40}km)</p>
       </div>
       <div class="flex items-center gap-1 shrink-0">
         ${!l.builtIn ? `<button type="button" onclick="editCustomLocation('${esc(l.id)}')" class="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-blue-50 text-[#1877F2] font-semibold">Edit</button>` : ''}
@@ -5370,6 +5403,25 @@ function renderPickedGeoItems() {
   ).join('') + (STATE.locPickedGeoItems.length > 1 ? ` <button type="button" onclick="STATE.locPickedGeoItems=[];renderPickedGeoItems()" class="text-[11px] text-rose-600 font-semibold">Clear all</button>` : '');
 }
 
+function setLocPickMode(mode) {
+  STATE.locPickMode = mode === 'exclude' ? 'exclude' : 'include';
+  const inc = document.getElementById('locModeInc');
+  const exc = document.getElementById('locModeExc');
+  if (inc) inc.className = `px-2 py-0.5 rounded-lg font-bold ${STATE.locPickMode === 'include' ? 'bg-emerald-600 text-white' : 'bg-white border border-emerald-300 text-emerald-700'}`;
+  if (exc) exc.className = `px-2 py-0.5 rounded-lg font-bold ${STATE.locPickMode === 'exclude' ? 'bg-rose-600 text-white' : 'bg-white border border-rose-300 text-rose-700'}`;
+}
+
+function renderExcludedGeoItems() {
+  const list = STATE.locExcludeItems || [];
+  const cnt = document.getElementById('locExcludedCount');
+  if (cnt) cnt.textContent = list.length;
+  const box = document.getElementById('locExcludedList');
+  if (!box) return;
+  box.innerHTML = list.map((g, i) =>
+    `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 text-[11px] font-semibold">− ${esc(g.name)} <button type="button" onclick="STATE.locExcludeItems.splice(${i},1);renderExcludedGeoItems()" class="hover:text-slate-900">✕</button></span>`
+  ).join('') + (list.length > 1 ? ` <button type="button" onclick="STATE.locExcludeItems=[];renderExcludedGeoItems()" class="text-[11px] text-rose-600 font-semibold">Clear all</button>` : '');
+}
+
 function removePickedGeoItem(idx) {
   STATE.locPickedGeoItems.splice(idx, 1);
   renderPickedGeoItems();
@@ -5380,6 +5432,8 @@ function editCustomLocation(id) {
   if (!loc) return;
   STATE.editingLocationId = loc.id;
   STATE.locPickedGeoItems = Array.isArray(loc.geoItems) ? loc.geoItems.slice() : [];
+  STATE.locExcludeItems = Array.isArray(loc.excludeGeoItems) ? loc.excludeGeoItems.slice() : [];
+  renderExcludedGeoItems();
   document.getElementById('locFormTitle').textContent = `Edit Location: ${loc.name}`;
   document.getElementById('btnCancelLocEdit').classList.remove('hidden');
   document.getElementById('locNameInput').value = loc.name || '';
@@ -5391,6 +5445,9 @@ function editCustomLocation(id) {
 function resetLocationForm() {
   STATE.editingLocationId = null;
   STATE.locPickedGeoItems = [];
+  STATE.locExcludeItems = [];
+  renderExcludedGeoItems();
+  setLocPickMode('include');
   document.getElementById('locFormTitle').textContent = 'Create Location / Cluster';
   document.getElementById('btnCancelLocEdit').classList.add('hidden');
   document.getElementById('locNameInput').value = '';
@@ -5427,14 +5484,17 @@ async function lookupPinCodes() {
 function addAllFoundPins() {
   const list = STATE.locPinFound || [];
   let added = 0;
+  const toExc = STATE.locPickMode === 'exclude';
+  const target = toExc ? STATE.locExcludeItems : STATE.locPickedGeoItems;
   list.forEach(p => {
-    if (!STATE.locPickedGeoItems.some(x => x.key === p.key)) {
-      STATE.locPickedGeoItems.push(p);
+    if (!target.some(x => x.key === p.key)) {
+      target.push(p);
       added++;
     }
   });
   renderPickedGeoItems();
-  showToast(`Added ${added} pin code(s) to the stack.`, 'success');
+  renderExcludedGeoItems();
+  showToast(`Added ${added} pin code(s) to ${toExc ? 'EXCLUDE' : 'include'}.`, 'success');
 }
 
 // Meta rejects an ad set where a pin code sits inside a picked city/state — warn before saving
@@ -5464,10 +5524,14 @@ async function searchMetaLocations() {
 }
 
 function pickGeoLocation(item) {
-  if (item && item.key && !STATE.locPickedGeoItems.some(x => x.key === item.key)) {
-    STATE.locPickedGeoItems.push(item);
-  }
+  const toExc = STATE.locPickMode === 'exclude';
+  const target = toExc ? STATE.locExcludeItems : STATE.locPickedGeoItems;
+  const other = toExc ? STATE.locPickedGeoItems : STATE.locExcludeItems;
+  if (item && item.key && !target.some(x => x.key === item.key)) target.push(item);
+  const j = other.findIndex(x => item && x.key === item.key);
+  if (j >= 0) other.splice(j, 1);
   renderPickedGeoItems();
+  renderExcludedGeoItems();
 }
 
 async function saveCustomLocation() {
@@ -5483,6 +5547,7 @@ async function saveCustomLocation() {
           id: STATE.editingLocationId,
           name,
           geoItems: STATE.locPickedGeoItems,
+          excludeGeoItems: STATE.locExcludeItems || [],
           placesText: document.getElementById('locPlacesTextInput').value.trim(),
           radiusKm: Number(document.getElementById('locRadiusInput').value) || 40
         })
@@ -6206,11 +6271,12 @@ function renderAslAdSets() {
 }
 
 async function loadExistingCampaignsForAdsetLaunch() {
-  const acct = document.getElementById('aslAccountFilter').value || 'ALL';
+  const acctList = AcctMulti.list('aslAccountFilter');
+  const acct = acctList.includes('ALL') ? 'ALL' : acctList.join(' + ');
   const includePaused = !!document.getElementById('aslIncludePaused')?.checked;
   await withBusyAction('asl_load', 'Loading Existing Campaigns...', `Fetching campaigns & targeting templates for ${acct === 'ALL' ? 'all 8 accounts' : acct}...`, 'btnAslLoadCamps', async () => {
     try {
-      const d = await api('/api/campaigns/existing', { method: 'POST', body: JSON.stringify({ accounts: [acct], includePaused }) });
+      const d = await api('/api/campaigns/existing', { method: 'POST', body: JSON.stringify({ accounts: acctList, includePaused }) });
       STATE.aslCampaigns = (d.campaigns || []).map(c => ({ ...c, resultMsg: '' }));
       STATE.aslSelectedIds.clear();
       const states = Array.from(new Set(STATE.aslCampaigns.map(c => c.state || 'Unmapped'))).sort();
@@ -6228,7 +6294,7 @@ function getFilteredAslCampaigns() {
   const st = document.getElementById('aslStateFilter')?.value || 'ALL';
   const q = document.getElementById('aslSearch')?.value || '';
   return (STATE.aslCampaigns || []).filter(c => {
-    if (acct !== 'ALL' && c.account !== acct) return false;
+    if (!AcctMulti.has('aslAccountFilter', c.account)) return false;
     if (st !== 'ALL' && (c.state || 'Unmapped') !== st) return false;
     if (q && !matchesMultiSearch(q, [c.account, c.state, c.campaignName, c.campaignId, c.sampleAdsetName])) return false;
     return true;
@@ -6422,8 +6488,16 @@ async function launchAdSetsIntoSelectedCampaigns() {
   const template = {
     product: document.getElementById('aslProduct').value,
     inheritTargeting: !!document.getElementById('aslInheritTargeting')?.checked,
-    state: document.getElementById('aslState')?.value || 'APTS',
-    excludeState: (document.getElementById('aslExcludeState')?.value || '').trim(),
+    ...(() => {
+      // Saved location + picked places; when inheriting, included places replace the copied location
+      const gv = window.GeoPicker ? GeoPicker.value('aslGeoPicker') : { includeExtra: '', excludeExtra: '', includeOnly: false };
+      const saved = document.getElementById('aslState')?.value || 'APTS';
+      return {
+        state: gv.includeExtra ? (gv.includeOnly ? gv.includeExtra : `${saved}||${gv.includeExtra}`) : saved,
+        overrideState: gv.includeExtra || '',
+        excludeState: [(document.getElementById('aslExcludeState')?.value || '').trim(), gv.excludeExtra].filter(Boolean).join('||')
+      };
+    })(),
     ig: document.getElementById('aslIG')?.value || 'Broad (No IG)',
     budget: defBudget,
     bidStrategy: strat,
@@ -6535,7 +6609,8 @@ function setTopAdsLever(lever) {
 }
 
 async function runTopAdsScan() {
-  const acct = document.getElementById('topAdsAccountFilter').value || 'ALL';
+  const acctList = AcctMulti.list('topAdsAccountFilter');
+  const acct = acctList.includes('ALL') ? 'ALL' : acctList.join(' + ');
   const maxCpt = parseFloat(document.getElementById('topAdsMaxCpt').value) || 250;
   const dateFrom = document.getElementById('topAdsDateFrom').value || '';
   const dateTo = document.getElementById('topAdsDateTo').value || '';
@@ -6543,7 +6618,7 @@ async function runTopAdsScan() {
     try {
       const d = await api('/api/top-ads/scan', {
         method: 'POST',
-        body: JSON.stringify({ accounts: [acct], dateFrom, dateTo, maxCpt })
+        body: JSON.stringify({ accounts: acctList, dateFrom, dateTo, maxCpt })
       });
       STATE.topAdsData = d;
       STATE.topAdsSelectedUids.clear();
@@ -7221,7 +7296,7 @@ function renderTopAdSetsDeployCampaigns() {
   const maxCap = Math.max(1, Math.min(20, parseInt(document.getElementById('topAdSetsMaxPerCamp')?.value || '10', 10) || 10));
   const ignoreLock = !!document.getElementById('topAdSetsIgnoreLangLock')?.checked;
   const list = ctx.campaigns.filter(c => {
-    if (acct !== 'ALL' && c.account !== acct) return false;
+    if (!AcctMulti.has('topAdSetsTgtAcctFilter', c.account)) return false;
     if (q && !matchesMultiSearch(q, [c.account, c.state, c.campaignName, c.campaignId])) return false;
     return true;
   });
@@ -7291,13 +7366,14 @@ async function confirmTopAdSetsDeployExecution() {
 // MODE 6: CLEANUP & TOOLS (GEO EXPANSION OFF + DELETE OLDEST PAUSED ADS)
 // ══════════════════════════════════════════════════════════════════════════════
 async function scanGeoExpansionAdsets() {
-  const acct = document.getElementById('geoCleanupAccountFilter')?.value || 'ALL';
+  const acctList = AcctMulti.list('geoCleanupAccountFilter');
+  const acct = acctList.includes('ALL') ? 'ALL' : acctList.join(' + ');
   const includePaused = !!document.getElementById('geoCleanupIncludePaused')?.checked;
   await withBusyAction('geo_scan', 'Scanning Location Expansion...', `Checking "Reach more people likely to respond" across ${acct}...`, 'btnScanGeoExp', async () => {
     try {
       const res = await api('/api/tools/geo-expansion/scan', {
         method: 'POST',
-        body: JSON.stringify({ accounts: [acct], includePaused })
+        body: JSON.stringify({ accounts: acctList, includePaused })
       });
       STATE.geoCleanupRows = (res.rows || []).map(r => ({ ...r, selected: r.geoState === 'ON', resultMsg: '' }));
       renderGeoCleanupTable();
