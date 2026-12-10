@@ -1076,6 +1076,7 @@
               <span id="anaMatchCount" class="text-[11px] font-semibold text-slate-500"></span>
             </div>
             <div class="flex flex-wrap items-center gap-2">
+              <button onclick="openPushResults()" class="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-semibold hover:bg-indigo-100" title="How the ad sets made by Relaunch, New Root, Top Ads and Top Ad Sets are doing">📈 Push Results</button>
               <button onclick="setAnalyzerAllSuggested()" class="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 font-semibold hover:bg-emerald-100">Use All Suggestions</button>
               <button onclick="setAnalyzerAllKeep()" class="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 font-semibold hover:bg-slate-200">Reset All to Keep</button>
             </div>
@@ -1301,6 +1302,7 @@
           </div>
         </div>
 
+        <div id="topAdsResumeBanner" class="hidden space-y-2"></div>
         <div id="topAdsStatusBanner" class="hidden rounded-2xl border p-4 text-xs shadow-sm space-y-2"></div>
 
         <!-- LEVER 1: EXISTING AD SET TOP ADS & PAUSED RELAUNCH -->
@@ -2438,6 +2440,32 @@
   </div>
 
   <!-- DEPLOY TOP AD SETS (LEVEL 2 & LEVEL 3) INTO TARGET CAMPAIGNS (MAX 10 CAP) -->
+  <div id="modalPushResults" class="hidden fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+    <div class="w-full max-w-5xl max-h-[94vh] overflow-y-auto thin-scroll bg-white rounded-2xl shadow-2xl border border-slate-200 p-5 space-y-3 text-xs">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 class="text-sm font-bold text-slate-900">📈 Push Results</h3>
+          <p class="text-[11px] text-slate-500">Spend, real sales and CPT of every new ad set made by Relaunch, New Root, Top Ads and Top Ad Sets — from the push until now.</p>
+        </div>
+        <div class="flex items-center gap-2">
+          <select id="pushResultsDays" onchange="loadPushResults()" class="rounded-lg border border-slate-300 px-2 py-1 font-semibold">
+            <option value="1">Last 24 hours</option><option value="3" selected>Last 3 days</option><option value="7">Last 7 days</option><option value="14">Last 14 days</option><option value="30">Last 30 days</option>
+          </select>
+          <label class="inline-flex items-center gap-1">Good CPT ≤ ₹<input id="pushResultsGoodCpt" type="number" value="250" min="0" step="10" oninput="renderPushResults()" class="w-16 rounded border border-slate-300 px-1 py-0.5 text-center font-bold"></label>
+          <button onclick="loadPushResults()" class="px-2.5 py-1 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-700">Refresh</button>
+          <button onclick="closeModal('modalPushResults')" class="px-2 py-1 rounded-lg bg-slate-100 text-slate-600 font-bold hover:bg-slate-200">✕</button>
+        </div>
+      </div>
+      <div id="pushResultsSummary" class="grid grid-cols-2 sm:grid-cols-4 gap-2"></div>
+      <div class="flex flex-wrap items-center gap-2">
+        <select id="pushResultsKind" onchange="renderPushResults()" class="rounded-lg border border-slate-300 px-2 py-1"><option value="">All push types</option></select>
+        <select id="pushResultsAcct" onchange="renderPushResults()" class="rounded-lg border border-slate-300 px-2 py-1"><option value="">All accounts</option></select>
+        <input id="pushResultsSearch" type="text" oninput="renderPushResults()" placeholder="Search name / root / language..." class="flex-1 min-w-[160px] rounded-lg border border-slate-300 px-2 py-1">
+      </div>
+      <div id="pushResultsTable" class="border border-slate-200 rounded-xl overflow-x-auto"></div>
+    </div>
+  </div>
+
   <div id="modalTopAdSetsDeploy" class="hidden fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
     <div class="w-full max-w-3xl max-h-[94vh] overflow-y-auto thin-scroll bg-white rounded-2xl shadow-2xl border border-slate-200 p-5 space-y-3 text-xs">
       <div class="flex items-center justify-between">
@@ -2493,6 +2521,9 @@
       </div>
     </div>
   </div>
+
+  <!-- Live account queue (Relaunch / Top Ads / Top Ad Sets): one row per account -->
+  <div id="queuePanel" class="hidden fixed bottom-4 right-4 z-40 w-72 max-h-[70vh] overflow-y-auto thin-scroll space-y-2"></div>
 
   <script src="/acct-multi.js"></script>
   <script src="/loc-multi.js"></script>

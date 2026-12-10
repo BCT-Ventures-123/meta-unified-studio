@@ -175,8 +175,12 @@ const {
   launchTopAdsIntoTargets,
   fetchExistingCampaigns,
   launchAdSetsIntoCampaigns,
-  launchTopAdSetsIntoCampaigns
+  launchTopAdSetsIntoCampaigns,
+  listTopAdsCheckpoints,
+  getTopAdsCheckpoint,
+  clearTopAdsCheckpoint
 } = require('./lib/top_ads');
+const { getPushResults } = require('./lib/push_results');
 
 const PORT = process.env.PORT || 3000;
 const HOST = process.env.HOST || undefined;
@@ -2319,6 +2323,51 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // ── Push results: spend / real sales / CPT of ad sets made by Relaunch, New Root, Top Ads, Top Ad Sets ──
+    if (req.method === 'GET' && pathname === '/api/push-results') {
+      const days = parseInt(reqUrl.searchParams.get('days') || '7', 10) || 7;
+      return sendJson(res, 200, { ok: true, ...(await getPushResults({ days })) });
+    }
+
+    // ── Unfinished Top Ads / Top Ad Sets pushes (after a restart or stop): list, continue, dismiss ──
+    if (req.method === 'GET' && pathname === '/api/top-ads/checkpoints') {
+      return sendJson(res, 200, { ok: true, checkpoints: listTopAdsCheckpoints() });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/top-ads/checkpoints/clear') {
+      const body = await readJsonBody(req);
+      if (body.id) clearTopAdsCheckpoint(String(body.id));
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/top-ads/resume') {
+      const body = await readJsonBody(req);
+      const cp = getTopAdsCheckpoint(String(body.id || ''));
+      if (!cp) return sendJson(res, 404, { ok: false, error: 'This unfinished push was not found (already finished or dismissed).' });
+      if (cp.running) return sendJson(res, 409, { ok: false, error: 'This push is already running.' });
+      const p = cp.params || {};
+      const isSets = cp.kind === 'top_adsets';
+      const list = isSets ? (p.targetCampaigns || []) : (p.targets || []);
+      const accts = Array.from(new Set(list.map(t => String(t.account || '').toUpperCase()).filter(Boolean)));
+      const job = registerJob({ owner: session.username, task: isSets ? 'Resume Top Ad Sets Push' : 'Resume Top Ads Launch', accounts: accts });
+      const left = cp.total - (cp.doneKeys || []).length;
+      sendJson(res, 202, { ok: true, started: true, resumed: true, jobId: job.jobId, remaining: left });
+      const common = {
+        userName: session.displayName,
+        jobId: job.jobId,
+        resumeId: cp.id,
+        onProgress: msg => {
+          broadcast('log', { jobId: job.jobId, owner: session.username, type: 'info', msg });
+          broadcast('top_ads_progress', { jobId: job.jobId, owner: session.username, msg });
+        }
+      };
+      (isSets ? launchTopAdSetsIntoCampaigns({ ...p, ...common }) : launchTopAdsIntoTargets({ ...p, ...common }))
+        .then(resData => broadcast('top_ads_done', { ...resData, jobId: job.jobId, owner: session.username }))
+        .catch(err => broadcast('top_ads_done', { ok: false, jobId: job.jobId, owner: session.username, error: err.message }))
+        .finally(() => finishJob(job.jobId));
+      return;
+    }
+
     if (req.method === 'GET' && pathname === '/api/analyzer/checkpoint') {
       return sendJson(res, 200, { ok: true, checkpoint: loadRelaunchCheckpoint() });
     }
@@ -2333,8 +2382,8 @@ const server = http.createServer(async (req, res) => {
       if (!cp || cp.completed || !Array.isArray(cp.items) || !cp.items.length) {
         return sendJson(res, 400, { ok: false, error: 'No pending Analyzer Relaunch checkpoint found.' });
       }
-      const doneSet = new Set(Array.isArray(cp.completedAdsetIds) ? cp.completedAdsetIds.map(String) : []);
-      const remaining = cp.items.filter(i => !doneSet.has(String(i.adsetId)));
+      const doneSet = new Set(Array.isArray(cp.completedUids) ? cp.completedUids.map(String) : []);
+      const remaining = cp.items.filter(i => !doneSet.has(String(i.uid)));
       if (!remaining.length) {
         clearRelaunchCheckpoint();
         return sendJson(res, 400, { ok: false, error: 'All Analyzer Relaunch items are already complete.' });

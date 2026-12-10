@@ -506,6 +506,7 @@ function connectSSE() {
     setTimeout(hideLiveBanner, 1200);
     loadRulesState();
     loadAnalyzerCheckpoint().catch(() => {});
+    loadTopAdsCheckpoints().catch(() => {});
     refreshTeamStatusQuiet();
   });
 
@@ -544,6 +545,7 @@ function connectSSE() {
     setTimeout(hideLiveBanner, 1200);
     loadRulesState();
     loadAnalyzerCheckpoint().catch(() => {});
+    loadTopAdsCheckpoints().catch(() => {});
     refreshTeamStatusQuiet();
   });
 
@@ -574,6 +576,15 @@ function connectSSE() {
     refreshTeamStatusQuiet();
   });
 
+  es.addEventListener('queue_status', e => {
+    const d = JSON.parse(e.data || '{}');
+    if (!d.jobId) return;
+    STATE.queues = STATE.queues || {};
+    STATE.queues[d.jobId] = { ...d, seenAt: Date.now() };
+    if (d.finished) setTimeout(() => { if (STATE.queues[d.jobId] && STATE.queues[d.jobId].finished) { delete STATE.queues[d.jobId]; renderQueuePanel(); } }, 30000);
+    renderQueuePanel();
+  });
+
   es.addEventListener('top_ads_progress', e => {
     const d = JSON.parse(e.data || '{}');
     if (STATE.activeTopAdsJobId && d.jobId && d.jobId !== STATE.activeTopAdsJobId) return;
@@ -593,6 +604,7 @@ function connectSSE() {
     if (!d.ok && d.error) showToast(`Top Ads Launch failed: ${d.error}`, 'error');
     else if (list.length) showToast(`Top Ads: ${okCount}/${list.length} target(s) completed`, okCount === list.length ? 'success' : 'error');
     setTimeout(hideLiveBanner, 1200);
+    loadTopAdsCheckpoints().catch(() => {});
     refreshTeamStatusQuiet();
   });
 
@@ -898,7 +910,7 @@ function switchMode(mode) {
     }
   });
   if (mode === 'panel') renderPanelTable();
-  if (mode === 'analyzer') loadAnalyzerCheckpoint().catch(() => {});
+  if (mode === 'analyzer') { loadAnalyzerCheckpoint().catch(() => {}); loadTopAdsCheckpoints().catch(() => {}); }
   if (mode === 'topads') initTopAdsDefaults();
   if (mode === 'logs' && typeof initActivityLogsView === 'function') initActivityLogsView();
   if (mode === 'pin' && typeof initPinCampaignsView === 'function') initPinCampaignsView();
@@ -4095,8 +4107,8 @@ function renderAnalyzerCheckpointBanner() {
   if (!el) return;
   const cp = STATE.analyzerCheckpoint;
   const total = cp && Array.isArray(cp.items) ? cp.items.length : 0;
-  const doneSet = new Set((cp && Array.isArray(cp.completedAdsetIds)) ? cp.completedAdsetIds.map(String) : []);
-  const remaining = cp && !cp.completed ? cp.items.filter(i => !doneSet.has(String(i.adsetId))).length : 0;
+  const doneSet = new Set((cp && Array.isArray(cp.completedUids)) ? cp.completedUids.map(String) : []);
+  const remaining = cp && !cp.completed ? cp.items.filter(i => !doneSet.has(String(i.uid))).length : 0;
   if (!cp || cp.completed || remaining <= 0) {
     el.classList.add('hidden');
     el.innerHTML = '';
@@ -4112,6 +4124,100 @@ function renderAnalyzerCheckpointBanner() {
       <button type="button" onclick="resumeAnalyzerCheckpoint()" class="px-3 py-1 rounded-lg bg-amber-600 text-white font-bold hover:bg-amber-700 shadow-sm">Continue Relaunch (${remaining})</button>
       <button type="button" onclick="dismissAnalyzerCheckpoint()" class="px-2.5 py-1 rounded-lg bg-white border border-amber-300 text-amber-800 font-semibold hover:bg-amber-100">Dismiss</button>
     </div>`;
+}
+
+// ── Live account queue panel ──
+const QUEUE_STATE_STYLE = {
+  queued:  { icon: '⏳', label: 'queued',  cls: 'text-slate-500' },
+  working: { icon: '▶',  label: 'working', cls: 'text-blue-700 font-bold' },
+  parked:  { icon: '⏸',  label: 'parked',  cls: 'text-amber-700 font-semibold' },
+  waiting: { icon: '⏳', label: 'waiting', cls: 'text-amber-700' },
+  done:    { icon: '✓',  label: 'done',    cls: 'text-emerald-700 font-semibold' },
+  stopped: { icon: '■',  label: 'stopped', cls: 'text-slate-500' },
+  gaveup:  { icon: '✗',  label: 'gave up', cls: 'text-rose-700 font-semibold' }
+};
+
+function renderQueuePanel() {
+  const el = document.getElementById('queuePanel');
+  if (!el) return;
+  const qs = Object.values(STATE.queues || {});
+  if (!qs.length) { el.classList.add('hidden'); el.innerHTML = ''; clearInterval(STATE.queueTicker); STATE.queueTicker = null; return; }
+  el.classList.remove('hidden');
+  const now = Date.now();
+  el.innerHTML = qs.map(q => {
+    const doneAccts = q.accounts.filter(r => r.state === 'done').length;
+    return `<div class="rounded-xl border border-slate-200 bg-white/95 dark:bg-slate-900/95 shadow-lg backdrop-blur p-2.5 text-[11px]">
+      <div class="flex items-center justify-between gap-2 mb-1.5">
+        <div class="font-bold text-slate-800 truncate">${esc(q.task)}${q.holder ? ` <span class="font-normal text-slate-500">· ${esc(q.holder)}</span>` : ''}</div>
+        <div class="text-slate-500 shrink-0">${q.finished ? 'finished' : `${doneAccts}/${q.accounts.length}`}</div>
+      </div>
+      ${q.accounts.map(r => {
+        const st = QUEUE_STATE_STYLE[r.state] || QUEUE_STATE_STYLE.queued;
+        const secs = r.retryAt ? Math.max(0, Math.round((r.retryAt - now) / 1000)) : 0;
+        const extra = r.state === 'parked' && secs ? `back in ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`
+          : r.state === 'waiting' ? esc(r.note || '') : (r.note ? esc(r.note) : '');
+        const pct = r.total ? Math.round(100 * r.done / r.total) : 0;
+        return `<div class="py-0.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="${st.cls}">${st.icon} ${esc(r.name)} <span class="font-normal">${st.label}</span></span>
+            <span class="text-slate-500">${r.done}/${r.total}</span>
+          </div>
+          ${extra ? `<div class="text-[10px] text-slate-500 truncate pl-4" title="${extra}">${extra}</div>` : ''}
+          <div class="h-1 rounded bg-slate-100 overflow-hidden ml-4"><div class="h-1 ${r.state === 'parked' ? 'bg-amber-400' : r.state === 'gaveup' ? 'bg-rose-400' : 'bg-emerald-500'}" style="width:${pct}%"></div></div>
+        </div>`;
+      }).join('')}
+    </div>`;
+  }).join('');
+  // tick the "back in m:ss" countdown while something is parked
+  const anyParked = qs.some(q => q.accounts.some(r => r.state === 'parked' && r.retryAt > now));
+  if (anyParked && !STATE.queueTicker) STATE.queueTicker = setInterval(renderQueuePanel, 1000);
+  if (!anyParked && STATE.queueTicker) { clearInterval(STATE.queueTicker); STATE.queueTicker = null; }
+}
+
+// ── Unfinished Top Ads / Top Ad Sets pushes (server restarted or job stopped) ──
+async function loadTopAdsCheckpoints() {
+  try {
+    const res = await api('/api/top-ads/checkpoints');
+    STATE.topAdsCheckpoints = (res && res.checkpoints) || [];
+    renderTopAdsCheckpoints();
+  } catch {}
+}
+
+function renderTopAdsCheckpoints() {
+  const el = document.getElementById('topAdsResumeBanner');
+  if (!el) return;
+  const list = (STATE.topAdsCheckpoints || []).filter(cp => !cp.running);
+  if (!list.length) { el.classList.add('hidden'); el.innerHTML = ''; return; }
+  el.classList.remove('hidden');
+  el.innerHTML = list.map(cp => {
+    const left = cp.total - cp.done;
+    const when = cp.updatedAt ? new Date(cp.updatedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+    return `<div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs">
+      <div><strong class="text-amber-900">⏸ Unfinished ${esc(cp.label || 'Top Ads push')}</strong>
+        <span class="text-amber-800 ml-1">${cp.done}/${cp.total} done · <strong>${left}</strong> left · by ${esc(cp.userName || '')}${when ? ` · last progress ${esc(when)}` : ''}</span></div>
+      <div class="flex items-center gap-2">
+        <button type="button" onclick="resumeTopAdsCheckpoint('${esc(cp.id)}')" class="px-3 py-1 rounded-lg bg-amber-600 text-white font-bold hover:bg-amber-700 shadow-sm">Continue (${left})</button>
+        <button type="button" onclick="dismissTopAdsCheckpoint('${esc(cp.id)}')" class="px-2.5 py-1 rounded-lg bg-white border border-amber-300 text-amber-800 font-semibold hover:bg-amber-100">Dismiss</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+async function resumeTopAdsCheckpoint(id) {
+  try {
+    const res = await api('/api/top-ads/resume', { method: 'POST', body: JSON.stringify({ id }) });
+    STATE.activeTopAdsJobId = res.jobId || null;
+    STATE.topAdsCheckpoints = (STATE.topAdsCheckpoints || []).map(cp => cp.id === id ? { ...cp, running: true } : cp);
+    renderTopAdsCheckpoints();
+    showLiveBanner(15, `Continuing unfinished push (${res.remaining || ''} left)...`);
+    renderApplyBannerProgress('topAdsStatusBanner', `Continuing unfinished push — ${res.remaining || ''} target(s) left...`);
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+async function dismissTopAdsCheckpoint(id) {
+  await api('/api/top-ads/checkpoints/clear', { method: 'POST', body: JSON.stringify({ id }) }).catch(() => {});
+  STATE.topAdsCheckpoints = (STATE.topAdsCheckpoints || []).filter(cp => cp.id !== id);
+  renderTopAdsCheckpoints();
 }
 
 async function resumeAnalyzerCheckpoint() {
@@ -6009,6 +6115,73 @@ function hideErrorBanner() {
 
 function closeModal(id) {
   document.getElementById(id).classList.add('hidden');
+}
+
+// ── Push Results: how the ad sets made by pushes are doing ──
+async function openPushResults() {
+  document.getElementById('modalPushResults').classList.remove('hidden');
+  await loadPushResults();
+}
+
+async function loadPushResults() {
+  const days = document.getElementById('pushResultsDays')?.value || '3';
+  const tbl = document.getElementById('pushResultsTable');
+  if (tbl) tbl.innerHTML = '<div class="p-4 text-slate-500">Reading spend &amp; sales from Meta...</div>';
+  try {
+    const d = await api(`/api/push-results?days=${encodeURIComponent(days)}`);
+    STATE.pushResults = d;
+    const fill = (id, vals, all) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      const cur = el.value;
+      el.innerHTML = `<option value="">${all}</option>` + vals.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join('');
+      if (vals.includes(cur)) el.value = cur;
+    };
+    fill('pushResultsKind', Array.from(new Set((d.rows || []).map(r => r.kind))).sort(), 'All push types');
+    fill('pushResultsAcct', Array.from(new Set((d.rows || []).map(r => r.account))).sort(), 'All accounts');
+    renderPushResults();
+  } catch (e) {
+    if (tbl) tbl.innerHTML = `<div class="p-4 text-rose-600">${esc(e.message)}</div>`;
+  }
+}
+
+function renderPushResults() {
+  const d = STATE.pushResults;
+  const tbl = document.getElementById('pushResultsTable');
+  const sum = document.getElementById('pushResultsSummary');
+  if (!d || !tbl) return;
+  const good = parseFloat(document.getElementById('pushResultsGoodCpt')?.value || '250') || 250;
+  const kind = document.getElementById('pushResultsKind')?.value || '';
+  const acct = document.getElementById('pushResultsAcct')?.value || '';
+  const terms = String(document.getElementById('pushResultsSearch')?.value || '').toLowerCase().split(',').map(t => t.trim()).filter(Boolean);
+  const rows = (d.rows || []).filter(r => (!kind || r.kind === kind) && (!acct || r.account === acct)
+    && (!terms.length || terms.some(t => `${r.name} ${r.offer} ${r.lang} ${r.campaignName}`.toLowerCase().includes(t))));
+  const tot = rows.reduce((a, r) => { a.spend += r.spend; a.sales += r.sales; if (r.sales > 0) a.withSale++; if (r.cpt && r.cpt <= good) a.good++; return a; }, { spend: 0, sales: 0, withSale: 0, good: 0 });
+  const card = (label, val, cls = 'text-slate-900') => `<div class="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2"><div class="text-[10px] uppercase text-slate-500 font-semibold">${label}</div><div class="text-base font-bold ${cls}">${val}</div></div>`;
+  if (sum) sum.innerHTML = card('Ad sets pushed', rows.length)
+    + card('Spend · Sales', `₹${tot.spend.toLocaleString('en-IN')} · ${tot.sales}`)
+    + card('Overall CPT', tot.sales ? `₹${Math.round(tot.spend / tot.sales)}` : '—', tot.sales && tot.spend / tot.sales <= good ? 'text-emerald-700' : 'text-rose-700')
+    + card('Got a sale · Good CPT', `${tot.withSale}/${rows.length} · ${tot.good}`, 'text-indigo-700');
+  if (!rows.length) { tbl.innerHTML = '<div class="p-4 text-slate-500">No pushed ad sets in this period yet. New ad sets are recorded from now on.</div>'; return; }
+  const sorted = rows.slice().sort((a, b) => (Date.parse(b.at) - Date.parse(a.at)));
+  tbl.innerHTML = `<table class="w-full text-[11px]">
+    <thead class="bg-slate-50 text-slate-500 uppercase text-[10px]"><tr>
+      <th class="p-1.5 text-left">Ad set</th><th class="p-1.5 text-left">Type</th><th class="p-1.5">Acct</th><th class="p-1.5">Age</th>
+      <th class="p-1.5 text-right">Spend</th><th class="p-1.5 text-right">Sales</th><th class="p-1.5 text-right">CPT</th><th class="p-1.5">Status</th></tr></thead>
+    <tbody class="divide-y divide-slate-100">${sorted.map(r => {
+      const cptCls = r.cpt == null ? (r.spend > good ? 'text-rose-600 font-semibold' : 'text-slate-400') : r.cpt <= good ? 'text-emerald-700 font-bold' : 'text-rose-600 font-semibold';
+      const age = r.hours < 48 ? `${r.hours}h` : `${Math.round(r.hours / 24)}d`;
+      return `<tr>
+        <td class="p-1.5 max-w-[280px]"><div class="font-semibold text-slate-800 truncate" title="${esc(r.name)}">${esc(r.name)}</div><div class="text-[10px] text-slate-500 truncate" title="${esc(r.campaignName)}">${esc(r.campaignName)}${r.source ? ` · from ${esc(r.source)}` : ''}</div></td>
+        <td class="p-1.5">${esc(r.kind)}</td>
+        <td class="p-1.5 text-center">${esc(r.account)}</td>
+        <td class="p-1.5 text-center">${age}</td>
+        <td class="p-1.5 text-right">₹${r.spend.toLocaleString('en-IN')}</td>
+        <td class="p-1.5 text-right">${r.sales}</td>
+        <td class="p-1.5 text-right ${cptCls}">${r.cpt == null ? (r.spend ? 'no sale' : '—') : `₹${r.cpt}`}</td>
+        <td class="p-1.5 text-center text-[10px] ${r.error ? 'text-rose-600' : 'text-slate-500'}" title="${esc(r.error || '')}">${esc(r.error ? 'error' : (r.status || '').replace(/_/g, ' ').toLowerCase())}</td>
+      </tr>`;
+    }).join('')}</tbody></table>`;
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
