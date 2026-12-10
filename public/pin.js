@@ -341,7 +341,7 @@
         <label class="font-semibold text-slate-600 flex flex-col gap-0.5">Edit an existing pin-code location (or leave on "New")
           <select onchange="pinEditLoad(this.value)" class="border border-slate-300 rounded px-2 py-1 font-normal"><option value="">— New location —</option>${pinLocs.map(l => `<option ${ed.name === l.name ? 'selected' : ''}>${h(l.name)}</option>`).join('')}</select></label>
         <label class="font-semibold text-slate-600 flex flex-col gap-0.5">Location name<input id="pinEdName" value="${h(ed.name)}" placeholder="e.g. MH Pune Set 1" class="border border-slate-300 rounded px-2 py-1 font-normal"></label>
-        <label class="font-semibold text-slate-600 flex flex-col gap-0.5">Pin codes<textarea id="pinEdPins" rows="6" class="border border-slate-300 rounded-lg p-2 font-mono font-normal" placeholder="411001, 411004 411005 …">${h(ed.pins)}</textarea></label>
+        <label class="font-semibold text-slate-600 flex flex-col gap-0.5">Pin codes<textarea id="pinEdPins" rows="6" class="border border-slate-300 rounded-lg p-2 font-mono font-normal" placeholder="Paste pin codes — one per line, or comma / space separated">${h(ed.pins)}</textarea></label>
         <div class="flex gap-2">
           <button onclick="pinEdLookup()" class="px-3 py-1.5 rounded-lg font-semibold bg-slate-800 text-white">${PIN.busy.lookup ? 'Checking…' : 'Check pin codes in Meta'}</button>
           <button onclick="pinEdSave()" class="px-3 py-1.5 rounded-lg font-semibold bg-emerald-600 text-white ${f && f.found.length ? '' : 'opacity-50'}">Save to Locations</button>
@@ -349,7 +349,7 @@
         <div class="text-[11px] text-slate-500">Saved here = saved in Settings › Locations too, so you can also use it in the normal Launch tab. Locations that mix states/cities with pin codes are edited in Settings › Locations.</div>
       </div>
       <div class="text-xs space-y-1">
-        ${f ? `<div class="font-semibold ${f.notFound.length ? 'text-amber-700' : 'text-emerald-700'}">${f.found.length} found in Meta${f.notFound.length ? ` · ${f.notFound.length} not found` : ''}</div>
+        ${f ? `<div class="font-semibold ${f.notFound.length ? 'text-amber-700' : 'text-emerald-700'}">${f.found.length} found in Meta${f.notFound.length ? ` · ${f.notFound.length} not found` : ''}${f.dup ? ` · ${f.dup} duplicate(s) removed` : ''}${f.ms !== undefined ? ` · ${(f.ms / 1000).toFixed(1)}s` : ''}</div>
           ${f.notFound.length ? `<div class="text-rose-700">Not found: ${h(f.notFound.join(', '))}</div>` : ''}
           <div class="max-h-56 overflow-auto flex flex-wrap gap-1">${f.found.map(z => `<span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800">${h(String(z.key).replace(/^IN:/, ''))} · ${h(z.primary_city || z.name || '')}${z.region ? ', ' + h(z.region) : ''}</span>`).join('')}</div>` : '<div class="text-slate-400">Click "Check pin codes in Meta" to see which codes Meta knows before saving.</div>'}
       </div>
@@ -617,7 +617,7 @@
     PIN.busy.lookup = true; render();
     try {
       const out = await api('/api/locations/pincodes', { method: 'POST', body: JSON.stringify({ pins: PIN.editor.pins, account: PIN.data.settings.defaultAccount }) });
-      PIN.editor.found = { found: out.found || [], notFound: out.notFound || [] };
+      PIN.editor.found = { found: out.found || [], notFound: out.notFound || [], dup: out.duplicatesRemoved || 0, ms: out.ms };
       if ((out.errors || []).length) toast(`Some lookups failed: ${out.errors[0]}`, 'error');
     } catch (e) { toast(e.message, 'error'); }
     PIN.busy.lookup = false; render();

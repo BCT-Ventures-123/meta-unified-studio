@@ -42,10 +42,10 @@
             <span>${h(r.name)} <span class="text-slate-400">(${h(r.type)}${r.region ? ', ' + h(r.region) : ''})</span></span>
             <span class="flex gap-1 shrink-0"><button type="button" onclick="geoPickerAdd('${id}','inc',${i})" class="px-1.5 rounded bg-emerald-50 text-emerald-700 font-semibold">+ Include</button><button type="button" onclick="geoPickerAdd('${id}','exc',${i})" class="px-1.5 rounded bg-rose-50 text-rose-700 font-semibold">− Exclude</button></span></div>`).join('')}</div>` : (p.searched ? '<div class="text-slate-400">No matches.</div>' : '')}
         <div class="flex gap-1.5 items-start">
-          <textarea id="${id}_pins" rows="2" placeholder="Pin codes: 400050, 411001 …" class="flex-1 rounded-lg border border-emerald-200 bg-white px-2 py-1 font-mono">${h(p.pinText || '')}</textarea>
+          <textarea id="${id}_pins" rows="2" placeholder="Pin codes — one per line, or comma / space separated" class="flex-1 rounded-lg border border-emerald-200 bg-white px-2 py-1 font-mono">${h(p.pinText || '')}</textarea>
           <button type="button" onclick="geoPickerPins('${id}')" class="px-2.5 py-1 rounded-lg bg-slate-800 text-white font-semibold">${p.busyPins ? '…' : 'Check in Meta'}</button>
         </div>
-        ${pins ? `<div class="flex flex-wrap items-center gap-2"><span class="font-semibold ${pins.notFound.length ? 'text-amber-700' : 'text-emerald-700'}">${pins.found.length} found${pins.notFound.length ? `, not found: ${h(pins.notFound.join(', '))}` : ''}</span>
+        ${pins ? `<div class="flex flex-wrap items-center gap-2"><span class="font-semibold ${pins.notFound.length ? 'text-amber-700' : 'text-emerald-700'}">${pins.found.length} found${pins.notFound.length ? `, ${pins.notFound.length} not found: ${h(pins.notFound.slice(0, 30).join(', '))}${pins.notFound.length > 30 ? '…' : ''}` : ''}${pins.dup ? ` · ${pins.dup} duplicate(s) removed` : ''}${pins.ms !== undefined ? ` · ${(pins.ms / 1000).toFixed(1)}s` : ''}</span>
           ${pins.found.length ? `<button type="button" onclick="geoPickerAddPins('${id}','inc')" class="px-1.5 rounded bg-emerald-50 text-emerald-700 font-semibold">+ Include all ${pins.found.length}</button><button type="button" onclick="geoPickerAddPins('${id}','exc')" class="px-1.5 rounded bg-rose-50 text-rose-700 font-semibold">− Exclude all ${pins.found.length}</button>` : ''}</div>` : ''}
         ${p.inc.length ? `<div><div class="font-semibold text-emerald-800 mb-0.5">Include (${p.inc.length})</div><div class="flex flex-wrap gap-1 max-h-28 overflow-auto">${p.inc.map((g, i) => chip(g, 'inc', id, i)).join('')}</div></div>` : ''}
         ${p.exc.length ? `<div><div class="font-semibold text-rose-800 mb-0.5">Exclude (${p.exc.length})</div><div class="flex flex-wrap gap-1 max-h-28 overflow-auto">${p.exc.map((g, i) => chip(g, 'exc', id, i)).join('')}</div></div>` : ''}
@@ -120,7 +120,7 @@
     try {
       const acct = p.opts.getAccount ? p.opts.getAccount() : '';
       const out = await api('/api/locations/pincodes', { method: 'POST', body: JSON.stringify({ pins: p.pinText, account: acct }) });
-      p.pinFound = { found: out.found || [], notFound: out.notFound || [] };
+      p.pinFound = { found: out.found || [], notFound: out.notFound || [], ms: out.ms, dup: out.duplicatesRemoved || 0 };
     } catch (e) { if (typeof showToast === 'function') showToast(e.message, 'error'); }
     p.busyPins = false; render(id);
   };

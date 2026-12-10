@@ -844,6 +844,13 @@ function populateDropdowns() {
     ['panelAccountFilter', 'anaAccountFilter', 'aslAccountFilter', 'topAdsAccountFilter', 'topAdSetsTgtAcctFilter', 'geoCleanupAccountFilter', 'panelLogAccountFilter'].forEach(id => AcctMulti.refresh(id));
   }
   preserveSelect('aslState', fStateHtml, STATE.states.includes('APTS') ? 'APTS' : '');
+  if (window.LocMulti) {
+    LocMulti.enhance('fState');
+    LocMulti.enhance('aslState', { onChange: () => { if (typeof renderAslAdSets === 'function') renderAslAdSets(); } });
+    LocMulti.enhance('fExcludeState', { emptyLabel: 'None excluded (optional)' });
+    LocMulti.enhance('aslExcludeState', { emptyLabel: 'None excluded (optional)' });
+    ['fState', 'aslState', 'fExcludeState', 'aslExcludeState'].forEach(id => LocMulti.refresh(id));
+  }
   preserveSelect('aslIG', igHtml);
   const allVrNames = Array.from(new Set(['None', ...STATE.accounts.flatMap(a => Array.isArray(a.valueRules) ? a.valueRules : [])]));
   preserveSelect('aslValueRule', allVrNames.map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join(''), 'None');
@@ -1335,9 +1342,68 @@ async function onBuilderProductChange() {
   } catch {}
 }
 
+// same rule as lib/presets.js pinAdsetName: pin-code locations -> "<PRODUCT> <route> <language> <States> Pin"
+function pinAdsetNameUi(product, offer, lang, stateStr) {
+  const parts = String(stateStr || '').split('||').map(x => x.trim()).filter(Boolean);
+  const isPin = n => {
+    const items = (STATE.locMap[n] && STATE.locMap[n].geoItems) || [];
+    return /pin ?codes?$|pins$/i.test(n) || (items.length > 0 && items.every(g => g.type === 'zip'));
+  };
+  if (!parts.length || !parts.some(isPin)) return '';
+  const states = parts.map(n => n.replace(/\s*(pin ?codes?|pins)\s*$/i, '').trim() || n);
+  return [String(product || 'AT').trim().toUpperCase(), String(offer || '').trim(), String(lang || '').trim(), states.join(' + '), 'Pin'].filter(Boolean).join(' ');
+}
+
+// auto name for a Camp Launch ad set row (before any manual edit)
+function builderAutoAdsetName(as, stateStr) {
+  return pinAdsetNameUi(as.product, as.offer, as.lang, stateStr) || `${as.product} ${as.offer} ${as.lang} Series 1`;
+}
+function builderAdsetName(as, stateStr) {
+  return (as.customName && as.customName.trim()) || builderAutoAdsetName(as, stateStr);
+}
+// auto name for an Ad Set Launch row
+function aslPinAdsetName(as) {
+  const inherit = !!document.getElementById('aslInheritTargeting')?.checked;
+  return inherit ? '' : pinAdsetNameUi(as.product, as.offer, as.lang, document.getElementById('aslState')?.value);
+}
+// same as the server's computeAdsetName when not a pin-code location
+function aslAutoAdsetName(as, idx) {
+  return aslPinAdsetName(as)
+    || [String(as.product || 'AT').toUpperCase(), as.offer, as.lang, `Set ${(idx || 0) + 1}`].filter(Boolean).join(' ');
+}
+// editable ad set name box (blank or same as auto = keep following the auto name)
+function adsetNameInputHtml(kind, idx, as, auto, disabled) {
+  const custom = !!(as.customName && as.customName.trim());
+  return `<div class="flex items-center gap-1">
+      <input ${disabled ? 'disabled' : ''} type="text" value="${esc(custom ? as.customName : auto)}" title="Ad set name — type to change it"
+        onchange="setRowAdsetName('${kind}', ${idx}, this.value)"
+        class="flex-1 min-w-0 rounded-lg border ${custom ? 'border-amber-400 bg-amber-50' : 'border-slate-300 bg-white'} px-2 py-1 text-xs font-bold text-slate-800">
+      ${custom && !disabled ? `<button type="button" onclick="setRowAdsetName('${kind}', ${idx}, '')" title="Back to the automatic name" class="px-1.5 py-1 rounded-lg bg-white border border-slate-300 text-[11px] font-semibold text-slate-600 shrink-0">↺ Auto</button>` : ''}
+    </div>`;
+}
+function setRowAdsetName(kind, idx, val) {
+  const list = kind === 'asl' ? STATE.aslAdSets : STATE.builderAdSets;
+  const as = list && list[idx];
+  if (!as) return;
+  const auto = kind === 'asl' ? aslAutoAdsetName(as, idx) : builderAutoAdsetName(as, document.getElementById('fState').value);
+  const v = String(val || '').replace(/\s+/g, ' ').trim();
+  as.customName = (v && v !== auto) ? v : '';
+  if (kind === 'asl') renderAslAdSets(); else { renderBuilderAdSets(); if (typeof updateNamePreview === 'function') updateNamePreview(); }
+}
+
+function locNameLabel(v) {
+  return String(v || '').split('||').map(x => x.trim()).filter(Boolean).join(' + ');
+}
+
 function onBuilderStateChange() {
-  const loc = STATE.locMap[document.getElementById('fState').value];
-  document.getElementById('fStateDetailsHint').textContent = loc ? `${loc.placesText} (${loc.radiusKm || 40}km)` : '';
+  const v = document.getElementById('fState').value;
+  if (typeof renderBuilderAdSets === 'function') renderBuilderAdSets(); // auto ad set names follow the location
+  const parts = String(v || '').split('||').map(x => x.trim()).filter(Boolean);
+  const loc = STATE.locMap[v];
+  const pinsOf = l => (l && l.geoItems ? l.geoItems.filter(g => g.type === 'zip').length : 0);
+  document.getElementById('fStateDetailsHint').textContent = parts.length > 1
+    ? `${parts.length} locations combined${(() => { const n = parts.reduce((a, p) => a + pinsOf(STATE.locMap[p]), 0); return n ? ` · ${n} pin codes` : ''; })()} — use "Verify with Meta" below to check they don't overlap`
+    : (loc ? `${pinsOf(loc) ? pinsOf(loc) + ' pin codes · ' : ''}${loc.placesText} (${loc.radiusKm || 40}km)` : '');
   updateNamePreview();
 }
 
@@ -1531,6 +1597,7 @@ function renderBuilderAdSets() {
             ${(!locked && STATE.builderAdSets.length > 1) ? `<button type="button" onclick="removeBuilderAdSet(${idx})" class="text-rose-500 hover:text-rose-700 font-bold px-1">✕</button>` : ''}
           </div>
         </div>
+        ${adsetNameInputHtml('camp', idx, as, builderAutoAdsetName(as, document.getElementById('fState').value), locked)}
         <div class="grid grid-cols-12 gap-1.5 items-center">
           <select ${disAttr} onchange="updateBuilderAdSetField(${idx}, 'offer', this.value)" class="col-span-4 rounded-lg border border-slate-300 ${lockCls} px-2 py-1 font-medium">${offerOpts}</select>
           <select ${disAttr} onchange="updateBuilderAdSetField(${idx}, 'lang', this.value)" class="col-span-3 rounded-lg border border-slate-300 ${lockCls} px-2 py-1 font-medium">${langOpts}</select>
@@ -1642,7 +1709,7 @@ function resetCustomCampName() {
 
 function updateNamePreview() {
   const prod = document.getElementById('fProduct').value;
-  const state = document.getElementById('fState').value;
+  const state = locNameLabel(document.getElementById('fState').value); // "A||B" -> "A + B" for names
   const count = Math.max(1, Math.min(5, parseInt(document.getElementById('fCampCount')?.value, 10) || 1));
   const targetAccts = getBuilderTargetAccountNames();
   const isMultiAccts = !STATE.editingQueueId && STATE.builderMultiMode && targetAccts.length > 1;
@@ -1680,7 +1747,7 @@ function updateNamePreview() {
   if (count > 1 && !STATE.editingQueueId) tagParts.push(`${count} Camps`);
   document.getElementById('previewBudgetTag').textContent = tagParts.join(' • ');
   document.getElementById('previewAdsetNames').innerHTML = STATE.builderAdSets.map((as, i) =>
-    `<span class="px-2 py-0.5 rounded-md bg-white border border-blue-200 text-[11px] font-medium text-slate-700">${esc(`${as.product} ${as.offer} ${as.lang} Series 1`)} (${as.adsCount} ads)</span>`
+    `<span class="px-2 py-0.5 rounded-md bg-white border border-blue-200 text-[11px] font-medium text-slate-700">${esc(builderAdsetName(as, document.getElementById('fState').value))} (${as.adsCount} ads)</span>`
   ).join('');
 }
 
@@ -1764,11 +1831,11 @@ function buildQueueItemFromBuilder(overrides = {}) {
   const budgetMode = document.getElementById('fBudgetMode').value;
   const campNum = overrides.campNum || document.getElementById('fCampNum').value;
   const igClean = String(ig || '').replace(/\s+/g, '');
-  const autoSingleName = `${prod} ${state} ${campNum} ${igClean} ${budgetMode}`;
+  const autoSingleName = `${prod} ${locNameLabel(state)} ${campNum} ${igClean} ${budgetMode}`;
   const typedCampName = (document.getElementById('fCampName')?.value || '').trim();
   let campName = autoSingleName;
   if (overrides.isMulti) {
-    const basePrefix = (STATE.campNameManual && typedCampName) ? typedCampName : `${prod} ${state}`;
+    const basePrefix = (STATE.campNameManual && typedCampName) ? typedCampName : `${prod} ${locNameLabel(state)}`;
     campName = `${basePrefix} ${campNum} ${igClean} ${budgetMode}`.replace(/\s+/g, ' ').trim();
   } else if (overrides.forceAutoName) {
     campName = autoSingleName;
@@ -1812,7 +1879,7 @@ function buildQueueItemFromBuilder(overrides = {}) {
     destUrl: destUrlVal,
     adsets: STATE.builderAdSets.map(as => ({
       ...as,
-      asName: `${as.product} ${as.offer} ${as.lang} Series 1`
+      asName: builderAdsetName(as, state)
     }))
   };
 }
@@ -1954,8 +2021,10 @@ function duplicateQueueItem(uid) {
   onBuilderAccountChange({ forceUrl: false });
   document.getElementById('fProduct').value = q.product;
   document.getElementById('fState').value = q.state;
+  if (window.LocMulti) LocMulti.set('fState', q.state, true);
   const exclEl = document.getElementById('fExcludeState');
   if (exclEl) exclEl.value = q.excludeState || '';
+  if (window.LocMulti) LocMulti.set('fExcludeState', q.excludeState || '', true);
   if (window.GeoPicker) GeoPicker.set('fGeoPicker', q);
   const cntEl = document.getElementById('fCampCount');
   if (cntEl) { cntEl.value = '1'; cntEl.disabled = false; }
@@ -2110,7 +2179,7 @@ async function confirmMultiClone() {
     for (const igName of igs) {
       const nextNum = nextCampNumOption(acctName, baseItem.product, baseItem.state, igName, baseItem.budgetMode, baseItem.campNum);
       const igClean = igName.replace(/\s+/g, '');
-      const campName = `${baseItem.product} ${baseItem.state} ${nextNum} ${igClean} ${baseItem.budgetMode}`;
+      const campName = `${baseItem.product} ${locNameLabel(baseItem.state)} ${nextNum} ${igClean} ${baseItem.budgetMode}`;
       const cloneItem = {
         ...baseItem,
         uid: `q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
@@ -2260,6 +2329,7 @@ function editQueueItem(uid) {
   onBuilderAccountChange();
   document.getElementById('fProduct').value = q.product;
   document.getElementById('fState').value = q.state;
+  if (window.LocMulti) LocMulti.set('fState', q.state, true);
   if (window.GeoPicker) GeoPicker.set('fGeoPicker', q);
   document.getElementById('fBudgetMode').value = q.budgetMode;
   document.getElementById('fCampNum').value = q.campNum || 'Camp 1';
@@ -4703,7 +4773,7 @@ function renderScopedLogPanel({
             <span class="px-2 py-0.5 rounded-md bg-slate-900 text-white text-[10px] font-bold">${esc(item.moduleLabel || item.module)}</span>
             <span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-semibold">${esc(item.source || 'manual')}</span>
             ${item.account ? `<span class="px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 text-[10px] font-bold">${esc(item.account)}</span>` : ''}
-            ${item.state ? `<span class="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-semibold">${esc(item.state)}</span>` : ''}
+            ${item.state ? `<span class="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-semibold">${esc(locNameLabel(item.state))}</span>` : ''}
             <span class="px-2 py-0.5 rounded bg-slate-100 text-slate-800 text-[10px] font-bold">${esc(item.action)}</span>
           </div>
           <span class="text-[11px] text-slate-400 whitespace-nowrap">${esc(timeTxt)}${item.elapsedSec ? ` · ${item.elapsedSec}s` : ''}</span>
@@ -5461,12 +5531,12 @@ async function lookupPinCodes() {
   const summary = document.getElementById('locPinSummary');
   const btn = document.getElementById('btnLookupPins');
   if (btn) { btn.disabled = true; btn.textContent = 'Finding...'; }
-  if (summary) summary.textContent = 'Looking up pin codes in Meta...';
+  if (summary) summary.textContent = `Checking ${(raw.match(/\d{6}/g) || []).length} pin code(s) in Meta...`;
   try {
     const res = await api('/api/locations/pincodes', { method: 'POST', body: JSON.stringify({ pins: raw }) });
     STATE.locPinFound = res.found || [];
     const nf = res.notFound || [];
-    if (summary) summary.textContent = `Found ${STATE.locPinFound.length} of ${res.requested}${nf.length ? ` · ${nf.length} not found` : ''}`;
+    if (summary) summary.textContent = `Found ${STATE.locPinFound.length} of ${res.requested}${nf.length ? ` · ${nf.length} not found` : ''}${res.duplicatesRemoved ? ` · ${res.duplicatesRemoved} duplicate(s) removed` : ''} · ${(res.ms / 1000).toFixed(1)}s${res.fromCache ? ` (${res.fromCache} already known)` : ''}`;
     document.getElementById('btnAddAllPins')?.classList.toggle('hidden', !STATE.locPinFound.length);
     const rows = STATE.locPinFound.map(p =>
       `<div class="flex items-center justify-between gap-2 px-1.5 py-0.5 rounded bg-white border border-slate-200"><span><strong>${esc(p.name)}</strong> · ${esc(p.primary_city || '')}${p.region ? ', ' + esc(p.region) : ''}</span><button type="button" onclick='pickGeoLocation(${JSON.stringify(p).replace(/'/g, "&#39;")})' class="text-[#1877F2] font-semibold">+ Add</button></div>`
@@ -6118,6 +6188,7 @@ function setLaunchSubTab(tab) {
 function toggleAslInheritTargeting() {
   const inherit = !!document.getElementById('aslInheritTargeting')?.checked;
   document.getElementById('aslCustomTargetRow')?.classList.toggle('hidden', inherit);
+  renderAslAdSets(); // ad set names switch to "<route> <language> <States> Pin" for pin-code locations
 }
 
 async function onAslProductChange() {
@@ -6238,7 +6309,7 @@ function renderAslAdSets() {
     return `
       <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-2 text-xs">
         <div class="flex flex-wrap items-center justify-between gap-1.5">
-          <span class="font-bold text-slate-700">${esc(`${as.product} ${as.offer || 'Root'} ${as.lang || ''} Series 1`)}</span>
+          <span class="font-bold text-slate-700">Ad Set ${idx + 1}</span>
           <div class="flex items-center gap-1 flex-wrap">
             <select onchange="updateAslAdSetField(${idx}, 'mediaSource', this.value); renderAslAdSets();" class="rounded-md border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] font-semibold">
               <option value="drive" ${src === 'drive' ? 'selected' : ''}>Drive Start #</option>
@@ -6253,6 +6324,7 @@ function renderAslAdSets() {
             ${STATE.aslAdSets.length > 1 ? `<button type="button" onclick="removeAslAdSet(${idx})" class="text-rose-500 hover:text-rose-700 font-bold px-1">✕</button>` : ''}
           </div>
         </div>
+        ${adsetNameInputHtml('asl', idx, as, aslAutoAdsetName(as, idx), false)}
         <div class="grid grid-cols-12 gap-1.5 items-center">
           <select onchange="updateAslAdSetField(${idx}, 'offer', this.value)" class="col-span-4 rounded-lg border border-slate-300 bg-white px-2 py-1 font-medium">${offerOpts}</select>
           <select onchange="updateAslAdSetField(${idx}, 'lang', this.value)" class="col-span-3 rounded-lg border border-slate-300 bg-white px-2 py-1 font-medium">${langOpts}</select>
@@ -6512,7 +6584,7 @@ async function launchAdSetsIntoSelectedCampaigns() {
   };
   await withBusyAction('asl_launch', `Launching Ad Sets into ${targets.length} Campaign(s)...`, 'Creating new Ad Sets across selected campaigns...', 'btnAslLaunch', async () => {
     try {
-      const res = await api('/api/adsets/launch', { method: 'POST', body: JSON.stringify({ targets, adsets: STATE.aslAdSets, template }) });
+      const res = await api('/api/adsets/launch', { method: 'POST', body: JSON.stringify({ targets, adsets: STATE.aslAdSets.map(as => ({ ...as, asName: (as.customName && as.customName.trim()) || aslPinAdsetName(as) || undefined })), template }) });
       STATE.activeAslJobId = res.jobId || null;
       showLiveBanner(15, `Launching Ad Sets into ${targets.length} campaign(s)...`);
       renderApplyBannerProgress('aslStatusBanner', `Launching ${STATE.aslAdSets.length} Ad Set template(s) into ${targets.length} selected campaign(s)...`);

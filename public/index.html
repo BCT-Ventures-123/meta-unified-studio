@@ -1994,7 +1994,7 @@
             </div>
             <div class="rounded-lg border border-emerald-200 bg-emerald-50/60 p-2 space-y-1.5">
               <p class="text-[11px] font-bold text-emerald-800">Pin codes — paste any number (comma, space or new line)</p>
-              <textarea id="locPinInput" rows="2" placeholder="110001, 110002, 560034..." class="w-full rounded-lg border border-emerald-200 bg-white px-2 py-1 text-xs font-mono outline-none"></textarea>
+              <textarea id="locPinInput" rows="2" placeholder="Paste pin codes — one per line, or comma / space separated" class="w-full rounded-lg border border-emerald-200 bg-white px-2 py-1 text-xs font-mono outline-none"></textarea>
               <div class="flex flex-wrap items-center gap-1.5">
                 <button type="button" onclick="lookupPinCodes()" id="btnLookupPins" class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold hover:bg-emerald-700">Find pin codes</button>
                 <button type="button" onclick="addAllFoundPins()" id="btnAddAllPins" class="hidden px-2.5 py-1 rounded-lg bg-white border border-emerald-300 text-emerald-800 text-[11px] font-semibold hover:bg-emerald-50">Add all to stack</button>
@@ -2479,6 +2479,7 @@
   </div>
 
   <script src="/acct-multi.js"></script>
+  <script src="/loc-multi.js"></script>
   <script src="/geo-picker.js"></script>
   <script src="/app.js"></script>
   <script src="/logs.js"></script>

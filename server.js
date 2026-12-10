@@ -1771,8 +1771,15 @@ const server = http.createServer(async (req, res) => {
         const spec = { geo_locations: geo, age_min: 24, age_max: 64 };
         if (excl && Object.keys(excl).length) spec.excluded_geo_locations = excl;
         const actId = String(acct.id).startsWith('act_') ? acct.id : `act_${acct.id}`;
-        const r = await metaRequest(`/${actId}/reachestimate?targeting_spec=${encodeURIComponent(JSON.stringify(spec))}`, 'GET', null, acct.token);
-        if (r && r.error) return sendJson(res, 200, { ok: false, error: parseMetaError(r), geo, exclude: excl });
+        // Meta answers a new (big) location combo with 0 / estimate_ready:false while it counts — ask again
+        let r = null;
+        for (let attempt = 0; attempt < 4; attempt++) {
+          if (attempt) await new Promise(ok => setTimeout(ok, 1500 * attempt));
+          r = await metaRequest(`/${actId}/reachestimate?targeting_spec=${encodeURIComponent(JSON.stringify(spec))}`, 'GET', null, acct.token);
+          if (r && r.error) return sendJson(res, 200, { ok: false, error: parseMetaError(r), geo, exclude: excl });
+          const dd = (r && r.data) || {};
+          if (dd.estimate_ready !== false && (dd.users_upper_bound || 0) > 0) break;
+        }
         const d = (r && r.data) || {};
         const count = k => (geo[k] || []).length + 0;
         return sendJson(res, 200, {
