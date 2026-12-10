@@ -2463,10 +2463,16 @@
           <input id="topAdSetsAdsPerSet" type="number" min="1" max="20" step="1" placeholder="All winners" oninput="renderTopAdSetsPerSet()" class="w-full rounded-lg border border-emerald-300 bg-emerald-50/40 px-2.5 py-1.5 font-bold text-emerald-900" />
         </div>
       </div>
+      <div class="flex flex-wrap items-center gap-2 px-2.5 py-1.5 rounded-lg bg-amber-50/70 border border-amber-200 text-[11px]">
+        <span class="font-bold text-amber-900">If not enough best ads → backups:</span>
+        <label class="inline-flex items-center gap-1">at least <input id="topAdSetsBackupSales" type="number" min="1" step="1" value="2" oninput="renderTopAdSetsPerSet()" class="w-12 rounded border border-amber-300 px-1 py-0.5 text-center font-bold"> sales</label>
+        <label class="inline-flex items-center gap-1">and CPT up to ₹<input id="topAdSetsBackupCpt" type="number" min="0" step="10" value="350" oninput="renderTopAdSetsPerSet()" class="w-16 rounded border border-amber-300 px-1 py-0.5 text-center font-bold"></label>
+        <span class="text-amber-800">· still short → first Drive ads of that root/language</span>
+      </div>
       <details open class="rounded-xl border border-slate-200">
         <summary class="px-3 py-2 font-bold text-slate-800 cursor-pointer">New ad sets — Budget, Bid &amp; Ads for each <span class="font-normal text-slate-500">(blank = use the value above)</span></summary>
         <div id="topAdSetsPerSetList" class="max-h-56 overflow-y-auto thin-scroll border-t border-slate-100"></div>
-        <p class="px-3 py-1.5 text-[10px] text-slate-500 border-t border-slate-100">Ads are picked best CPT first (within your Max CPT). If an ad set has fewer winners than the number you set, the next ads that got a sale in that ad set are added, ranked by sales.</p>
+        <p class="px-3 py-1.5 text-[10px] text-slate-500 border-t border-slate-100">Order: 1) best ads within your Max CPT, lowest CPT first · 2) backups — ads with more sales and CPT up to the backup cap, most sales first · 3) anything still missing comes from Google Drive, starting from the first ads (#1, #2, …) of that root/language.</p>
       </details>
       <div class="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-indigo-50/60 border border-indigo-200 text-[11px]">
         <span id="topAdSetsLangPolicySummary" class="text-indigo-900 font-semibold">State ↔ Language Rule ON (Native per state · South + English · UP/Bihar + Bhojpuri · MH + Hindi/Eng/Marathi)</span>

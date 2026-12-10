@@ -7418,8 +7418,12 @@ function toggleTopAdSetsDeployAllVisible() {
 function topAdSetOrderedAds(srcAs) {
   const winners = (srcAs.ads || []).slice().sort((a, b) => ((a.cpt || 99999) - (b.cpt || 99999)) || ((b.sales || 0) - (a.sales || 0)));
   const have = new Set(winners.map(a => String(a.adId)));
+  // Backups: more sales but CPT a bit higher (within the backup CPT cap), ranked by sales
+  const minSales = Math.max(1, parseInt(document.getElementById('topAdSetsBackupSales')?.value || '2', 10) || 2);
+  const maxCpt = parseFloat(document.getElementById('topAdSetsBackupCpt')?.value || '350') || 350;
   const fillers = ((STATE.topAdsData && STATE.topAdsData.ads) || [])
-    .filter(a => String(a.adsetId) === String(srcAs.adsetId) && !have.has(String(a.adId)) && Number(a.sales || 0) > 0)
+    .filter(a => String(a.adsetId) === String(srcAs.adsetId) && !have.has(String(a.adId))
+      && Number(a.sales || 0) >= minSales && Number(a.cpt || 0) > 0 && Number(a.cpt) <= maxCpt)
     .sort((a, b) => ((b.sales || 0) - (a.sales || 0)) || ((a.cpt || 99999) - (b.cpt || 99999)));
   return { winners, fillers };
 }
@@ -7470,7 +7474,7 @@ function renderTopAdSetsPerSet() {
         const w = Math.min(n, winners.length);
         const f = Math.min(n - w, fillers.length);
         const short = n - w - f;
-        plan = `<span class="text-emerald-700 font-semibold">${w} winner(s)</span>${f ? ` + <span class="text-amber-700 font-semibold">${f} next by sales</span>` : ''}${short > 0 ? ` <span class="text-rose-600 font-semibold">(only ${w + f} available)</span>` : ''}`;
+        plan = `<span class="text-emerald-700 font-semibold">${w} best</span>${f ? ` + <span class="text-amber-700 font-semibold">${f} backup by sales</span>` : ''}${short > 0 ? ` + <span class="text-sky-700 font-semibold">${short} from Drive (first ads)</span>` : ''}`;
       }
       const inp = (field, val, ph, w) => `<input type="number" min="0" value="${esc(val || '')}" placeholder="${esc(ph)}" onchange="setTopAdSetPerSet('${esc(s.adsetId)}', '${field}', this.value)" class="${w} rounded border border-slate-300 px-1.5 py-0.5 text-center">`;
       return `<tr>
