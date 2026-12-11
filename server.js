@@ -73,7 +73,8 @@ const {
   createAdSet,
   createAdsForAdSet,
   auditCatalogAdSets,
-  adSetHasVideoMedia
+  adSetHasVideoMedia,
+  effectiveDestUrl
 } = require('./lib/meta');
 const {
   DEFAULT_RULES_CONFIG,
@@ -129,7 +130,9 @@ const {
   clearActivity,
   setActivityBroadcaster,
   activityToCsv,
-  activityToExcelXml
+  activityToExcelXml,
+  listPermanentCsv,
+  readPermanentCsv
 } = require('./lib/activity_log');
 const {
   authenticateLogin,
@@ -323,7 +326,7 @@ async function handleValidateQueue(items, session) {
       if (!acct.page) warnings.push('No Facebook Page ID configured yet (auto-discovers at launch).');
     }
 
-    const destUrl = String(item.destUrl || (acct && acct.destUrl) || '').trim();
+    const destUrl = acct ? effectiveDestUrl(acct, item.destUrl) : String(item.destUrl || '').trim(); // account URL wins
     if (!/^https?:\/\/.+\..+/i.test(destUrl)) {
       errors.push('Destination URL is missing or invalid.');
     }
@@ -469,7 +472,7 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
       attribution: String(storedItem.attribution || '7-1-1'),
       goal: String(storedItem.goal || 'CPT').toUpperCase() === 'ROAS' ? 'ROAS' : 'CPT',
       minRoas: parseFloat(storedItem.minRoas) || 0,
-      destUrl: String(storedItem.destUrl || acct.destUrl || DEFAULT_LINK),
+      destUrl: effectiveDestUrl(acct, storedItem.destUrl), // Settings → Accounts & Quota URL wins
       launchStatus: effLaunchStatus === 'PAUSED' ? 'PAUSED' : 'ACTIVE'
     };
 
@@ -2026,10 +2029,31 @@ const server = http.createServer(async (req, res) => {
     }
 
     // ── CENTRAL ACTIVITY LOGS (per category, downloadable) ──
+    // Drive origin index (which Drive creative is AT / MT, root, language)
+    if (req.method === 'GET' && pathname === '/api/drive-index/status') {
+      return sendJson(res, 200, { ok: true, ...require('./lib/drive_index').driveIndexStatus() });
+    }
+    if (req.method === 'POST' && pathname === '/api/drive-index/rebuild') {
+      const di = require('./lib/drive_index');
+      di.rebuildDriveIndex().catch(() => {});
+      return sendJson(res, 200, { ok: true, started: true, ...di.driveIndexStatus() });
+    }
+
+    // Permanent CSV: every log entry ever written (never trimmed or cleared), one file per month
+    if (req.method === 'GET' && pathname === '/api/activity-logs/permanent') {
+      const month = /^\d{4}-\d{2}$/.test(reqUrl.searchParams.get('month') || '') ? reqUrl.searchParams.get('month') : 'all';
+      res.writeHead(200, {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': `attachment; filename="meta-studio-permanent-logs-${month}.csv"`,
+        'Cache-Control': 'no-store'
+      });
+      return res.end(readPermanentCsv(month));
+    }
+
     if (req.method === 'GET' && pathname === '/api/activity-logs/summary') {
       // Where logs live: a Railway Volume / STUDIO_DATA_DIR survives deploys; the container disk does not
       const onRailway = !!(process.env.RAILWAY_ENVIRONMENT || process.env.RAILWAY_PROJECT_ID || process.env.RAILWAY_SERVICE_ID);
-      return sendJson(res, 200, { ok: true, categories: getActivitySummary(), storage: { persistent: USING_EXTERNAL_VOLUME, onRailway } });
+      return sendJson(res, 200, { ok: true, categories: getActivitySummary(), storage: { persistent: USING_EXTERNAL_VOLUME, onRailway }, permanentCsv: listPermanentCsv() });
     }
 
     if (req.method === 'GET' && (pathname === '/api/activity-logs' || pathname === '/api/activity-logs/export')) {
@@ -2713,6 +2737,19 @@ const server = http.createServer(async (req, res) => {
         }
         const intervalMin = Math.max(15, parseInt(inc.intervalMin || prev.intervalMin || 180, 10) || 180);
         const targetLiveAds = Math.max(1, Math.min(20, parseInt(inc.targetLiveAds || prev.targetLiveAds || 6, 10) || 6));
+        // Timer table: each time slot (IST hour) has its own number of ads
+        let slotAds = { ...(prev.slotAds || {}) };
+        if (Array.isArray(inc.slots)) {
+          const clean = inc.slots
+            .map(x => ({ hour: parseInt(x && x.hour, 10), ads: parseInt(x && x.ads, 10) }))
+            .filter(x => Number.isInteger(x.hour) && x.hour >= 0 && x.hour <= 23);
+          if (clean.length) {
+            hours = Array.from(new Set(clean.map(x => x.hour))).sort((a, b) => a - b);
+            slotAds = {};
+            for (const x of clean) slotAds[String(x.hour)] = Math.max(1, Math.min(20, Number.isInteger(x.ads) ? x.ads : targetLiveAds));
+          }
+        }
+        for (const k of Object.keys(slotAds)) if (!hours.includes(parseInt(k, 10))) delete slotAds[k];
         const accounts = inc.accounts !== undefined ? String(inc.accounts || 'ALL').trim() : (prev.accounts || 'ALL');
         const rawPm = String(inc.partnershipMode || prev.partnershipMode || 'config').trim().toLowerCase();
         const partnershipMode = ['template', 'block', 'config'].includes(rawPm) ? rawPm : 'config';
@@ -2724,6 +2761,7 @@ const server = http.createServer(async (req, res) => {
           intervalMin,
           accounts,
           targetLiveAds,
+          slotAds,
           partnershipMode
         };
         rs.schedules.pusherAuto.nextRunAt = computeNextPusherRunIso(rs.schedules.pusherAuto, now);
@@ -2949,12 +2987,13 @@ server.requestTimeout = 0;
 server.listen(PORT, HOST, () => {
   setPusherAutoRunner(async (sched, source) => {
     const job = registerJob({ owner: 'scheduler', task: 'Auto-Push Timer', accounts: ['ALL'] });
-    broadcast('log', { jobId: job.jobId, type: 'info', msg: `⏰ Auto Ad Pusher triggered (${source})...` });
+    const slotTxt = sched.slotHour !== undefined && sched.slotHour !== null ? `${String(sched.slotHour).padStart(2, '0')}:00 slot, ` : '';
+    broadcast('log', { jobId: job.jobId, type: 'info', msg: `⏰ Auto Ad Pusher triggered (${source}) — ${slotTxt}${sched.targetLiveAds || 6} ads per ad set...` });
     try {
       const out = await runAutoPusherCycle({
         accounts: sched.accounts || 'ALL',
         targetLiveAds: sched.targetLiveAds || 6,
-        partnershipMode: sched.partnershipMode || 'block',
+        partnershipMode: 'config', // partnership + link always follow Settings → Accounts & Quota
         userName: 'Auto-Push Timer',
         source: source || 'scheduler',
         jobId: job.jobId,
@@ -2971,6 +3010,7 @@ server.listen(PORT, HOST, () => {
   const noSched = process.env.STUDIO_NO_SCHEDULERS === '1';
   if (noSched) console.log('   Schedulers OFF (STUDIO_NO_SCHEDULERS=1)');
   if (!noSched) startRulesScheduler(broadcast);
+  if (!noSched) require('./lib/drive_index').startDriveIndexScheduler();
   if (!noSched) pinCampaigns.startPinScheduler({
     broadcast,
     launcher: (items, launchStatus, sess) => {

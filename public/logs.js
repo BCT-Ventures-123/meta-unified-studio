@@ -101,6 +101,11 @@
       LOG_STATE.categories = d.categories.map(c => ({ key: c.key, label: c.label }));
       LOG_STATE.summary = Object.fromEntries(d.categories.map(c => [c.key, c]));
       renderTabs();
+      const perm = document.getElementById('permCsvInfo');
+      if (perm && Array.isArray(d.permanentCsv)) {
+        const bytes = d.permanentCsv.reduce((s, f) => s + (f.bytes || 0), 0);
+        perm.textContent = d.permanentCsv.length ? `(${d.permanentCsv.length} month${d.permanentCsv.length > 1 ? 's' : ''} · ${bytes > 1048576 ? (bytes / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(bytes / 1024)) + ' KB'})` : '';
+      }
       const note = document.getElementById('logsStorageNote');
       if (note && d.storage) {
         const st = d.storage;
@@ -170,9 +175,19 @@
     a.remove();
   };
 
+  // Permanent CSV (all months, never trimmed)
+  window.downloadPermanentLogs = function (month) {
+    const a = document.createElement('a');
+    a.href = `/api/activity-logs/permanent?month=${encodeURIComponent(month || 'all')}`;
+    a.download = '';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
   window.clearActivityLogs = async function () {
     const label = (LOG_STATE.categories.find(c => c.key === LOG_STATE.cat) || {}).label || LOG_STATE.cat;
-    if (!confirm(`Clear the "${label}" log? Download it first if you need a copy. This cannot be undone.`)) return;
+    if (!confirm(`Clear the "${label}" log? It disappears from this screen, but every entry stays in the Permanent CSV.`)) return;
     try {
       await api(`/api/activity-logs?cat=${encodeURIComponent(LOG_STATE.cat)}`, { method: 'DELETE' });
       loadActivityLogs();

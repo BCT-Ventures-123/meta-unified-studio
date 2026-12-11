@@ -845,7 +845,9 @@ function populateDropdowns() {
   preserveSelect('geoCleanupAccountFilter', allAcctOpts, 'ALL');
   preserveSelect('cleanupQuotaAccount', acctOpts);
   preserveSelect('topAdSetsTgtAcctFilter', allAcctOpts, 'ALL');
+  preserveSelect('topDeployTgtAcctFilter', allAcctOpts, 'ALL');
   if (window.AcctMulti) {
+    AcctMulti.enhance('topDeployTgtAcctFilter', { onChange: () => renderTopDeployTargetOptions() });
     AcctMulti.enhance('panelAccountFilter');
     AcctMulti.enhance('anaAccountFilter');
     AcctMulti.enhance('aslAccountFilter', { onChange: () => renderAslCampaignsTable() });
@@ -853,7 +855,7 @@ function populateDropdowns() {
     AcctMulti.enhance('topAdSetsTgtAcctFilter', { onChange: () => renderTopAdSetsDeployCampaigns() });
     AcctMulti.enhance('geoCleanupAccountFilter');
     AcctMulti.enhance('panelLogAccountFilter', { onChange: () => renderPanelEditLogs() });
-    ['panelAccountFilter', 'anaAccountFilter', 'aslAccountFilter', 'topAdsAccountFilter', 'topAdSetsTgtAcctFilter', 'geoCleanupAccountFilter', 'panelLogAccountFilter'].forEach(id => AcctMulti.refresh(id));
+    ['panelAccountFilter', 'anaAccountFilter', 'aslAccountFilter', 'topAdsAccountFilter', 'topAdSetsTgtAcctFilter', 'topDeployTgtAcctFilter', 'geoCleanupAccountFilter', 'panelLogAccountFilter'].forEach(id => AcctMulti.refresh(id));
   }
   preserveSelect('aslState', fStateHtml, STATE.states.includes('APTS') ? 'APTS' : '');
   if (window.LocMulti) {
@@ -4610,6 +4612,7 @@ function renderRulesAll() {
     document.getElementById('pusherSchedIntervalMin').value = pSched.intervalMin || 180;
     document.getElementById('pusherSchedAccounts').value = pSched.accounts || 'ALL';
     document.getElementById('pusherSchedTargetAds').value = pSched.targetLiveAds || 6;
+    renderPusherSlotsTable(pSched);
     const pmEl = document.getElementById('pusherPartnershipMode');
     if (pmEl) pmEl.value = pSched.partnershipMode || 'config';
     onPusherSchedModeChange();
@@ -4620,9 +4623,9 @@ function renderRulesAll() {
     const metaEl = document.getElementById('pusherAutoRulesMeta');
     if (metaEl) {
       const pLbl = (pSched.partnershipMode || 'config') === 'config' ? 'Account Config' : (pSched.partnershipMode === 'block' ? 'Own Page' : 'Template');
-      metaEl.textContent = pSched.mode === 'interval'
+      metaEl.textContent = (pSched.mode === 'interval'
         ? `Every ${pSched.intervalMin || 180}m · ${pLbl}`
-        : `${Array.isArray(pSched.hours) ? pSched.hours.join(',') : '0,9,14'} IST · ${pLbl}`;
+        : `${(Array.isArray(pSched.hours) ? pSched.hours : [0, 9, 14]).map(h => `${h}:00→${(pSched.slotAds || {})[String(h)] || pSched.targetLiveAds || 6} ads`).join(', ')} IST · ${pLbl}`) + (pSched.mode === 'interval' ? ` · ${pSched.targetLiveAds || 6} ads per ad set` : '');
     }
   }
 
@@ -5237,17 +5240,62 @@ function onPusherSchedModeChange() {
   const iEl = document.getElementById('pusherSchedIntervalMin');
   if (hEl) hEl.classList.toggle('hidden', mode !== 'hours');
   if (iEl) iEl.classList.toggle('hidden', mode !== 'interval');
+  const tEl = document.getElementById('pusherSlotsWrap');
+  if (tEl) tEl.classList.toggle('hidden', mode !== 'hours');
+}
+
+// ── Auto-Push timer table: one row per time, each with its own number of ads ──
+function pusherHourLabel(h) {
+  const n = parseInt(h, 10);
+  const ampm = n < 12 ? 'AM' : 'PM';
+  const h12 = n % 12 === 0 ? 12 : n % 12;
+  return `${String(n).padStart(2, '0')}:00 (${h12} ${ampm})`;
+}
+function pusherSlotRowHtml(hour, ads) {
+  const opts = Array.from({ length: 24 }, (_, h) => `<option value="${h}" ${h === hour ? 'selected' : ''}>${pusherHourLabel(h)}</option>`).join('');
+  return `<tr class="border-t border-slate-100 pusher-slot-row">
+    <td class="px-2 py-1"><select class="pusher-slot-hour rounded-md border border-slate-300 bg-white px-1.5 py-0.5 font-semibold admin-lockable">${opts}</select></td>
+    <td class="px-2 py-1"><input class="pusher-slot-ads w-16 rounded-md border border-violet-300 px-1.5 py-0.5 font-bold text-center admin-lockable" type="number" min="1" max="20" value="${ads}" /></td>
+    <td class="px-2 py-1 text-right"><button type="button" onclick="this.closest('tr').remove()" class="px-1.5 py-0.5 rounded text-rose-600 hover:bg-rose-50 font-bold admin-lockable" title="Remove this time">✕</button></td>
+  </tr>`;
+}
+function renderPusherSlotsTable(sched) {
+  const body = document.getElementById('pusherSlotsBody');
+  if (!body) return;
+  const hrs = Array.isArray(sched.hours) && sched.hours.length ? sched.hours.map(h => parseInt(h, 10)) : [0, 9, 14];
+  const def = parseInt(sched.targetLiveAds, 10) || 6;
+  body.innerHTML = hrs.map(h => pusherSlotRowHtml(h, parseInt((sched.slotAds || {})[String(h)], 10) || def)).join('');
+}
+function addPusherSlotRow() {
+  const body = document.getElementById('pusherSlotsBody');
+  if (!body) return;
+  const used = new Set(readPusherSlots().map(s => s.hour));
+  let h = 12; while (used.has(h) && h < 23) h++;
+  const def = parseInt(document.getElementById('pusherSchedTargetAds')?.value, 10) || 6;
+  body.insertAdjacentHTML('beforeend', pusherSlotRowHtml(h, def));
+}
+function readPusherSlots() {
+  const def = parseInt(document.getElementById('pusherSchedTargetAds')?.value, 10) || 6;
+  const seen = new Map();
+  document.querySelectorAll('#pusherSlotsBody .pusher-slot-row').forEach(tr => {
+    const hour = parseInt(tr.querySelector('.pusher-slot-hour')?.value, 10);
+    const ads = Math.max(1, Math.min(20, parseInt(tr.querySelector('.pusher-slot-ads')?.value, 10) || def));
+    if (Number.isInteger(hour)) seen.set(hour, ads); // same time twice → last row wins
+  });
+  return Array.from(seen, ([hour, ads]) => ({ hour, ads })).sort((a, b) => a.hour - b.hour);
 }
 
 function buildPusherSchedulePayload(enabledOverride = null) {
   const cur = (STATE.rulesState && STATE.rulesState.schedules && STATE.rulesState.schedules.pusherAuto) || {};
+  const slots = readPusherSlots();
   return {
     enabled: enabledOverride !== null ? !!enabledOverride : !!cur.enabled,
     mode: document.getElementById('pusherSchedMode')?.value || 'hours',
-    hours: document.getElementById('pusherSchedHours')?.value || '0, 9, 14',
+    hours: slots.length ? slots.map(s => s.hour).join(', ') : (document.getElementById('pusherSchedHours')?.value || '0, 9, 14'),
+    slots,
     intervalMin: Number(document.getElementById('pusherSchedIntervalMin')?.value) || 180,
     accounts: document.getElementById('pusherSchedAccounts')?.value || 'ALL',
-    targetLiveAds: Number(document.getElementById('pusherSchedTargetAds')?.value) || 6,
+    targetLiveAds: Math.max(1, Math.min(20, parseInt(document.getElementById('pusherSchedTargetAds')?.value, 10) || 6)),
     partnershipMode: document.getElementById('pusherPartnershipMode')?.value || 'config'
   };
 }
@@ -5265,7 +5313,8 @@ async function savePusherSchedule() {
   try {
     await api('/api/rules/schedules', { method: 'PUT', body: JSON.stringify({ pusherAuto: buildPusherSchedulePayload(null) }) });
     await loadRulesState();
-    showToast('Auto Ad Pusher schedule saved!', 'success');
+    const p = buildPusherSchedulePayload(null);
+    showToast(p.mode === 'interval' ? `Auto Ad Pusher saved — ${p.targetLiveAds} ads per ad set.` : `Auto Ad Pusher saved — ${p.slots.map(s => `${s.hour}:00 → ${s.ads} ads`).join(', ')}`, 'success');
   } catch (e) { showErrorBanner(e.message); }
 }
 
@@ -7182,11 +7231,15 @@ function isAdAlreadyInIndexMeta(ad, tgtMeta) {
 
 function getMatchingExistingAdsetsForAds(adsList, { targetStateFilter = '' } = {}) {
   const idxMap = (STATE.topAdsData && STATE.topAdsData.adsetCreativeIndex) || {};
-  const wantKeys = new Set(adsList.map(a => `${a.product}::${a.offer.toLowerCase()}::${a.lang.toLowerCase()}`));
+  const keyOf = (p, o, l) => `${p}::${uiRootKey(o)}::${uiLangOrHindi(l).toLowerCase()}`;
+  const wantKeys = new Set(adsList.map(a => keyOf(uiAdProduct(a), a.offer, a.lang)));
   return Object.values(idxMap).filter(m => {
-    if (!m.offer || !m.lang) return false;
-    const mk = `${m.product}::${m.offer.toLowerCase()}::${m.lang.toLowerCase()}`;
-    if (!wantKeys.has(mk)) return false;
+    if (!m.offer) return false;
+    const campProd = uiCampaignProduct(m.campaignName);
+    const own = uiOwnProduct(m.adsetName);
+    if (own && own !== campProd) return false;
+    if (!wantKeys.has(keyOf(campProd, m.offer, m.lang))) return false;
+    if (!isLangAllowedForStateUi(m.lang, m.state)) return false;
     if (targetStateFilter && targetStateFilter !== 'ALL_OTHER' && m.state !== targetStateFilter) return false;
     return true;
   }).sort((a, b) => a.state.localeCompare(b.state) || a.account.localeCompare(b.account) || a.adsetName.localeCompare(b.adsetName));
@@ -7526,11 +7579,29 @@ function renderTopAdSetsLeverGlobal(filtered) {
   syncTopAdSetSelectAll('global');
 }
 
+// Team rules (same as server lib/presets.js): MT campaigns always say MT, all other campaigns are AT;
+// no language written = Hindi.
+function uiCampaignProduct(name) {
+  return /(?:^|[^A-Za-z])(?:MT|Milk\s*Tea|Milktea|Milti)(?:[^A-Za-z]|$)/i.test(String(name || '')) ? 'MT' : 'AT';
+}
+function uiOwnProduct(name) {
+  const n = String(name || '').trim();
+  if (/^(?:AT|Arjuna?\s*Tea|Arjuna)(?:[\s_\-|]|$)/i.test(n)) return 'AT';
+  if (/^(?:MT|Milk\s*Tea|Milktea|Milti)(?:[\s_\-|]|$)/i.test(n)) return 'MT';
+  return '';
+}
+function uiLangOrHindi(lang) {
+  const l = String(lang || '').trim();
+  return (!l || /^(unknown|other|unclassified|\?)$/i.test(l)) ? 'Hindi' : l;
+}
+function uiAdProduct(a) { return uiOwnProduct(a && a.adName) || String((a && a.product) || '').toUpperCase() || uiCampaignProduct(a && a.campaignName); }
+const uiRootKey = r => String(r || '').toLowerCase().replace(/[^a-z0-9]/g, '').replace(/(videos?|video)$/, '').replace(/s$/, '');
+
 function isLangAllowedForStateUi(lang, state) {
   const map = (STATE.stateAllowedLangs && Object.keys(STATE.stateAllowedLangs).length) ? STATE.stateAllowedLangs : {};
-  const l = String(lang || '').trim().toLowerCase();
+  const l = uiLangOrHindi(lang).toLowerCase();
   const s = String(state || '').trim().toLowerCase();
-  if (!l || l === 'other' || l === 'unclassified' || !s || s === 'unmapped' || s === 'pan india') return true;
+  if (!s || s === 'unmapped' || s === 'pan india') return true;
   if (map[s]) return map[s].includes('*') || map[s].includes(l);
   const matched = Object.keys(map).filter(k => k !== 'up' && k !== 'mp' && k !== 'ncr' && s.includes(k)).sort((a, b) => b.length - a.length);
   if (!matched.length) return true;
@@ -7557,8 +7628,6 @@ async function openTopAdSetsDeployModal(leverKind) {
   if (perSetEl) perSetEl.value = '';
   STATE.topAdSetsDeployCtx.perSet = {};
   renderTopAdSetsPerSet();
-  const ignoreEl = document.getElementById('topAdSetsIgnoreLangLock');
-  if (ignoreEl) ignoreEl.checked = false;
   document.getElementById('modalTopAdSetsDeploy').classList.remove('hidden');
   document.getElementById('topAdSetsDeployCampList').innerHTML = '<div class="p-6 text-center text-slate-500">Loading active campaigns & ad set counts...</div>';
   try {
@@ -7591,7 +7660,7 @@ function renderTopAdSetsDeployCampaigns() {
   const acct = document.getElementById('topAdSetsTgtAcctFilter')?.value || 'ALL';
   const q = document.getElementById('topAdSetsTgtSearch')?.value || '';
   const maxCap = Math.max(1, Math.min(20, parseInt(document.getElementById('topAdSetsMaxPerCamp')?.value || '10', 10) || 10));
-  const ignoreLock = !!document.getElementById('topAdSetsIgnoreLangLock')?.checked;
+  const ignoreLock = false; // state ↔ language rule is always on
   const list = ctx.campaigns.filter(c => {
     if (!AcctMulti.has('topAdSetsTgtAcctFilter', c.account)) return false;
     if (q && !matchesMultiSearch(q, [c.account, c.state, c.campaignName, c.campaignId])) return false;
@@ -7600,7 +7669,8 @@ function renderTopAdSetsDeployCampaigns() {
   document.getElementById('topAdSetsDeployCampList').innerHTML = list.map(c => {
     const activeCnt = Number(c.activeAdsetCount !== undefined ? c.activeAdsetCount : (c.adsetCount || 0));
     const slotsLeft = Math.max(0, maxCap - activeCnt);
-    const matchingCount = ctx.sourceAdSets.filter(sa => ignoreLock || isLangAllowedForStateUi(sa.lang, c.state)).length;
+    const campProd = uiCampaignProduct(c.campaignName);
+    const matchingCount = ctx.sourceAdSets.filter(sa => (uiOwnProduct(sa.adsetName) || String(sa.product || '').toUpperCase() || uiCampaignProduct(sa.campaignName)) === campProd && (ignoreLock || isLangAllowedForStateUi(sa.lang, c.state))).length;
     const langBlocked = matchingCount === 0;
     const capTxt = langBlocked
       ? `Blocked (Lang Rule)`
@@ -7710,7 +7780,7 @@ async function confirmTopAdSetsDeployExecution() {
   const maxAdsetsPerCamp = Math.max(1, Math.min(20, parseInt(document.getElementById('topAdSetsMaxPerCamp')?.value || '10', 10) || 10));
   const bgt = parseFloat(document.getElementById('topAdSetsBudget')?.value || '');
   const bid = parseFloat(document.getElementById('topAdSetsBid')?.value || '');
-  const ignoreLangLock = !!document.getElementById('topAdSetsIgnoreLangLock')?.checked;
+  const ignoreLangLock = false; // always on
   const targetCampaigns = ctx.campaigns.filter(c => ctx.selectedCampIds.has(c.campaignId) && (ignoreLangLock || ctx.sourceAdSets.some(sa => isLangAllowedForStateUi(sa.lang, c.state))));
   if (!targetCampaigns.length) return showErrorBanner('Select at least one compatible target campaign.');
 
@@ -7909,8 +7979,6 @@ async function openTopAdsDeployModal(sourceAds, defaultMode = 'existing_adset', 
   if (maxEl && (!maxEl.value || Number(maxEl.value) === 20)) maxEl.value = '8';
   const bidEl = document.getElementById('topDeployBid');
   if (bidEl) bidEl.value = '';
-  const matchChk = document.getElementById('topDeployMatchSameRL');
-  if (matchChk) matchChk.checked = true;
   document.getElementById('modalTopAdsDeployTarget').classList.remove('hidden');
   renderTopDeployTargetOptions();
   if (!STATE.topDeployCtx.campaigns && defaultMode === 'new_adset') {
@@ -7959,7 +8027,9 @@ async function renderTopDeployTargetOptions() {
   if (!ctx) return;
   const mode = document.getElementById('topDeployMode').value;
   const q = document.getElementById('topDeploySearch').value || '';
-  const sameRLOnly = !!document.getElementById('topDeployMatchSameRL')?.checked;
+  const sameRLOnly = true; // root + language match is always on
+  const inAcct = a => !window.AcctMulti || AcctMulti.has('topDeployTgtAcctFilter', a);
+  const srcProducts = new Set(ctx.sourceAds.map(uiAdProduct));
   const maxCap = Math.max(1, Math.min(50, parseInt(document.getElementById('topDeployMaxAds')?.value || '8', 10) || 8));
 
   const newOptsEl = document.getElementById('topDeployNewOpts');
@@ -7972,17 +8042,21 @@ async function renderTopDeployTargetOptions() {
 
   if (mode === 'existing_adset') {
     const allAdsets = Object.values((STATE.topAdsData && STATE.topAdsData.adsetCreativeIndex) || {});
-    const wantKeys = new Set(ctx.sourceAds.map(a => `${a.product}::${a.offer.toLowerCase()}::${a.lang.toLowerCase()}`));
+    const keyOf = (p, o, l) => `${p}::${uiRootKey(o)}::${uiLangOrHindi(l).toLowerCase()}`;
+    const wantKeys = new Set(ctx.sourceAds.map(a => keyOf(uiAdProduct(a), a.offer, a.lang)));
     const adsets = allAdsets.filter(m => {
-      if (sameRLOnly && (!m.offer || !m.lang || !wantKeys.has(`${m.product}::${m.offer.toLowerCase()}::${m.lang.toLowerCase()}`))) return false;
+      if (!inAcct(m.account)) return false;
+      const campProd = uiCampaignProduct(m.campaignName);
+      const own = uiOwnProduct(m.adsetName);
+      if (own && own !== campProd) return false; // crossed ad set (MT ad set in AT campaign or the other way)
+      if (!m.offer || !wantKeys.has(keyOf(campProd, m.offer, m.lang))) return false;
+      if (!isLangAllowedForStateUi(m.lang, m.state)) return false;
       if (q && !matchesMultiSearch(q, [m.account, m.state, m.adsetName, m.campaignName, m.adsetId, m.offer, m.lang])) return false;
       return true;
     }).sort((a, b) => a.state.localeCompare(b.state) || a.account.localeCompare(b.account) || a.adsetName.localeCompare(b.adsetName));
 
     wrap.innerHTML = adsets.map(m => {
-      const relevantAds = (sameRLOnly && m.offer && m.lang)
-        ? ctx.sourceAds.filter(a => a.product === m.product && a.offer.toLowerCase() === m.offer.toLowerCase() && a.lang.toLowerCase() === m.lang.toLowerCase())
-        : ctx.sourceAds;
+      const relevantAds = ctx.sourceAds.filter(a => uiAdProduct(a) === uiCampaignProduct(m.campaignName) && uiRootKey(a.offer) === uiRootKey(m.offer) && uiLangOrHindi(a.lang).toLowerCase() === uiLangOrHindi(m.lang).toLowerCase());
       const missingCnt = relevantAds.filter(a => !isAdAlreadyInIndexMeta(a, m)).length;
       const liveActive = Number(m.activeAdsCount || 0);
       const slotsLeft = Math.max(0, maxCap - liveActive);
@@ -8014,7 +8088,10 @@ async function renderTopDeployTargetOptions() {
       const campRes = await api('/api/campaigns/existing', { method: 'POST', body: JSON.stringify({ accounts: ['ALL'], includePaused: false }) }).catch(() => ({ campaigns: [] }));
       ctx.campaigns = campRes.campaigns || [];
     }
-    const camps = (ctx.campaigns || []).filter(c => c.sampleAdsetId && (!q || matchesMultiSearch(q, [c.account, c.state, c.campaignName, c.campaignId])));
+    const camps = (ctx.campaigns || []).filter(c => c.sampleAdsetId && inAcct(c.account)
+      && srcProducts.has(uiCampaignProduct(c.campaignName))
+      && ctx.sourceAds.some(a => uiAdProduct(a) === uiCampaignProduct(c.campaignName) && isLangAllowedForStateUi(a.lang, c.state))
+      && (!q || matchesMultiSearch(q, [c.account, c.state, c.campaignName, c.campaignId])));
     wrap.innerHTML = camps.map(c => `
       <label class="flex items-center justify-between gap-2 p-1.5 rounded hover:bg-white cursor-pointer">
         <span class="flex items-center gap-2 min-w-0"><input type="checkbox" ${ctx.selectedTargetIds.has(c.campaignId) ? 'checked' : ''} onchange="STATE.topDeployCtx.selectedTargetIds[this.checked ? 'add' : 'delete']('${esc(c.campaignId)}')" class="top-deploy-vis-chk" data-tid="${esc(c.campaignId)}" /> <strong class="shrink-0">${esc(c.account)}</strong> <span class="text-indigo-700 font-semibold shrink-0">${esc(c.state)}</span> <span class="truncate">${esc(c.campaignName)}</span></span>
@@ -8041,7 +8118,7 @@ async function confirmTopAdsDeployExecution() {
   const budgetRs = parseFloat(document.getElementById('topDeployBudget').value) || 500;
   const bidVal = parseFloat(document.getElementById('topDeployBid')?.value || '');
   const bidRs = (Number.isFinite(bidVal) && bidVal > 0) ? bidVal : null;
-  const matchSameRootLang = !!document.getElementById('topDeployMatchSameRL')?.checked;
+  const matchSameRootLang = true; // always on
   const customName = document.getElementById('topDeployNameInput').value.trim();
 
   let targets = [];
