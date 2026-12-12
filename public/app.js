@@ -165,28 +165,99 @@ async function withBusyAction(key, title, subtitle, btnId, fn) {
   }
 }
 
-function showLoadingOverlay(title, subtitle) {
-  const el = document.getElementById('loadingOverlay');
+// ── Work-in-progress box (dark, draggable, minimizable). It never pops open by itself:
+// it starts as a small pill and opens only when the user clicks it (that choice is remembered).
+const WORK_DOCK = { busy: null, live: null, started: 0, open: false, pos: null, wired: false };
+try {
+  WORK_DOCK.open = localStorage.getItem('workDockOpen') === '1';
+  WORK_DOCK.pos = JSON.parse(localStorage.getItem('workDockPos') || 'null');
+} catch {}
+
+function placeWorkDock() {
+  const el = document.getElementById('workDock');
+  if (!el || !WORK_DOCK.pos) return;
+  const x = Math.max(4, Math.min(WORK_DOCK.pos.x, window.innerWidth - el.offsetWidth - 4));
+  const y = Math.max(4, Math.min(WORK_DOCK.pos.y, window.innerHeight - el.offsetHeight - 4));
+  Object.assign(el.style, { left: `${x}px`, top: `${y}px`, right: 'auto', bottom: 'auto' });
+}
+
+function setWorkDockOpen(open) {
+  WORK_DOCK.open = open;
+  try { localStorage.setItem('workDockOpen', open ? '1' : '0'); } catch {}
+  renderWorkDock();
+}
+
+function wireWorkDock() {
+  const el = document.getElementById('workDock');
+  if (!el || WORK_DOCK.wired) return;
+  WORK_DOCK.wired = true;
+  let drag = null;
+  el.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || e.target.closest('#workDockMin') || !e.target.closest('#workDockPill, #workDockHead')) return;
+    const r = el.getBoundingClientRect();
+    drag = { dx: e.clientX - r.left, dy: e.clientY - r.top, x0: e.clientX, y0: e.clientY, moved: false, pill: !!e.target.closest('#workDockPill') };
+    el.setPointerCapture(e.pointerId);
+  });
+  el.addEventListener('pointermove', e => {
+    if (!drag) return;
+    if (!drag.moved && Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) < 4) return;
+    drag.moved = true;
+    WORK_DOCK.pos = { x: e.clientX - drag.dx, y: e.clientY - drag.dy };
+    placeWorkDock();
+  });
+  el.addEventListener('pointerup', () => {
+    if (!drag) return;
+    const { moved, pill } = drag;
+    drag = null;
+    if (moved) { try { localStorage.setItem('workDockPos', JSON.stringify(WORK_DOCK.pos)); } catch {} }
+    else if (pill) setWorkDockOpen(true);
+  });
+  el.addEventListener('pointercancel', () => { drag = null; });
+  // keyboard open (mouse/touch opening is handled by pointerup above)
+  document.getElementById('workDockPill').addEventListener('click', e => { if (e.detail === 0) setWorkDockOpen(true); });
+  document.getElementById('workDockMin').addEventListener('click', () => setWorkDockOpen(false));
+  window.addEventListener('resize', placeWorkDock);
+}
+
+function renderWorkDock() {
+  const el = document.getElementById('workDock');
   if (!el) return;
-  document.getElementById('loadingOverlayTitle').textContent = title || 'Working...';
-  document.getElementById('loadingOverlaySub').textContent = subtitle || 'Please wait — preventing duplicate clicks.';
-  const timerEl = document.getElementById('loadingOverlayTimer');
-  const started = Date.now();
-  timerEl.textContent = 'Elapsed: 0s';
-  if (loadingTimerInterval) clearInterval(loadingTimerInterval);
-  loadingTimerInterval = setInterval(() => {
-    timerEl.textContent = `Elapsed: ${Math.floor((Date.now() - started) / 1000)}s`;
-  }, 500);
+  wireWorkDock();
+  const { busy, live } = WORK_DOCK;
+  if (!busy && !live) {
+    el.classList.add('hidden');
+    if (loadingTimerInterval) { clearInterval(loadingTimerInterval); loadingTimerInterval = null; }
+    return;
+  }
+  const title = busy ? busy.title : 'Working…';
+  const sub = live ? live.label : busy.sub;
+  const pct = live ? Math.min(100, live.pct || 0) : null;
+  const tick = () => { document.getElementById('workDockTimer').textContent = `Elapsed: ${Math.floor((Date.now() - WORK_DOCK.started) / 1000)}s`; };
+  if (!loadingTimerInterval) {
+    WORK_DOCK.started = Date.now();
+    loadingTimerInterval = setInterval(tick, 500);
+  }
+  tick();
+  document.getElementById('workDockTitle').textContent = title;
+  document.getElementById('workDockSub').textContent = sub || '';
+  document.getElementById('workDockPillText').textContent = busy ? title : (sub || title);
+  document.getElementById('workDockPillPct').textContent = pct == null ? '' : `${pct}%`;
+  document.getElementById('workDockPct').textContent = pct == null ? '' : `${pct}%`;
+  document.getElementById('workDockBar').style.width = `${pct == null ? 100 : pct}%`;
   el.classList.remove('hidden');
+  document.getElementById('workDockPill').classList.toggle('hidden', WORK_DOCK.open);
+  document.getElementById('workDockCard').classList.toggle('hidden', !WORK_DOCK.open);
+  placeWorkDock();
+}
+
+function showLoadingOverlay(title, subtitle) {
+  WORK_DOCK.busy = { title: title || 'Working…', sub: subtitle || 'Please wait — preventing duplicate clicks.' };
+  renderWorkDock();
 }
 
 function hideLoadingOverlay() {
-  if (loadingTimerInterval) {
-    clearInterval(loadingTimerInterval);
-    loadingTimerInterval = null;
-  }
-  const el = document.getElementById('loadingOverlay');
-  if (el) el.classList.add('hidden');
+  WORK_DOCK.busy = null;
+  renderWorkDock();
 }
 
 function showRateLimitPopup(items, contextType) {
@@ -4562,9 +4633,91 @@ async function loadRulesState() {
   } catch {}
 }
 
+// ── Exclude campaign / ad set IDs: each automation has its own list ──
+const EXCL_RULE_NAMES = {
+  autoApply: 'Auto-Apply Pause/Unpause',
+  budgetAuto: 'Budget Auto-Raise',
+  nightlyCut: 'Nightly Spend Cut',
+  highSpendCut: '2:00 AM High-Spend -40%',
+  salesCut: 'Sales Budget Cut',
+  pusherAuto: 'Auto Ad Pusher'
+};
+let exclRule = '';
+
+function excludedIdsFor(rule) {
+  return ((STATE.rulesState && STATE.rulesState.ruleExclusions) || {})[rule] || [];
+}
+
+function renderExcludedCampaigns() {
+  Object.keys(EXCL_RULE_NAMES).forEach(rule => {
+    const btn = document.getElementById(`exclBtn-${rule}`);
+    if (!btn) return;
+    const n = excludedIdsFor(rule).length;
+    btn.textContent = `Exclude IDs (${n})`;
+    btn.classList.toggle('!bg-amber-100', n > 0);
+    btn.classList.toggle('!border-amber-400', n > 0);
+    btn.classList.toggle('!text-amber-900', n > 0);
+  });
+  const chips = document.getElementById('exclChips');
+  if (!chips || !exclRule) return;
+  document.getElementById('exclRuleName').textContent = EXCL_RULE_NAMES[exclRule];
+  chips.innerHTML = excludedIdsFor(exclRule).map(id => `<span class="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-mono text-slate-800">${esc(id)}<button type="button" onclick="removeExcludedCampaign('${esc(id)}')" class="text-rose-600 font-bold admin-lockable" title="Remove">×</button></span>`).join('')
+    || '<span class="text-[11px] text-slate-500">Nothing excluded from this automation.</span>';
+}
+
+function openExclPanel(rule) {
+  if (exclRule !== rule) document.getElementById('exclInput').value = '';
+  exclRule = rule;
+  const panel = document.getElementById('exclPanel');
+  panel.classList.remove('hidden');
+  renderExcludedCampaigns();
+  panel.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+
+function closeExclPanel() {
+  document.getElementById('exclPanel').classList.add('hidden');
+}
+
+async function saveExcludedCampaigns(rule, ids, okMsg) {
+  try {
+    const res = await api('/api/rules/exclusions', { method: 'PUT', body: JSON.stringify({ rule, ids }) });
+    if (!res.ok) throw new Error(res.error || 'Could not save the list.');
+    STATE.rulesState.ruleExclusions = { ...(STATE.rulesState.ruleExclusions || {}), [rule]: res.ids };
+    renderExcludedCampaigns();
+    showToast(okMsg(res.ids), 'success');
+    return true;
+  } catch (e) {
+    showToast(e.message, 'error');
+    return false;
+  }
+}
+
+async function addExcludedCampaigns() {
+  const rule = exclRule;
+  const input = document.getElementById('exclInput');
+  const found = input.value.match(/\d{8,}/g) || [];
+  if (!found.length) return showToast('Paste at least one campaign ID or ad set ID (numbers only).', 'warn');
+  const current = excludedIdsFor(rule);
+  const ok = await saveExcludedCampaigns(rule, [...current, ...found], list => `${EXCL_RULE_NAMES[rule]}: ${list.length} ID(s) excluded, ${list.length - current.length} new.`);
+  if (ok) input.value = '';
+}
+
+function removeExcludedCampaign(id) {
+  const rule = exclRule;
+  saveExcludedCampaigns(rule, excludedIdsFor(rule).filter(x => x !== id), () => `${id} is back under ${EXCL_RULE_NAMES[rule]}.`);
+}
+
+function clearExcludedCampaigns() {
+  const rule = exclRule;
+  const current = excludedIdsFor(rule);
+  if (!current.length || !confirm(`Remove all ${current.length} ID(s) from the ${EXCL_RULE_NAMES[rule]} exclude list?`)) return;
+  saveExcludedCampaigns(rule, [], () => `${EXCL_RULE_NAMES[rule]}: exclude list is now empty.`);
+}
+
 function renderRulesAll() {
   const st = STATE.rulesState;
   if (!st) return;
+  renderExcludedCampaigns();
 
   const sched = st.schedules || {};
   const autoOn = !!(sched.autoApply && sched.autoApply.enabled);
@@ -6167,14 +6320,13 @@ function renderTeamActivity() {
 }
 
 function showLiveBanner(pct, label) {
-  document.getElementById('liveBannerWrap').classList.remove('hidden');
-  document.getElementById('liveBannerPct').textContent = `${pct || 0}%`;
-  document.getElementById('liveBannerLabel').textContent = label || 'Working...';
-  document.getElementById('liveBannerBar').style.width = `${Math.min(100, pct || 0)}%`;
+  WORK_DOCK.live = { pct: pct || 0, label: label || 'Working…' };
+  renderWorkDock();
 }
 
 function hideLiveBanner() {
-  document.getElementById('liveBannerWrap').classList.add('hidden');
+  WORK_DOCK.live = null;
+  renderWorkDock();
 }
 
 function showToast(msg, type = 'info') {

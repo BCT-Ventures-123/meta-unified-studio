@@ -80,6 +80,7 @@ const {
   DEFAULT_RULES_CONFIG,
   loadRulesStore,
   saveRulesStore,
+  setExcludedCampaignIds,
   getRulesStatePayload,
   runRulesDryRun,
   runRulesApplyNow,
@@ -2649,6 +2650,16 @@ const server = http.createServer(async (req, res) => {
       saveRulesStore(rs);
       appendTeamActivity({ user: session.displayName, module: 'Rules Config', account: 'ALL', summary: 'Updated Rule Thresholds' });
       return sendJson(res, 200, { ok: true, config: rs.config });
+    }
+
+    if (req.method === 'PUT' && pathname === '/api/rules/exclusions') {
+      if (!requireAdmin()) return;
+      const body = await readJsonBody(req);
+      let ids;
+      try { ids = setExcludedCampaignIds(String(body.rule || ''), body.ids); }
+      catch (e) { return sendJson(res, 400, { ok: false, error: e.message }); }
+      appendTeamActivity({ user: session.displayName, module: 'Rules Config', account: 'ALL', summary: `${body.rule}: exclude list now has ${ids.length} ID(s)` });
+      return sendJson(res, 200, { ok: true, rule: body.rule, ids });
     }
 
     if (req.method === 'PUT' && pathname === '/api/rules/budget-config') {

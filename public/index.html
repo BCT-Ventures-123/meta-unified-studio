@@ -34,6 +34,23 @@
     }
 
     /* Clean Studio Dark Mode */
+    #workDock { position: fixed; right: 16px; bottom: 16px; z-index: 96; font-size: 12px; color: #E2E8F0; user-select: none; touch-action: none; }
+    #workDock.hidden, #workDock .hidden { display: none; }
+    #workDockPill, #workDockCard { background: #0F172A; border: 1px solid #334155; box-shadow: 0 12px 32px rgba(0,0,0,.45); color: #E2E8F0; }
+    #workDockPill { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 999px; font-weight: 600; cursor: grab; max-width: 260px; }
+    #workDockPillText { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #workDockPillPct, #workDockPct { color: #60A5FA; font-weight: 700; }
+    #workDockCard { width: min(300px, calc(100vw - 24px)); border-radius: 14px; padding: 10px 12px; }
+    #workDockHead { display: flex; align-items: center; gap: 8px; cursor: grab; font-weight: 700; }
+    #workDockTitle { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #workDockMin { color: #94A3B8; padding: 0 6px; font-size: 14px; cursor: pointer; }
+    #workDockMin:hover { color: #fff; }
+    #workDockSub { margin: 6px 0; color: #94A3B8; max-height: 48px; overflow: auto; word-break: break-word; }
+    #workDock .wd-track { height: 5px; border-radius: 9px; background: #1E293B; overflow: hidden; }
+    #workDockBar { height: 100%; width: 0; background: #3B82F6; transition: width .3s; }
+    #workDock .wd-foot { display: flex; justify-content: space-between; margin-top: 6px; color: #94A3B8; font-size: 11px; }
+    #workDock .wd-spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid #334155; border-top-color: #60A5FA; animation: spin 1s linear infinite; flex-shrink: 0; }
+    @keyframes spin { to { transform: rotate(360deg); } }
     html.dark body { background-color: #0B1120; color: #E2E8F0; }
     html.dark .thin-scroll::-webkit-scrollbar-track { background: #0F172A; }
     html.dark .thin-scroll::-webkit-scrollbar-thumb { background: #334155; }
@@ -197,22 +214,6 @@
       </div>
     </header>
 
-    <!-- INLINE LIVE PROGRESS BANNER (SHOWN WHEN ANY TASK IS RUNNING OR ERROR OCCURS) -->
-    <div id="liveBannerWrap" class="hidden max-w-[1520px] w-full mx-auto px-4 sm:px-6 pt-3">
-      <div class="bg-white rounded-xl border border-slate-200 px-4 py-2.5 shadow-sm flex items-center gap-3">
-        <span class="w-2.5 h-2.5 rounded-full bg-[#1877F2] animate-ping shrink-0"></span>
-        <div class="flex-1 min-w-0">
-          <div class="flex items-center justify-between text-xs mb-1">
-            <span id="liveBannerLabel" class="font-semibold text-slate-800 truncate">Working...</span>
-            <span id="liveBannerPct" class="font-bold text-[#1877F2]">0%</span>
-          </div>
-          <div class="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
-            <div id="liveBannerBar" class="h-full bg-[#1877F2] transition-all duration-300" style="width: 0%"></div>
-          </div>
-        </div>
-      </div>
-    </div>
-
     <div id="errorAlertBanner" class="hidden max-w-[1520px] w-full mx-auto px-4 sm:px-6 pt-3">
       <div class="rounded-xl bg-rose-50 border border-rose-200 p-3 flex items-start gap-2.5">
         <i data-lucide="alert-triangle" class="w-4 h-4 text-rose-600 shrink-0 mt-0.5"></i>
@@ -240,13 +241,19 @@
       </div>
     </div>
 
-    <!-- FULL-SCREEN LOADING OVERLAY (PREVENTS DOUBLE-CLICKS & SHOWS LIVE PROGRESS) -->
-    <div id="loadingOverlay" class="hidden fixed inset-0 z-[90] bg-slate-900/40 backdrop-blur-[2px] flex items-center justify-center p-4">
-      <div class="w-full max-w-sm bg-white rounded-3xl shadow-2xl border border-slate-200 p-6 text-center space-y-3">
-        <div class="mx-auto w-12 h-12 rounded-full border-4 border-blue-100 border-t-[#1877F2] animate-spin"></div>
-        <h3 id="loadingOverlayTitle" class="text-sm font-bold text-slate-900">Loading Live Data...</h3>
-        <p id="loadingOverlaySub" class="text-xs text-slate-500">Fetching healthy Meta accounts in parallel. Please wait — do not click again.</p>
-        <p id="loadingOverlayTimer" class="text-[11px] font-bold text-[#1877F2]">Elapsed: 0s</p>
+    <!-- WORK-IN-PROGRESS BOX: dark, draggable, minimizable; opens only when the user clicks it -->
+    <div id="workDock" class="hidden">
+      <button type="button" id="workDockPill" title="Click to open · drag to move">
+        <span class="wd-spin"></span><span id="workDockPillText">Working…</span><span id="workDockPillPct"></span>
+      </button>
+      <div id="workDockCard" class="hidden">
+        <div id="workDockHead" title="Drag to move">
+          <span class="wd-spin"></span><span id="workDockTitle">Working…</span>
+          <button type="button" id="workDockMin" title="Make smaller">▾</button>
+        </div>
+        <p id="workDockSub"></p>
+        <div class="wd-track"><div id="workDockBar"></div></div>
+        <div class="wd-foot"><span id="workDockTimer">Elapsed: 0s</span><span id="workDockPct"></span></div>
       </div>
     </div>
 
@@ -1467,6 +1474,7 @@
               <div>
                 <p class="text-xs font-bold text-slate-900">Auto-Apply Pause/Unpause</p>
                 <p id="autoApplyMeta" class="text-[11px] text-slate-500">Every 30 min</p>
+                <button type="button" id="exclBtn-autoApply" onclick="openExclPanel('autoApply')" class="mt-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100"title="Exclude campaigns or ad sets from this automation">Exclude IDs (0)</button>
               </div>
               <div class="flex items-center gap-2">
                 <input type="number" id="schedIntervalMin" value="30" min="5" max="180" class="w-12 rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-xs font-semibold text-center admin-lockable" />
@@ -1478,6 +1486,7 @@
               <div>
                 <p class="text-xs font-bold text-slate-900">Budget Auto-Raise</p>
                 <p id="budgetAutoMeta" class="text-[11px] text-slate-500">1 sale→max ₹600 · +300/sale · 30m</p>
+                <button type="button" id="exclBtn-budgetAuto" onclick="openExclPanel('budgetAuto')" class="mt-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100"title="Exclude campaigns or ad sets from this automation">Exclude IDs (0)</button>
               </div>
               <div class="flex items-center gap-1.5">
                 <button onclick="triggerBudgetJob(false)" class="px-2 py-1 rounded-lg text-[11px] font-semibold bg-white border border-slate-300 hover:bg-slate-100">Dry</button>
@@ -1488,6 +1497,7 @@
               <div>
                 <p class="text-xs font-bold text-slate-900">Nightly Spend Cut</p>
                 <p id="nightlyCutMeta" class="text-[11px] text-slate-500">Floor ₹300 · &lt;80% spend (Today)</p>
+                <button type="button" id="exclBtn-nightlyCut" onclick="openExclPanel('nightlyCut')" class="mt-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100"title="Exclude campaigns or ad sets from this automation">Exclude IDs (0)</button>
               </div>
               <div class="flex items-center gap-1.5">
                 <input type="time" id="schedNightlyTime" value="23:30" onchange="saveScheduleTime('nightlyCut', this.value)" class="rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-semibold admin-lockable" />
@@ -1499,6 +1509,7 @@
               <div>
                 <p class="text-xs font-bold text-slate-900">2:00 AM High-Spend -40%</p>
                 <p id="highSpendCutMeta" class="text-[11px] text-slate-600">Yest &gt; ₹5,000 → -40% budget</p>
+                <button type="button" id="exclBtn-highSpendCut" onclick="openExclPanel('highSpendCut')" class="mt-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100"title="Exclude campaigns or ad sets from this automation">Exclude IDs (0)</button>
               </div>
               <div class="flex items-center gap-1.5">
                 <input type="time" id="schedHighSpendTime" value="02:00" onchange="saveScheduleTime('highSpendCut', this.value)" class="rounded-lg border border-rose-200 bg-white px-1.5 py-1 text-[11px] font-semibold admin-lockable" />
@@ -1511,6 +1522,7 @@
                 <p class="text-xs font-bold text-slate-900">Sales Budget Cut</p>
                 <p id="salesCutMeta" class="text-[11px] text-slate-600">0/1→₹300 · 2→₹600 · Yest 03:00 Auto</p>
                 <p id="salesCutDataRange" class="text-[10px] font-semibold text-amber-800"></p>
+                <button type="button" id="exclBtn-salesCut" onclick="openExclPanel('salesCut')" class="mt-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100"title="Exclude campaigns or ad sets from this automation">Exclude IDs (0)</button>
               </div>
               <div class="flex items-center gap-1.5">
                 <input type="time" id="schedSalesCutTime" value="03:00" onchange="saveScheduleTime('salesCut', this.value)" class="rounded-lg border border-amber-200 bg-white px-1.5 py-1 text-[11px] font-semibold admin-lockable" />
@@ -1523,6 +1535,7 @@
               <div>
                 <p class="text-xs font-bold text-slate-900">Auto Ad Pusher</p>
                 <p id="pusherAutoRulesMeta" class="text-[11px] text-slate-500">0, 9, 14 IST · Own Page</p>
+                <button type="button" id="exclBtn-pusherAuto" onclick="openExclPanel('pusherAuto')" class="mt-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100"title="Exclude campaigns or ad sets from this automation">Exclude IDs (0)</button>
               </div>
               <div class="flex items-center gap-1.5">
                 <button onclick="runAutoPusherDryRun()" class="px-2 py-1 rounded-lg text-[11px] font-semibold bg-white border border-violet-300 text-violet-700 hover:bg-violet-50" title="Test: show which ad sets would get how many ads. Nothing is created on Meta.">Dry</button>
@@ -1530,6 +1543,23 @@
                 <button onclick="togglePusherAutoSchedule()" id="btnTogglePusherAutoRules" class="px-3 py-1 rounded-lg text-xs font-bold bg-slate-200 text-slate-700 admin-lockable">OFF</button>
               </div>
             </div>
+          </div>
+
+          <!-- Exclude list of the automation whose "Exclude campaigns" button was clicked -->
+          <div id="exclPanel" class="hidden rounded-xl border-2 border-slate-300 bg-slate-50 p-3 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <div>
+                <p class="text-xs font-bold text-slate-900">Exclude campaigns / ad sets from: <span id="exclRuleName"></span></p>
+                <p class="text-[11px] text-slate-500">Only this automation skips them. All other automations still act on them.</p>
+              </div>
+              <button type="button" onclick="closeExclPanel()" class="px-3 py-1 rounded-lg text-[11px] font-bold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100">Close</button>
+            </div>
+            <textarea id="exclInput" rows="3" placeholder="Paste campaign IDs and/or ad set IDs (new line, comma or space)" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono admin-lockable"></textarea>
+            <div class="flex flex-wrap gap-2">
+              <button type="button" onclick="addExcludedCampaigns()" class="px-3 py-1.5 rounded-lg text-[11px] font-bold bg-slate-900 text-white hover:bg-slate-700 admin-lockable">Add to exclude list</button>
+              <button type="button" onclick="clearExcludedCampaigns()" class="px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 admin-lockable">Remove all</button>
+            </div>
+            <div id="exclChips" class="flex flex-wrap gap-1.5 max-h-40 overflow-auto"></div>
           </div>
 
           <!-- 3 Clean Sub-Tabs -->
