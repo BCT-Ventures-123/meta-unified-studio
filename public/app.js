@@ -6671,9 +6671,9 @@ async function openBestAdSetsModal({ forceRescan = false } = {}) {
 
   const stLbl = document.getElementById('bestSetsBuilderStateLbl');
   const bState = document.getElementById('fState')?.value || 'APTS';
-  if (stLbl) stLbl.textContent = formatLocLabel(bState);
+  if (stLbl) stLbl.textContent = locNameLabel(bState);
   const scopeStateOpt = document.getElementById('bestSetsScopeStateOpt');
-  if (scopeStateOpt) scopeStateOpt.textContent = `Over State Only (${formatLocLabel(bState)})`;
+  if (scopeStateOpt) scopeStateOpt.textContent = `Over State Only (${locNameLabel(bState)})`;
 
   const listEl = document.getElementById('bestAdSetsList');
   if (forceRescan || !STATE.topAdsData || !Array.isArray(STATE.topAdsData.ads) || !STATE.topAdsData.ads.length) {
@@ -6704,7 +6704,7 @@ function rebuildBestAdSetsCandidates({ autoSelect = false } = {}) {
   const scopeMode = document.getElementById('bestSetsScope')?.value || 'all';
   const bState = document.getElementById('fState')?.value || 'APTS';
   const scopeStateOpt = document.getElementById('bestSetsScopeStateOpt');
-  if (scopeStateOpt) scopeStateOpt.textContent = `Over State Only (${formatLocLabel(bState)})`;
+  if (scopeStateOpt) scopeStateOpt.textContent = `Over State Only (${locNameLabel(bState)})`;
   const targetStatesSet = scopeMode === 'state' ? canonBestSetsStates(bState) : null;
 
   const scopedAds = targetStatesSet
@@ -6719,7 +6719,7 @@ function rebuildBestAdSetsCandidates({ autoSelect = false } = {}) {
   const hint = document.getElementById('bestAdSetsWindowHint');
   if (hint && data.window) {
     hint.textContent = scopeMode === 'state' && targetStatesSet
-      ? `Source: Top Ads ${data.window.since || ''}..${data.window.until || ''} · ${scopedAds.length} winning ad(s) in ${formatLocLabel(bState)} (of ${allAds.length} total).`
+      ? `Source: Top Ads ${data.window.since || ''}..${data.window.until || ''} · ${scopedAds.length} winning ad(s) in ${locNameLabel(bState)} (of ${allAds.length} total).`
       : `Source: Top Ads ${data.window.since || ''}..${data.window.until || ''} (${allAds.length} total winning ads across all accounts & states) — pick Best Ad Sets count & exact Best Ads inside each.`;
   }
 
