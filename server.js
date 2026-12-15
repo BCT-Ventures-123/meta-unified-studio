@@ -176,6 +176,7 @@ const {
   getLastTopAdsScan,
   scanTopAds,
   queryCachedTopAds,
+  lookupAdSetsByIds,
   deployTopAdsIntoAdSet,
   launchTopAdsIntoTargets,
   fetchExistingCampaigns,
@@ -2365,6 +2366,13 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, data);
     }
 
+    if (req.method === 'POST' && pathname === '/api/top-ads/lookup-adsets') {
+      const body = await readJsonBody(req);
+      const ids = Array.isArray(body.ids) ? body.ids : String(body.ids || '').split(/[\s,;|\n]+/);
+      const adsets = await lookupAdSetsByIds(ids);
+      return sendJson(res, 200, { ok: true, adsets });
+    }
+
     if (req.method === 'POST' && pathname === '/api/top-ads/launch') {
       const body = await readJsonBody(req);
       const sourceAds = Array.isArray(body.sourceAds) ? body.sourceAds : [];
@@ -2385,6 +2393,7 @@ const server = http.createServer(async (req, res) => {
         relaunchStyle: body.relaunchStyle === 'fresh_copy' ? 'fresh_copy' : 'unpause',
         targets,
         maxAds: body.maxAds || 20,
+        targetTotalMode: body.targetTotalMode !== false,
         matchSameRootLang: body.matchSameRootLang !== false,
         launchStatus: body.launchStatus === 'PAUSED' ? 'PAUSED' : 'ACTIVE',
         partnershipMode: body.partnershipMode || 'Auto',

@@ -2408,17 +2408,24 @@
         <button onclick="closeModal('modalTopAdsDeployTarget')" class="p-1 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
       </div>
       <p id="topDeploySub" class="text-[11px] text-slate-600"></p>
-      <div class="grid grid-cols-2 gap-2">
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
         <div>
           <label class="block font-semibold mb-1">Mode</label>
           <select id="topDeployMode" onchange="renderTopDeployTargetOptions()" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-semibold">
-            <option value="existing_adset">Push Missing into Existing Ad Set(s)</option>
+            <option value="existing_adset">Push into Existing Ad Set(s)</option>
             <option value="new_adset">Optional: Create New Ad Set</option>
           </select>
         </div>
+        <div id="topDeployLimitWrap">
+          <label class="block font-semibold mb-1">Ads Count Mode</label>
+          <select id="topDeployLimitMode" onchange="renderTopDeployTargetOptions()" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-semibold">
+            <option value="max_push">Max Ads to Push</option>
+            <option value="cap_total">Cap Total Active Ads</option>
+          </select>
+        </div>
         <div>
-          <label id="topDeployMaxAdsLabel" class="block font-semibold mb-1">Target Active Ads (Cap)</label>
-          <input id="topDeployMaxAds" type="number" value="8" min="1" max="50" oninput="renderTopDeployTargetOptions()" class="w-full rounded-lg border border-slate-300 px-2 py-1.5 font-bold" />
+          <label id="topDeployMaxAdsLabel" class="block font-semibold mb-1">Max Ads to Push</label>
+          <input id="topDeployMaxAds" type="number" value="6" min="1" max="50" oninput="renderTopDeployTargetOptions()" class="w-full rounded-lg border border-slate-300 px-2 py-1.5 font-bold" />
         </div>
       </div>
       <div id="topDeployNewOpts" class="hidden grid grid-cols-2 gap-2">
@@ -2433,15 +2440,19 @@
       </div>
       <div class="flex flex-wrap sm:flex-nowrap items-center gap-2">
         <select id="topDeployTgtAcctFilter" onchange="renderTopDeployTargetOptions()" title="Push only into these accounts" class="shrink-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold"></select>
-        <input id="topDeploySearch" type="text" oninput="renderTopDeployTargetOptions()" placeholder="Multi-search targets (e.g. APTS, MH)..." class="flex-1 min-w-[180px] rounded-lg border border-slate-300 px-2.5 py-1.5" />
+        <input id="topDeploySearch" type="text" oninput="renderTopDeployTargetOptions()" placeholder="Paste Ad Set IDs or search targets (e.g. 12025..., APTS, MH)..." class="flex-1 min-w-[180px] rounded-lg border border-slate-300 px-2.5 py-1.5" />
         <button type="button" onclick="toggleTopDeployAllVisible()" class="shrink-0 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Select All</button>
+        <button type="button" onclick="clearTopDeploySelection()" class="shrink-0 px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 font-semibold">Clear</button>
       </div>
       <p class="px-2.5 py-1.5 rounded-lg bg-indigo-50 border border-indigo-200 text-[11px] text-indigo-900 font-semibold">Always on: AT ads only into AT campaigns, MT only into MT (campaign name decides) · same Root + same Language as the ad set · language must be used in that state (no Hindi in South) · no language written = Hindi.</p>
       <input id="topDeployNameInput" type="text" placeholder="Optional New Ad Set Name (only for Create New Ad Set mode)" class="hidden w-full rounded-lg border border-slate-300 px-2.5 py-1.5" />
       <div id="topDeployTargetsList" class="space-y-1 max-h-60 overflow-y-auto thin-scroll border border-slate-200 rounded-xl p-2 bg-slate-50"></div>
-      <div class="flex justify-end gap-2 pt-1">
-        <button onclick="closeModal('modalTopAdsDeployTarget')" class="px-4 py-2 rounded-xl font-semibold bg-slate-100">Cancel</button>
-        <button onclick="confirmTopAdsDeployExecution()" class="px-4 py-2 rounded-xl font-semibold bg-rose-600 text-white hover:bg-rose-700">Launch Now (Skip Duplicates)</button>
+      <div class="flex items-center justify-between gap-2 pt-1">
+        <span id="topDeploySelCount" class="text-[11px] font-semibold text-slate-600">0 target(s) selected</span>
+        <div class="flex items-center gap-2">
+          <button onclick="closeModal('modalTopAdsDeployTarget')" class="px-4 py-2 rounded-xl font-semibold bg-slate-100">Cancel</button>
+          <button id="btnConfirmTopDeploy" onclick="confirmTopAdsDeployExecution()" class="px-4 py-2 rounded-xl font-semibold bg-rose-600 text-white hover:bg-rose-700">Launch Now (Skip Duplicates)</button>
+        </div>
       </div>
     </div>
   </div>
