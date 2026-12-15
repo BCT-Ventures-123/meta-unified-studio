@@ -63,9 +63,12 @@
       const el = document.getElementById(id);
       if (!el || meta[id]) return;
       sel[id] = new Set();
+      const origCls = String(el.className || '');
+      const spanCls = origCls.match(/\b(?:(?:sm|md|lg|xl):)?(?:col-span-\d+|w-full|flex-1|shrink-0)\b/g) || [];
       const wrap = document.createElement('div');
-      wrap.className = 'relative inline-block';
-      wrap.innerHTML = `<button type="button" data-am-btn class="${el.className.replace(/\bhidden\b/g, '')} inline-flex items-center gap-1.5 min-w-[9rem] justify-between"><span data-am-label></span><span class="text-slate-400">▾</span></button>
+      wrap.className = ['relative', spanCls.length ? spanCls.join(' ') : 'inline-block shrink-0'].join(' ');
+      const btnCls = origCls.replace(/\bhidden\b/g, '').replace(/\b(?:(?:sm|md|lg|xl):)?col-span-\d+\b/g, '').trim();
+      wrap.innerHTML = `<button type="button" data-am-btn class="${btnCls} ${spanCls.some(c => /col-span|w-full/.test(c)) ? 'w-full' : ''} inline-flex items-center gap-1.5 min-w-[9rem] justify-between"><span data-am-label class="truncate"></span><span class="text-slate-400 shrink-0">▾</span></button>
         <div data-am-panel class="hidden absolute z-50 mt-1 left-0 w-56 rounded-xl border border-slate-200 bg-white shadow-lg p-1.5 text-xs text-slate-700"></div>`;
       el.insertAdjacentElement('afterend', wrap);
       el.style.display = 'none';

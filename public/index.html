@@ -2431,10 +2431,10 @@
           <input id="topDeployBid" type="number" min="0" step="5" placeholder="Keep Template / Lowest Cost" class="w-full rounded-lg border border-slate-300 px-2 py-1.5 font-bold" />
         </div>
       </div>
-      <div class="grid grid-cols-12 gap-2 items-center">
-        <select id="topDeployTgtAcctFilter" onchange="renderTopDeployTargetOptions()" title="Push only into these accounts" class="col-span-4 rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-semibold"></select>
-        <input id="topDeploySearch" type="text" oninput="renderTopDeployTargetOptions()" placeholder="Multi-search targets (e.g. APTS, MH)..." class="col-span-6 rounded-lg border border-slate-300 px-2.5 py-1.5" />
-        <button type="button" onclick="toggleTopDeployAllVisible()" class="col-span-2 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Select All</button>
+      <div class="flex flex-wrap sm:flex-nowrap items-center gap-2">
+        <select id="topDeployTgtAcctFilter" onchange="renderTopDeployTargetOptions()" title="Push only into these accounts" class="shrink-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold"></select>
+        <input id="topDeploySearch" type="text" oninput="renderTopDeployTargetOptions()" placeholder="Multi-search targets (e.g. APTS, MH)..." class="flex-1 min-w-[180px] rounded-lg border border-slate-300 px-2.5 py-1.5" />
+        <button type="button" onclick="toggleTopDeployAllVisible()" class="shrink-0 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Select All</button>
       </div>
       <p class="px-2.5 py-1.5 rounded-lg bg-indigo-50 border border-indigo-200 text-[11px] text-indigo-900 font-semibold">Always on: AT ads only into AT campaigns, MT only into MT (campaign name decides) · same Root + same Language as the ad set · language must be used in that state (no Hindi in South) · no language written = Hindi.</p>
       <input id="topDeployNameInput" type="text" placeholder="Optional New Ad Set Name (only for Create New Ad Set mode)" class="hidden w-full rounded-lg border border-slate-300 px-2.5 py-1.5" />
@@ -2561,10 +2561,10 @@
       <div class="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-indigo-50/60 border border-indigo-200 text-[11px]">
         <span id="topAdSetsLangPolicySummary" class="text-indigo-900 font-semibold">Always on: AT ↔ AT, MT ↔ MT (by campaign name) · each state = own language + Hindi + English · South (AP/TS, KA, TN, KL) = own language + English, no Hindi · no language written = Hindi</span>
       </div>
-      <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
-        <select id="topAdSetsTgtAcctFilter" onchange="renderTopAdSetsDeployCampaigns()" class="sm:col-span-4 rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-semibold"></select>
-        <input id="topAdSetsTgtSearch" type="text" oninput="renderTopAdSetsDeployCampaigns()" placeholder="Multi-search campaigns (e.g. APTS, MH)..." class="sm:col-span-6 rounded-lg border border-slate-300 px-2.5 py-1.5" />
-        <button type="button" onclick="toggleTopAdSetsDeployAllVisible()" class="sm:col-span-2 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Select All</button>
+      <div class="flex flex-wrap sm:flex-nowrap items-center gap-2">
+        <select id="topAdSetsTgtAcctFilter" onchange="renderTopAdSetsDeployCampaigns()" class="shrink-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold"></select>
+        <input id="topAdSetsTgtSearch" type="text" oninput="renderTopAdSetsDeployCampaigns()" placeholder="Multi-search campaigns (e.g. APTS, MH)..." class="flex-1 min-w-[180px] rounded-lg border border-slate-300 px-2.5 py-1.5" />
+        <button type="button" onclick="toggleTopAdSetsDeployAllVisible()" class="shrink-0 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Select All</button>
       </div>
       <div id="topAdSetsDeployCampList" class="space-y-1 max-h-64 overflow-y-auto thin-scroll border border-slate-200 rounded-xl p-2 bg-slate-50"></div>
       <div class="flex justify-end gap-2 pt-1">
