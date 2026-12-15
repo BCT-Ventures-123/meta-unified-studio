@@ -359,12 +359,30 @@ async function handleValidateQueue(items, session) {
         found = groupLocalFiles(as.localFiles).slice(0, adsCount);
       } else if (as.mediaSource === 'top_ads') {
         const last = getLastTopAdsScan();
-        const wantIds = Array.isArray(as.topAdIds) ? new Set(as.topAdIds.map(String)) : null;
-        const pool = (wantIds && wantIds.size)
-          ? (last.ads || []).filter(x => wantIds.has(String(x.uid)) || wantIds.has(String(x.adId)))
-          : queryCachedTopAds({ product: prod, offer, lang, maxCpt: as.maxCpt || 250 });
-        found = pool.slice(0, adsCount);
-        reason = found.length ? 'OK' : `No Top Ads available for ${prod} / ${offer} / ${lang} (Scan Top Ads first)`;
+        const allTopPool = [...(last.ads || []), ...(last.backupAds || [])];
+        const byUid = new Map();
+        for (const x of allTopPool) {
+          if (x.uid) byUid.set(String(x.uid), x);
+          if (x.adId) byUid.set(String(x.adId), x);
+        }
+        const wantIds = Array.isArray(as.topAdIds) ? as.topAdIds.map(String) : [];
+        const pool = wantIds.length
+          ? wantIds.map(id => byUid.get(id)).filter(Boolean)
+          : queryCachedTopAds({ product: prod, offer, lang, maxCpt: as.maxCpt || 250, includeBackups: true, backupCpt: as.backupCpt || 350, minBackupSales: as.backupMinSales || 1 });
+        const topPicked = pool.slice(0, adsCount);
+        const needDrive = Math.max(0, adsCount - topPicked.length);
+        let driveFill = [];
+        let driveReason = '';
+        if (needDrive > 0 && offer && lang) {
+          const usedNums = new Set(topPicked.map(x => Number(x.num) || adNumberFromName(x.adName)).filter(n => n > 0));
+          const driveRes = await listFilesInDriveFolder(prod, offer, lang, 1).catch(e => ({ files: [], reason: e.message }));
+          driveFill = (driveRes.files || []).filter(g => !usedNums.has(Number(g.num))).slice(0, needDrive);
+          driveReason = driveRes.reason || '';
+        }
+        found = [...topPicked, ...driveFill];
+        reason = found.length
+          ? 'OK'
+          : `No Top Ads (≤ ₹${as.backupCpt || 350}) or Drive creatives found for ${prod} / ${offer} / ${lang}${driveReason ? ` (${driveReason})` : ''}`;
       } else if (!offer || !lang) {
         reason = !offer ? 'Missing Drive Root folder' : `No Language subfolder selected under "${offer}"`;
       } else {
@@ -493,6 +511,8 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
         localFiles: as.localFiles || [],
         topAdIds: Array.isArray(as.topAdIds) ? as.topAdIds : [],
         maxCpt: parseFloat(as.maxCpt) || 250,
+        backupCpt: parseFloat(as.backupCpt) || 350,
+        backupMinSales: parseInt(as.backupMinSales, 10) || 1,
         asName: String(as.asName || computeAdsetName(as.product || campSpec.product, as.offer, as.lang, aIdx + 1))
       };
       try {
@@ -516,12 +536,49 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
         }
         if (subSpec.mediaSource === 'top_ads') {
           const last = getLastTopAdsScan();
-          const wantIds = new Set(subSpec.topAdIds.map(String));
-          const pool = wantIds.size
-            ? (last.ads || []).filter(x => wantIds.has(String(x.uid)) || wantIds.has(String(x.adId)))
-            : queryCachedTopAds({ product: subSpec.product, offer: subSpec.offer, lang: subSpec.lang, maxCpt: subSpec.maxCpt });
-          const chosen = pool.slice(0, subSpec.adsCount || 6);
-          return { aIdx, raw: as, subSpec, topAdsList: chosen, groups: chosen, reason: chosen.length ? 'OK' : `No Top Ads cached for ${subSpec.product} / ${subSpec.offer} / ${subSpec.lang}` };
+          const allTopPool = [...(last.ads || []), ...(last.backupAds || [])];
+          const byUid = new Map();
+          for (const x of allTopPool) {
+            if (x.uid) byUid.set(String(x.uid), x);
+            if (x.adId) byUid.set(String(x.adId), x);
+          }
+          const wantIds = subSpec.topAdIds.map(String);
+          const pool = wantIds.length
+            ? wantIds.map(id => byUid.get(id)).filter(Boolean)
+            : queryCachedTopAds({
+              product: subSpec.product,
+              offer: subSpec.offer,
+              lang: subSpec.lang,
+              maxCpt: subSpec.maxCpt,
+              includeBackups: true,
+              backupCpt: subSpec.backupCpt,
+              minBackupSales: subSpec.backupMinSales
+            });
+          const adsGoal = subSpec.adsCount || 6;
+          const chosen = pool.slice(0, adsGoal);
+          const needDrive = Math.max(0, adsGoal - chosen.length);
+          let driveGroups = [];
+          let driveReason = '';
+          if (needDrive > 0 && subSpec.offer && subSpec.lang) {
+            try {
+              const usedNums = new Set(chosen.map(x => Number(x.num) || adNumberFromName(x.adName)).filter(n => n > 0));
+              const m = await resolveAdSetMediaGroups({ ...subSpec, mediaSource: 'drive', driveStartNum: 1, adsCount: adsGoal });
+              driveGroups = (m.groups || []).filter(g => !usedNums.has(Number(g.num)));
+              driveReason = m.reason || '';
+            } catch (e) {
+              driveReason = e.message || 'Drive lookup failed';
+            }
+          }
+          const combined = [...chosen, ...driveGroups.slice(0, needDrive)];
+          return {
+            aIdx,
+            raw: as,
+            subSpec,
+            topAdsList: chosen,
+            driveGroups,
+            groups: combined,
+            reason: combined.length ? 'OK' : `No Top Ads (≤ ₹${subSpec.backupCpt}) or Drive creatives for ${subSpec.product} / ${subSpec.offer} / ${subSpec.lang}${driveReason ? ` (${driveReason})` : ''}`
+          };
         }
         const mediaRes = await resolveAdSetMediaGroups(subSpec);
         return { aIdx, raw: as, subSpec, topAdsList: null, groups: mediaRes.groups || [], reason: mediaRes.reason || 'OK' };
@@ -537,12 +594,13 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
         skippedAdsets.push({ name: entry.subSpec.asName, reason: entry.reason });
       } else {
         validEntries.push(entry);
-        const cap = Math.min(entry.subSpec.adsCount || 6, entry.groups.length);
-        for (let gi = 0; gi < cap; gi++) {
-          const grp = entry.groups[gi];
-          if (!grp || entry.subSpec.mediaSource === 'top_ads') continue;
-          for (const f of [grp.main, grp.thumb]) {
-            if (f && f.id && !f.local && !uniqueDriveFiles.has(String(f.id))) {
+        const driveOnlyGroups = Array.isArray(entry.driveGroups)
+          ? entry.driveGroups.slice(0, Math.max(0, (entry.subSpec.adsCount || 6) - (entry.topAdsList ? entry.topAdsList.length : 0)))
+          : (entry.subSpec.mediaSource === 'top_ads' ? [] : entry.groups.slice(0, entry.subSpec.adsCount || 6));
+        for (const grp of driveOnlyGroups) {
+          if (!grp) continue;
+          for (const f of [grp.primaryFile, grp.fb, grp.ig, grp.main, grp.thumb]) {
+            if (f && f.id && f.source !== 'local' && !f.local && !uniqueDriveFiles.has(String(f.id))) {
               uniqueDriveFiles.set(String(f.id), f);
             }
           }
@@ -926,23 +984,50 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
                     adIds.push(...(ids || []));
                   }
                 } else if (subSpec.mediaSource === 'top_ads') {
-                  const out = await deployTopAdsIntoAdSet({
-                    tgtAcct: acct,
-                    targetAdsetId: adsetId,
-                    sourceAds: entry.topAdsList || [],
-                    allAccountsMap: st.accounts,
-                    partnershipMode: subSpec.partnership,
-                    launchStatus: subSpec.launchStatus,
-                    maxAds: subSpec.adsCount,
-                    uploadCache,
-                    shouldStop,
-                    onAdDone: (adNm, cnt, tot) => broadcast('log', { jobId, owner: session.username, type: 'info', msg: `   [${subSpec.asName}] Published Top Ad ${cnt}/${tot}: ${adNm}` })
-                  });
-                  if (out.created > 0) {
-                    adIds = Array.from({ length: out.created }, (_, k) => `top_${k + 1}`);
+                  const adsGoal = subSpec.adsCount || 6;
+                  const rows = entry.topAdsList || [];
+                  let topErrMsg = '';
+                  if (rows.length) {
+                    const out = await deployTopAdsIntoAdSet({
+                      tgtAcct: acct,
+                      targetAdsetId: adsetId,
+                      sourceAds: rows,
+                      allAccountsMap: st.accounts,
+                      partnershipMode: subSpec.partnership,
+                      launchStatus: subSpec.launchStatus,
+                      maxAds: adsGoal,
+                      keepOrder: true,
+                      uploadCache,
+                      shouldStop,
+                      onAdDone: (adNm, cnt, tot) => broadcast('log', { jobId, owner: session.username, type: 'info', msg: `   [${subSpec.asName}] Published Top/Sales Ad ${cnt}/${tot}: ${adNm}` })
+                    });
+                    if (out.created > 0) {
+                      adIds = Array.from({ length: out.created }, (_, k) => `top_${k + 1}`);
+                    }
+                    if (!out.created && ((out.errors && out.errors.length) || out.message)) {
+                      topErrMsg = (out.errors && out.errors[0]) || out.message;
+                    }
                   }
-                  if (!out.created && ((out.errors && out.errors.length) || out.message)) {
-                    throw new Error((out.errors && out.errors[0]) || out.message);
+                  const needDrive = Math.max(0, adsGoal - adIds.length);
+                  const dg = (entry.driveGroups || []).slice(0, needDrive);
+                  if (dg.length && !shouldStop()) {
+                    broadcast('log', { jobId, owner: session.username, type: 'info', msg: `   [${subSpec.asName}] Filling remaining ${dg.length} slot(s) from Drive number-wise (#${dg.map(x => x.num).join(', #')})...` });
+                    try {
+                      const ids = await createAdsForAdSet(
+                        acct,
+                        { ...subSpec, mediaSource: 'drive', _preResolvedGroups: dg, adsCount: dg.length },
+                        adsetId,
+                        msg => broadcast('log', { jobId, owner: session.username, type: 'info', msg: `   [${subSpec.asName}] ${msg}` }),
+                        shouldStop,
+                        uploadCache
+                      );
+                      adIds.push(...(ids || []));
+                    } catch (drvErr) {
+                      if (/Emergency Stop|STOPPED/i.test(drvErr.message || '')) throw drvErr;
+                      if (!adIds.length) throw new Error(topErrMsg ? `${topErrMsg}; Drive: ${drvErr.message}` : drvErr.message);
+                    }
+                  } else if (!adIds.length && topErrMsg) {
+                    throw new Error(topErrMsg);
                   }
                 } else {
                   adIds = await createAdsForAdSet(

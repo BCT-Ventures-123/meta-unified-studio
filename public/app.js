@@ -1713,7 +1713,7 @@ function renderBuilderAdSets() {
             </select>` : ''}
             ${src === 'drive' ? `<button type="button" onclick="previewAdSetDrive(${idx})" class="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] font-semibold text-[#1877F2] hover:bg-blue-50">Preview</button>` : ''}
             ${!locked ? `<button type="button" onclick="useBestAdsForRow('camp', ${idx})" class="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-[11px] font-bold text-amber-800 hover:bg-amber-100" title="Fetch best winning ads from cached 7-day Top Ads">⭐ Best</button>` : ''}
-            ${src === 'top_ads' ? `<button type="button" onclick="openPickTopAdsModal('camp', ${idx})" class="px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-[11px] font-semibold text-rose-700 hover:bg-rose-100">Pick Top Ads (${pickedCnt || 'Auto'})</button>` : ''}
+            ${src === 'top_ads' ? `<button type="button" onclick="openPickTopAdsModal('camp', ${idx})" class="px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-[11px] font-semibold text-rose-700 hover:bg-rose-100">Pick Top Ads (${pickedCnt || 'Auto'}${pickedCnt && (Number(as.adsCount) || 0) > pickedCnt ? ` + ${Number(as.adsCount) - pickedCnt} Drive` : ''})</button>` : ''}
             ${!locked ? `<label class="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] font-semibold text-slate-600 cursor-pointer hover:bg-slate-100">
               Upload<input type="file" multiple accept="image/*,video/*" class="hidden" onchange="uploadLocalAdSetFiles(${idx}, this.files)" />
             </label>` : ''}
@@ -4358,9 +4358,15 @@ function getFilteredAnalyzerRows({ ignoreCategory = false } = {}) {
   const stateFilter = STATE.analyzerStateFilter || 'ALL';
   const q = String(STATE.analyzerSearch || '').trim().toLowerCase();
   const excQ = String(STATE.analyzerSearchExclude || '').trim().toLowerCase();
-  const getHay = r => [r.account, r.state, r.adsetName, r.adsetId, r.campaignName, r.campaignId, r.offer, r.lang, r.product, r.reason, r.suggest];
+  const getHay = r => [r.account, r.state, r.adsetName, r.adsetId, r.campaignName, r.campaignId, r.offer, r.lang, r.product, r.reason, r.suggest, r.deliveryStatus, r.learningLimited ? 'Learning Limited' : ''];
   const rows = (STATE.analyzerRows || []).filter(r => {
-    if (!ignoreCategory && STATE.analyzerFilter !== 'ALL' && r.suggest !== STATE.analyzerFilter) return false;
+    if (!ignoreCategory && STATE.analyzerFilter !== 'ALL') {
+      if (STATE.analyzerFilter === 'LEARNING_LIMITED') {
+        if (!r.learningLimited) return false;
+      } else if (r.suggest !== STATE.analyzerFilter) {
+        return false;
+      }
+    }
     if (stateFilter !== 'ALL' && (r.state || 'Unmapped') !== stateFilter) return false;
     if (excQ && matchesMultiSearch(excQ, getHay(r))) return false;
     if (q) {
@@ -4409,18 +4415,35 @@ function renderAnalyzerFilterChips() {
   const counts = {
     total: baseRows.length,
     relaunch: baseRows.filter(x => x.suggest === 'Relaunch').length,
+    learningLimited: baseRows.filter(x => x.learningLimited).length,
     stopOrNewRoot: baseRows.filter(x => x.suggest === 'Stop or New Root').length,
     keep: baseRows.filter(x => x.suggest === 'Keep').length
   };
   const chips = [
     { key: 'ALL', label: `All (${counts.total})` },
     { key: 'Relaunch', label: `Relaunch (${counts.relaunch})` },
+    { key: 'LEARNING_LIMITED', label: `⚠️ Learning Limited (${counts.learningLimited})`, tone: 'amber' },
     { key: 'Stop or New Root', label: `Stop / New Root (${counts.stopOrNewRoot})` },
     { key: 'Keep', label: `Keep (${counts.keep})` }
   ];
-  document.getElementById('anaCategoryChips').innerHTML = chips.map(c =>
-    `<button onclick="STATE.analyzerFilter='${c.key}'; renderAnalyzerFilterChips(); renderAnalyzerTable()" class="px-2.5 py-1 rounded-lg font-semibold ${STATE.analyzerFilter === c.key ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700'}">${c.label}</button>`
-  ).join('');
+  document.getElementById('anaCategoryChips').innerHTML = chips.map(c => {
+    const active = STATE.analyzerFilter === c.key;
+    const cls = active
+      ? (c.tone === 'amber' ? 'bg-amber-600 text-white' : 'bg-slate-900 text-white')
+      : (c.tone === 'amber' && counts.learningLimited > 0 ? 'bg-amber-50 text-amber-800 border border-amber-300' : 'bg-slate-100 text-slate-700');
+    return `<button onclick="STATE.analyzerFilter='${c.key}'; renderAnalyzerFilterChips(); renderAnalyzerTable()" class="px-2.5 py-1 rounded-lg font-semibold ${cls}">${c.label}</button>`;
+  }).join('') + (counts.learningLimited > 0
+    ? `<button onclick="setLearningLimitedRelaunch()" class="px-2.5 py-1 rounded-lg font-bold bg-indigo-600 text-white hover:bg-indigo-700 transition" title="Show all Learning Limited ad sets and set Action = Relaunch (Top 6)">↻ Relaunch Learning Limited (${counts.learningLimited})</button>`
+    : '');
+}
+
+function setLearningLimitedRelaunch() {
+  STATE.analyzerFilter = 'LEARNING_LIMITED';
+  renderAnalyzerFilterChips();
+  const rows = getFilteredAnalyzerRows();
+  rows.forEach(r => { r.action = 'Relaunch'; });
+  renderAnalyzerTable();
+  showToast(`Filtered ${rows.length} Learning Limited ad set(s) and set Action → Relaunch (Top 6). Click Apply Actions to launch.`, 'info');
 }
 
 function setAnalyzerAllSuggested() {
@@ -4488,7 +4511,10 @@ function renderAnalyzerTable() {
         <td class="p-3 whitespace-nowrap font-medium">₹${r.totalSpend} · ${r.totalSales}s · ${r.overallCpt ? '₹' + r.overallCpt : '—'}</td>
         <td class="p-3 max-w-[240px] text-[11px] text-slate-600">${esc(r.daywise)}</td>
         <td class="p-3">
-          <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${badgeCls}">${esc(r.suggest)}</span>
+          <div class="flex flex-wrap items-center gap-1">
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${badgeCls}">${esc(r.suggest)}</span>
+            ${r.learningLimited ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300" title="Meta Delivery: Learning Limited (${r.learningConversions || 0} conversions)">⚠️ Learning Limited</span>` : ''}
+          </div>
           <p class="text-[11px] text-slate-500 mt-1">${esc(r.reason)}</p>
         </td>
         <td class="p-3">
@@ -6698,8 +6724,12 @@ async function openBestAdSetsModal({ forceRescan = false } = {}) {
 
 function rebuildBestAdSetsCandidates({ autoSelect = false } = {}) {
   const data = STATE.topAdsData || {};
-  const allAds = Array.isArray(data.ads) ? data.ads : [];
+  const rawBestAds = Array.isArray(data.ads) ? data.ads : [];
+  const rawBackupAds = Array.isArray(data.backupAds) ? data.backupAds : [];
+  const allAds = [...rawBestAds, ...rawBackupAds];
   const maxCpt = parseFloat(document.getElementById('bestSetsMaxCpt')?.value) || 250;
+  const backupCpt = Math.max(maxCpt, parseFloat(document.getElementById('bestSetsBackupCpt')?.value) || 350);
+  const backupMinSales = Math.max(1, parseInt(document.getElementById('bestSetsBackupSales')?.value, 10) || 1);
   const adsPerSet = Math.max(1, Math.min(50, parseInt(document.getElementById('bestSetsAdsPerSet')?.value, 10) || 6));
   const scopeMode = document.getElementById('bestSetsScope')?.value || 'all';
   const bState = document.getElementById('fState')?.value || 'APTS';
@@ -6718,14 +6748,24 @@ function rebuildBestAdSetsCandidates({ autoSelect = false } = {}) {
 
   const hint = document.getElementById('bestAdSetsWindowHint');
   if (hint && data.window) {
+    const bestCnt = scopedAds.filter(a => Number(a.cpt || 999999) <= maxCpt).length;
+    const bakCnt = scopedAds.filter(a => Number(a.cpt || 999999) > maxCpt && Number(a.cpt || 999999) <= backupCpt && Number(a.sales || 0) >= backupMinSales).length;
     hint.textContent = scopeMode === 'state' && targetStatesSet
-      ? `Source: Top Ads ${data.window.since || ''}..${data.window.until || ''} · ${scopedAds.length} winning ad(s) in ${locNameLabel(bState)} (of ${allAds.length} total).`
-      : `Source: Top Ads ${data.window.since || ''}..${data.window.until || ''} (${allAds.length} total winning ads across all accounts & states) — pick Best Ad Sets count & exact Best Ads inside each.`;
+      ? `Source: ${data.window.since || ''}..${data.window.until || ''} · ${locNameLabel(bState)}: ${bestCnt} best (≤₹${maxCpt}) + ${bakCnt} sales backups (≤₹${backupCpt}) · rest from Drive.`
+      : `Source: ${data.window.since || ''}..${data.window.until || ''} · ${bestCnt} best (≤₹${maxCpt}) + ${bakCnt} sales backups (≤₹${backupCpt}) · rest from Drive.`;
   }
 
   const byKey = new Map();
+  const seenUid = new Set();
   for (const a of scopedAds) {
-    if (Number(a.cpt || 999999) > maxCpt) continue;
+    const uidKey = String(a.uid || a.adId);
+    if (seenUid.has(uidKey)) continue;
+    seenUid.add(uidKey);
+    const cpt = Number(a.cpt || 999999);
+    const sales = Number(a.sales || 0);
+    const isRank1 = cpt > 0 && cpt <= maxCpt;
+    const isRank2 = !isRank1 && cpt > 0 && cpt <= backupCpt && sales >= backupMinSales;
+    if (!isRank1 && !isRank2) continue;
     const prod = String(a.product || 'AT').toUpperCase();
     const offer = String(a.offer || '').trim() || 'General';
     const lang = uiLangOrHindi(a.lang || '');
@@ -6736,25 +6776,29 @@ function rebuildBestAdSetsCandidates({ autoSelect = false } = {}) {
         product: prod,
         offer,
         lang,
+        rank1Ads: [],
+        rank2Ads: [],
         ads: [],
         states: new Set(),
         accounts: new Set(),
         adsetNames: new Set(),
         totalSpend: 0,
         totalSales: 0,
-        bestCpt: Number(a.cpt || 999999),
+        bestCpt: Number(cpt || 999999),
         newestCreatedMs: 0,
         newestCreatedTime: ''
       });
     }
     const g = byKey.get(key);
-    g.ads.push(a);
+    const tagged = { ...a, _tier: isRank1 ? 1 : 2 };
+    if (isRank1) g.rank1Ads.push(tagged);
+    else g.rank2Ads.push(tagged);
     g.states.add(a.state || 'Unmapped');
     g.accounts.add(a.account);
     if (a.adsetName) g.adsetNames.add(a.adsetName);
     g.totalSpend += Number(a.spend || 0);
-    g.totalSales += Number(a.sales || 0);
-    if (Number(a.cpt) < g.bestCpt) g.bestCpt = Number(a.cpt);
+    g.totalSales += sales;
+    if (cpt < g.bestCpt) g.bestCpt = cpt;
     const ms = parseMetaDateMs(a.createdTime);
     if (ms > g.newestCreatedMs) {
       g.newestCreatedMs = ms;
@@ -6763,13 +6807,16 @@ function rebuildBestAdSetsCandidates({ autoSelect = false } = {}) {
   }
 
   const candidates = Array.from(byKey.values()).map(g => {
-    g.ads.sort((a, b) => (Number(a.cpt) - Number(b.cpt)) || (Number(b.sales) - Number(a.sales)) || (Number(b.spend) - Number(a.spend)));
+    g.rank1Ads.sort((a, b) => (Number(a.cpt) - Number(b.cpt)) || (Number(b.sales) - Number(a.sales)) || (Number(b.spend) - Number(a.spend)));
+    g.rank2Ads.sort((a, b) => (Number(b.sales) - Number(a.sales)) || (Number(a.cpt) - Number(b.cpt)) || (Number(b.spend) - Number(a.spend)));
+    g.ads = [...g.rank1Ads, ...g.rank2Ads];
+    g.tierRank = g.rank1Ads.length > 0 ? 1 : 2;
     g.totalSales = Math.round(g.totalSales * 100) / 100;
     g.avgCpt = g.totalSales > 0 ? Math.round(g.totalSpend / g.totalSales) : g.bestCpt;
     g.statesList = Array.from(g.states).sort();
     g.accountsList = Array.from(g.accounts).sort();
     return g;
-  }).sort((a, b) => (a.bestCpt - b.bestCpt) || (b.totalSales - a.totalSales));
+  }).sort((a, b) => (a.tierRank - b.tierRank) || (a.tierRank === 1 ? (a.bestCpt - b.bestCpt) || (b.totalSales - a.totalSales) : (b.totalSales - a.totalSales) || (a.bestCpt - b.bestCpt)));
 
   const prev = STATE.bestAdSetsCtx || {};
   const pickedAdsByKey = autoSelect ? {} : (prev.pickedAdsByKey || {});
@@ -6813,6 +6860,7 @@ function getFilteredBestAdSetCandidates() {
     return true;
   });
 
+  const adsPerSet = Math.max(1, Math.min(50, parseInt(document.getElementById('bestSetsAdsPerSet')?.value, 10) || 6));
   const [metric, dir] = String(ctx.sort || 'cpt_asc').split('_');
   const val = g => {
     if (metric === 'sales') return Number(g.totalSales || 0);
@@ -6820,8 +6868,20 @@ function getFilteredBestAdSetCandidates() {
     if (metric === 'created') return Number(g.newestCreatedMs || 0);
     return Number(g.bestCpt || 999999);
   };
-  list.sort((a, b) => (dir === 'asc' ? val(a) - val(b) : val(b) - val(a)));
+  list.sort((a, b) => (a.tierRank - b.tierRank) || (dir === 'asc' ? val(a) - val(b) : val(b) - val(a)));
   return list;
+}
+
+function summarizeBestAdSetPicked(g, pickedSet, adsPerSet) {
+  let r1 = 0;
+  let r2 = 0;
+  for (const a of (g.ads || [])) {
+    if (!pickedSet.has(String(a.uid))) continue;
+    if (a._tier === 2) r2++;
+    else r1++;
+  }
+  const drive = Math.max(0, adsPerSet - (r1 + r2));
+  return { r1, r2, drive, total: Math.max(adsPerSet, r1 + r2) };
 }
 
 function toggleBestSetsSort(metric) {
@@ -6906,15 +6966,24 @@ function updateBestAdSetsFooter() {
   const ctx = STATE.bestAdSetsCtx;
   const el = document.getElementById('bestAdSetsFooterSummary');
   if (!ctx || !el) return;
+  const adsPerSet = Math.max(1, Math.min(50, parseInt(document.getElementById('bestSetsAdsPerSet')?.value, 10) || 6));
   let sets = 0;
-  let ads = 0;
+  let r1 = 0;
+  let r2 = 0;
+  let drive = 0;
   for (const g of ctx.candidates) {
     if (!ctx.selectedKeys.has(g.key)) continue;
     sets++;
-    const picked = ctx.pickedAdsByKey[g.key];
-    ads += picked ? picked.size : g.ads.length;
+    const s = summarizeBestAdSetPicked(g, ctx.pickedAdsByKey[g.key] || new Set(), adsPerSet);
+    r1 += s.r1;
+    r2 += s.r2;
+    drive += s.drive;
   }
-  el.textContent = `${sets} Best Ad Set(s) selected · ${ads} Total Best Ad(s) queued`;
+  const parts = [];
+  if (r1) parts.push(`${r1} Best`);
+  if (r2) parts.push(`${r2} Backup Sales`);
+  if (drive) parts.push(`${drive} Drive`);
+  el.textContent = `${sets} Best Ad Set(s) selected · ${r1 + r2 + drive} ad(s) queued${parts.length ? ` (${parts.join(' + ')})` : ''}`;
 }
 
 function renderBestAdSetsModalList() {
@@ -6922,8 +6991,9 @@ function renderBestAdSetsModalList() {
   const ctx = STATE.bestAdSetsCtx;
   if (!wrap || !ctx) return;
   const rows = getFilteredBestAdSetCandidates();
+  const adsPerSet = Math.max(1, Math.min(50, parseInt(document.getElementById('bestSetsAdsPerSet')?.value, 10) || 6));
   if (!rows.length) {
-    wrap.innerHTML = '<div class="p-8 text-center text-slate-400">No Best Ad Sets match these filters. Try raising Max CPT, unchecking "Match State Languages", or clicking <strong>Rescan Live Top Ads</strong>.</div>';
+    wrap.innerHTML = '<div class="p-8 text-center text-slate-400">No Best Ad Sets or Sales Backups match these filters. Try raising Max / Backup CPT, unchecking "Match State Languages", or clicking <strong>Rescan Live Top Ads</strong>.</div>';
     updateBestAdSetsFooter();
     return;
   }
@@ -6931,6 +7001,11 @@ function renderBestAdSetsModalList() {
     const isSel = ctx.selectedKeys.has(g.key);
     const isExp = ctx.expandedKeys.has(g.key);
     const pickedSet = ctx.pickedAdsByKey[g.key] || new Set();
+    const sum = summarizeBestAdSetPicked(g, pickedSet, adsPerSet);
+    const badgeParts = [];
+    if (sum.r1) badgeParts.push(`${sum.r1} best`);
+    if (sum.r2) badgeParts.push(`${sum.r2} sales`);
+    if (sum.drive) badgeParts.push(`${sum.drive} Drive`);
     const safeKey = esc(g.key);
     return `
       <div class="rounded-xl border ${isSel ? 'border-indigo-300 bg-white shadow-sm' : 'border-slate-200 bg-white/80'} overflow-hidden">
@@ -6941,14 +7016,16 @@ function renderBestAdSetsModalList() {
               <div class="flex items-center gap-1.5 flex-wrap">
                 <span class="px-1.5 py-0.5 rounded bg-slate-900 text-white text-[10px] font-bold">${esc(g.product)}</span>
                 <span class="font-bold text-slate-900">${esc(g.offer)} — ${esc(g.lang)}</span>
-                <span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-bold">Best ₹${g.bestCpt}</span>
+                ${g.tierRank === 1
+                  ? `<span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-bold">Best ₹${g.bestCpt}</span>`
+                  : `<span class="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold">Rank 2 Sales · ₹${g.bestCpt}</span>`}
                 <span class="text-[11px] text-slate-500">${g.totalSales}s · ₹${Math.round(g.totalSpend)}</span>
               </div>
               <p class="text-[10px] text-slate-500 truncate mt-0.5">${esc(g.accountsList.join(', '))} · ${esc(g.statesList.slice(0, 4).join(', '))}${g.newestCreatedTime ? ` · Created ${esc(String(g.newestCreatedTime).slice(0, 10))}` : ''}</p>
             </div>
           </label>
           <div class="flex items-center gap-2 shrink-0">
-            <span class="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 text-[11px] font-bold">${pickedSet.size}/${g.ads.length} ads</span>
+            <span class="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 text-[11px] font-bold">${badgeParts.join(' + ') || `0/${adsPerSet} ads`}</span>
             <button type="button" onclick="toggleBestAdSetExpand('${safeKey}')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-[11px] font-semibold">
               ${isExp ? 'Hide Ads ▴' : 'Pick Ads ▾'}
             </button>
@@ -6958,17 +7035,18 @@ function renderBestAdSetsModalList() {
           <div class="border-t border-slate-100 bg-slate-50 p-2 grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-56 overflow-y-auto thin-scroll">
             ${g.ads.slice(0, 50).map(a => {
               const adChecked = pickedSet.has(String(a.uid));
+              const isBak = a._tier === 2;
               return `
-                <label class="rounded-lg border ${adChecked ? 'border-emerald-300 bg-white' : 'border-slate-200 bg-white/60'} p-2 flex items-center justify-between gap-2 cursor-pointer text-[11px]">
+                <label class="rounded-lg border ${adChecked ? (isBak ? 'border-amber-300 bg-amber-50/30' : 'border-emerald-300 bg-white') : 'border-slate-200 bg-white/60'} p-2 flex items-center justify-between gap-2 cursor-pointer text-[11px]">
                   <span class="flex items-center gap-1.5 min-w-0">
                     <input type="checkbox" ${adChecked ? 'checked' : ''} onchange="toggleBestAdSetSingleAd('${safeKey}', '${esc(a.uid)}', this.checked)" class="rounded border-slate-300 shrink-0" />
                     <span class="min-w-0">
-                      <span class="font-semibold text-slate-800 block truncate" title="${esc(a.adName)}">${esc(a.adName)}</span>
+                      <span class="font-semibold text-slate-800 block truncate" title="${esc(a.adName)}">${isBak ? '<span class="text-[9px] font-bold px-1 py-0.5 rounded bg-amber-100 text-amber-800 mr-1">Rank 2</span>' : ''}${esc(a.adName)}</span>
                       <span class="text-[10px] text-slate-400 block truncate">${esc(a.account)} · ${esc(a.state)} · ${esc(a.adsetName)}</span>
                     </span>
                   </span>
                   <span class="shrink-0 text-right">
-                    <span class="font-bold text-emerald-700 block">₹${a.cpt}</span>
+                    <span class="font-bold ${isBak ? 'text-amber-700' : 'text-emerald-700'} block">₹${a.cpt}</span>
                     <span class="text-[10px] text-slate-500">${a.sales}s · ₹${a.spend}</span>
                   </span>
                 </label>`;
@@ -6983,6 +7061,9 @@ function applyBestAdSetsModalToBuilder() {
   const ctx = STATE.bestAdSetsCtx;
   if (!ctx) return;
   const maxCpt = parseFloat(document.getElementById('bestSetsMaxCpt')?.value) || 250;
+  const backupCpt = Math.max(maxCpt, parseFloat(document.getElementById('bestSetsBackupCpt')?.value) || 350);
+  const backupMinSales = Math.max(1, parseInt(document.getElementById('bestSetsBackupSales')?.value, 10) || 1);
+  const adsPerSet = Math.max(1, Math.min(50, parseInt(document.getElementById('bestSetsAdsPerSet')?.value, 10) || 6));
   const defBudget = parseFloat(document.getElementById('fBudget')?.value) || 500;
   const defBidStrat = document.getElementById('fBidStrategy')?.value || 'Cost Cap';
   const defBid = defBidStrat === 'Highest Volume' ? 0 : (parseFloat(document.getElementById('fBid')?.value) || 0);
@@ -6993,9 +7074,10 @@ function applyBestAdSetsModalToBuilder() {
     return showErrorBanner('Select at least one Best Ad Set first.');
   }
 
-  STATE.builderAdSets = fallbackChosen.map((g, idx) => {
-    const picked = Array.from(ctx.pickedAdsByKey[g.key] || []);
-    const adsCount = picked.length || Math.min(6, g.ads.length);
+  STATE.builderAdSets = fallbackChosen.map(g => {
+    const pickedSet = ctx.pickedAdsByKey[g.key] || new Set();
+    // Order picked ads Rank 1 first, then Rank 2 backups
+    const orderedPicked = g.ads.filter(a => pickedSet.has(String(a.uid))).map(a => String(a.uid));
     return {
       product: g.product,
       offer: g.offer,
@@ -7003,11 +7085,13 @@ function applyBestAdSetsModalToBuilder() {
       budget: defBudget,
       bidStrategy: defBidStrat,
       bid: defBid,
-      adsCount,
+      adsCount: Math.max(adsPerSet, orderedPicked.length),
       driveStartNum: 1,
       mediaSource: 'top_ads',
       maxCpt,
-      topAdIds: picked.length ? picked : g.ads.slice(0, adsCount).map(x => String(x.uid)),
+      backupCpt,
+      backupMinSales,
+      topAdIds: orderedPicked,
       asName: `${g.product} ${g.offer} ${g.lang} Series 1`
     };
   });
