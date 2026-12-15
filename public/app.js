@@ -6614,6 +6614,51 @@ async function applyBestToAllBuilderRows() {
   else showErrorBanner('No matching cached Top Ads found. Open the Top Ads tab and run Refresh Top Ads once.');
 }
 
+function canonBestSetsStates(locStr) {
+  const parts = String(locStr || '').split(/\|\||[,+&]+/).map(s => s.trim()).filter(Boolean);
+  const out = new Set();
+  for (const raw of parts) {
+    const k = raw.toLowerCase().replace(/\bpin\s*codes?\b/gi, '').trim();
+    if (!k || k === 'pan india' || k === 'all' || k === 'tier 1 cities') return null; // null = no state restriction
+    if (k === 'south' || k === 'south 4 states') {
+      ['Andhra Pradesh', 'Telangana', 'APTS', 'Karnataka', 'Tamil Nadu', 'Kerala'].forEach(x => out.add(x));
+    } else if (k === 'apts' || k.includes('andhra') || k.includes('telangana')) {
+      out.add('APTS'); out.add('Andhra Pradesh'); out.add('Telangana');
+    } else if (k === 'mh' || k.includes('maharashtra') || k.includes('mumbai') || k.includes('pune')) {
+      out.add('Maharashtra');
+    } else if (k === 'up' || k.includes('uttar pradesh')) {
+      out.add('Uttar Pradesh');
+    } else if (k.includes('bihar')) {
+      out.add('Bihar');
+    } else if (k === 'dl' || k.includes('delhi')) {
+      out.add('Delhi');
+    } else if (k === 'rj' || k.includes('rajasthan')) {
+      out.add('Rajasthan');
+    } else if (k === 'wb' || k.includes('west bengal') || k.includes('bengal')) {
+      out.add('West Bengal');
+    } else if (k === 'ka' || k.includes('karnataka')) {
+      out.add('Karnataka');
+    } else if (k === 'tn' || k.includes('tamil')) {
+      out.add('Tamil Nadu');
+    } else if (k === 'kl' || k.includes('kerala')) {
+      out.add('Kerala');
+    } else if (k === 'gj' || k.includes('gujarat')) {
+      out.add('Gujarat');
+    } else if (k === 'mp' || k.includes('madhya pradesh')) {
+      out.add('Madhya Pradesh');
+    } else if (k === 'hr' || k.includes('haryana')) {
+      out.add('Haryana');
+    } else if (k === 'pb' || k.includes('punjab')) {
+      out.add('Punjab');
+    } else if (k === 'od' || k.includes('odisha') || k.includes('orissa')) {
+      out.add('Odisha');
+    } else {
+      out.add(raw.replace(/\bpin\s*codes?\b/gi, '').trim());
+    }
+  }
+  return out.size ? out : null;
+}
+
 // ── BEST AD SETS & BEST ADS BUILDER MODAL ────────────────────────────────────
 async function openBestAdSetsModal({ forceRescan = false } = {}) {
   const modal = document.getElementById('modalBestAdSetsBuilder');
@@ -6626,7 +6671,9 @@ async function openBestAdSetsModal({ forceRescan = false } = {}) {
 
   const stLbl = document.getElementById('bestSetsBuilderStateLbl');
   const bState = document.getElementById('fState')?.value || 'APTS';
-  if (stLbl) stLbl.textContent = bState;
+  if (stLbl) stLbl.textContent = formatLocLabel(bState);
+  const scopeStateOpt = document.getElementById('bestSetsScopeStateOpt');
+  if (scopeStateOpt) scopeStateOpt.textContent = `Over State Only (${formatLocLabel(bState)})`;
 
   const listEl = document.getElementById('bestAdSetsList');
   if (forceRescan || !STATE.topAdsData || !Array.isArray(STATE.topAdsData.ads) || !STATE.topAdsData.ads.length) {
@@ -6654,13 +6701,30 @@ function rebuildBestAdSetsCandidates({ autoSelect = false } = {}) {
   const allAds = Array.isArray(data.ads) ? data.ads : [];
   const maxCpt = parseFloat(document.getElementById('bestSetsMaxCpt')?.value) || 250;
   const adsPerSet = Math.max(1, Math.min(50, parseInt(document.getElementById('bestSetsAdsPerSet')?.value, 10) || 6));
+  const scopeMode = document.getElementById('bestSetsScope')?.value || 'all';
+  const bState = document.getElementById('fState')?.value || 'APTS';
+  const scopeStateOpt = document.getElementById('bestSetsScopeStateOpt');
+  if (scopeStateOpt) scopeStateOpt.textContent = `Over State Only (${formatLocLabel(bState)})`;
+  const targetStatesSet = scopeMode === 'state' ? canonBestSetsStates(bState) : null;
+
+  const scopedAds = targetStatesSet
+    ? allAds.filter(a => {
+      const adStates = canonBestSetsStates(a.state || '');
+      if (!adStates) return false;
+      for (const s of adStates) { if (targetStatesSet.has(s)) return true; }
+      return false;
+    })
+    : allAds;
+
   const hint = document.getElementById('bestAdSetsWindowHint');
   if (hint && data.window) {
-    hint.textContent = `Source: Top Ads ${data.window.since || ''}..${data.window.until || ''} (${allAds.length} total winning ads) — pick Best Ad Sets count & exact Best Ads inside each.`;
+    hint.textContent = scopeMode === 'state' && targetStatesSet
+      ? `Source: Top Ads ${data.window.since || ''}..${data.window.until || ''} · ${scopedAds.length} winning ad(s) in ${formatLocLabel(bState)} (of ${allAds.length} total).`
+      : `Source: Top Ads ${data.window.since || ''}..${data.window.until || ''} (${allAds.length} total winning ads across all accounts & states) — pick Best Ad Sets count & exact Best Ads inside each.`;
   }
 
   const byKey = new Map();
-  for (const a of allAds) {
+  for (const a of scopedAds) {
     if (Number(a.cpt || 999999) > maxCpt) continue;
     const prod = String(a.product || 'AT').toUpperCase();
     const offer = String(a.offer || '').trim() || 'General';
@@ -6708,10 +6772,16 @@ function rebuildBestAdSetsCandidates({ autoSelect = false } = {}) {
   }).sort((a, b) => (a.bestCpt - b.bestCpt) || (b.totalSales - a.totalSales));
 
   const prev = STATE.bestAdSetsCtx || {};
-  const pickedAdsByKey = prev.pickedAdsByKey || {};
+  const pickedAdsByKey = autoSelect ? {} : (prev.pickedAdsByKey || {});
   for (const g of candidates) {
     if (!pickedAdsByKey[g.key]) {
       pickedAdsByKey[g.key] = new Set(g.ads.slice(0, adsPerSet).map(x => String(x.uid)));
+    } else {
+      const validUids = new Set(g.ads.map(x => String(x.uid)));
+      for (const id of Array.from(pickedAdsByKey[g.key])) {
+        if (!validUids.has(id)) pickedAdsByKey[g.key].delete(id);
+      }
+      if (!pickedAdsByKey[g.key].size) pickedAdsByKey[g.key] = new Set(g.ads.slice(0, adsPerSet).map(x => String(x.uid)));
     }
   }
   STATE.bestAdSetsCtx = {
