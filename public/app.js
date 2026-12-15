@@ -48,7 +48,9 @@ const STATE = {
   analyzerStateFilter: 'ALL',
   analyzerSearch: '',
   analyzerSearchExclude: '',
+  analyzerSort: '',
   analyzerCheckpoint: null,
+  bestAdSetsCtx: null,
   analyzerRows: [],
   pusherRows: [],
   activeAnalyzerJobId: null,
@@ -3408,20 +3410,18 @@ function renderPanelTable() {
       <span class="px-1 py-0.2 rounded ${dateSortActive ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-200/70 text-slate-600'} text-[10px]">${dateSortIcon}</span>
     </button>
   </th>`;
+  const inlineSortBadge = (metric, label) => {
+    const isDesc = sortVal === `${metric}_desc`;
+    const isAsc = sortVal === `${metric}_asc`;
+    const icon = isDesc ? '↓' : (isAsc ? '↑' : '⇅');
+    return `<button type="button" onclick="togglePanelMetricSort('${metric}')" title="Sort by ${label} (High → Low, click again for Low → High)" class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded ${isDesc || isAsc ? 'bg-indigo-100 text-indigo-800 font-bold' : 'bg-slate-200/70 text-slate-700 hover:bg-indigo-50 font-semibold'} text-[10px] normal-case transition">${label} ${icon}</button>`;
+  };
   const inlineSortSelect = `
-    <div class="inline-flex items-center gap-1">
-      <span>Spend (${esc(dateLbl)}) / Sales / CPT</span>
-      <select onchange="setPanelSort(this.value)" title="Sort by Account Series, Created Date, Spend, Sales, or CPT" class="rounded border border-slate-300 bg-white px-1 py-0.5 text-[10px] font-bold text-slate-700 normal-case">
-        <option value="account_series" ${sortVal === 'account_series' ? 'selected' : ''}>Series (MA→FA)</option>
-        <option value="created_desc" ${sortVal === 'created_desc' ? 'selected' : ''}>Created ↓</option>
-        <option value="created_asc" ${sortVal === 'created_asc' ? 'selected' : ''}>Created ↑</option>
-        <option value="spend_desc" ${sortVal === 'spend_desc' ? 'selected' : ''}>Spend ↓</option>
-        <option value="spend_asc" ${sortVal === 'spend_asc' ? 'selected' : ''}>Spend ↑</option>
-        <option value="sales_desc" ${sortVal === 'sales_desc' ? 'selected' : ''}>Sales ↓</option>
-        <option value="sales_asc" ${sortVal === 'sales_asc' ? 'selected' : ''}>Sales ↑</option>
-        <option value="cpt_desc" ${sortVal === 'cpt_desc' ? 'selected' : ''}>CPT ↓</option>
-        <option value="cpt_asc" ${sortVal === 'cpt_asc' ? 'selected' : ''}>CPT ↑</option>
-      </select>
+    <div class="inline-flex items-center gap-1 flex-wrap">
+      <span class="mr-0.5">(${esc(dateLbl)})</span>
+      ${inlineSortBadge('spend', 'Spend')}
+      ${inlineSortBadge('sales', 'Sales')}
+      ${inlineSortBadge('cpt', 'CPT')}
     </div>`;
 
   if (isCamp) {
@@ -3433,8 +3433,8 @@ function renderPanelTable() {
   } else if (isAds) {
     head.innerHTML = `<th class="p-3 w-8"><input type="checkbox" ${allTicked ? 'checked' : ''} onchange="togglePanelSelectAll(this.checked)" /></th>
        <th class="p-3">Account</th><th class="p-3">Ad &amp; Hierarchy</th>${createdHeaderHtml}<th class="p-3">Status</th>
-       <th class="p-3">Delivery</th><th class="p-3">Spend (${esc(dateLbl)})</th><th class="p-3">Impr / Clicks</th>
-       <th class="p-3">CPM / CPC</th><th class="p-3">CTR / Real CVR</th><th class="p-3">Real Sales / CPT</th><th class="p-3">Actions</th>`;
+       <th class="p-3">Delivery</th><th class="p-3">${inlineSortBadge('spend', `Spend (${dateLbl})`)}</th><th class="p-3">Impr / Clicks</th>
+       <th class="p-3">CPM / CPC</th><th class="p-3">CTR / Real CVR</th><th class="p-3"><div class="inline-flex items-center gap-1">${inlineSortBadge('sales', 'Sales')} ${inlineSortBadge('cpt', 'CPT')}</div></th><th class="p-3">Actions</th>`;
   } else {
     head.innerHTML = `<th class="p-3 w-8"><input type="checkbox" ${allTicked ? 'checked' : ''} onchange="togglePanelSelectAll(this.checked)" /></th>
        <th class="p-3">Account</th><th class="p-3">Ad Set (Click to view Ads)</th>${createdHeaderHtml}<th class="p-3">Mode</th>
@@ -4367,10 +4367,38 @@ function getFilteredAnalyzerRows({ ignoreCategory = false } = {}) {
     }
     return true;
   });
-  if (q && getSearchTokens(q).length >= 2) {
+  if (q && getSearchTokens(q).length >= 2 && !STATE.analyzerSort) {
     rows.sort((a, b) => getSearchMatchOrderIndex(q, getHay(a)) - getSearchMatchOrderIndex(q, getHay(b)));
+  } else if (STATE.analyzerSort) {
+    const [metric, dir] = STATE.analyzerSort.split('_');
+    const val = r => {
+      if (metric === 'created') return parseMetaDateMs(r.createdTime) || (dir === 'asc' ? Number.MAX_SAFE_INTEGER : -1);
+      if (metric === 'spend') return Number(r.totalSpend || 0);
+      if (metric === 'sales') return Number(r.totalSales || 0);
+      if (metric === 'cpt') return r.overallCpt > 0 ? Number(r.overallCpt) : (dir === 'asc' ? Number.MAX_SAFE_INTEGER : -1);
+      return 0;
+    };
+    rows.sort((a, b) => (dir === 'asc' ? val(a) - val(b) : val(b) - val(a)));
   }
   return rows;
+}
+
+function toggleAnalyzerSort(metric) {
+  const cur = STATE.analyzerSort || '';
+  STATE.analyzerSort = cur === `${metric}_desc` ? `${metric}_asc` : (cur === `${metric}_asc` ? '' : `${metric}_desc`);
+  ['created', 'spend', 'cpt', 'sales'].forEach(m => {
+    const btn = document.getElementById(`anaSortBtn-${m}`);
+    if (!btn) return;
+    const label = m === 'created' ? 'Created' : (m === 'cpt' ? 'CPT' : (m === 'spend' ? 'Spend' : 'Sales'));
+    const on = STATE.analyzerSort && STATE.analyzerSort.startsWith(`${m}_`);
+    const descTxt = m === 'created' ? '↓ Newest' : '↓ High→Low';
+    const ascTxt = m === 'created' ? '↑ Oldest' : '↑ Low→High';
+    btn.textContent = on ? `${label} ${STATE.analyzerSort.endsWith('desc') ? descTxt : ascTxt}` : `${label} ⇅`;
+    btn.className = on
+      ? 'rounded-lg border border-indigo-400 bg-indigo-50 px-2 py-1 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100 transition'
+      : 'rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-indigo-50 transition';
+  });
+  renderAnalyzerTable();
 }
 
 function renderAnalyzerFilterChips() {
@@ -4419,7 +4447,7 @@ function renderAnalyzerTable() {
       : '';
   }
   if (!rows.length) {
-    body.innerHTML = '<tr><td colspan="9" class="p-8 text-center text-slate-400">No ad sets match current filter/search.</td></tr>';
+    body.innerHTML = '<tr><td colspan="10" class="p-8 text-center text-slate-400">No ad sets match current filter/search.</td></tr>';
     return;
   }
   body.innerHTML = rows.map(r => {
@@ -4454,6 +4482,7 @@ function renderAnalyzerTable() {
           <p class="font-semibold text-slate-900">${esc(r.adsetName)}</p>
           <p class="text-[11px] text-slate-500 truncate">${esc(r.campaignName)}</p>
         </td>
+        <td class="p-3 whitespace-nowrap text-[11px]" data-sort="${parseMetaDateMs(r.createdTime)}">${formatPanelCreatedDateHtml(r.createdTime)}</td>
         <td class="p-3">${r.ageDays}d</td>
         <td class="p-3 whitespace-nowrap font-medium">₹${r.totalSpend} · ${r.totalSales}s · ${r.overallCpt ? '₹' + r.overallCpt : '—'}</td>
         <td class="p-3 max-w-[240px] text-[11px] text-slate-600">${esc(r.daywise)}</td>
@@ -6584,6 +6613,346 @@ async function applyBestToAllBuilderRows() {
   else showErrorBanner('No matching cached Top Ads found. Open the Top Ads tab and run Refresh Top Ads once.');
 }
 
+// ── BEST AD SETS & BEST ADS BUILDER MODAL ────────────────────────────────────
+async function openBestAdSetsModal({ forceRescan = false } = {}) {
+  const modal = document.getElementById('modalBestAdSetsBuilder');
+  if (!modal) return;
+  modal.classList.remove('hidden');
+
+  const prodEl = document.getElementById('bestSetsProduct');
+  const bProd = document.getElementById('fProduct')?.value || 'AT';
+  if (prodEl && !forceRescan) prodEl.value = bProd;
+
+  const stLbl = document.getElementById('bestSetsBuilderStateLbl');
+  const bState = document.getElementById('fState')?.value || 'APTS';
+  if (stLbl) stLbl.textContent = bState;
+
+  const listEl = document.getElementById('bestAdSetsList');
+  if (forceRescan || !STATE.topAdsData || !Array.isArray(STATE.topAdsData.ads) || !STATE.topAdsData.ads.length) {
+    if (listEl) listEl.innerHTML = '<div class="p-8 text-center text-slate-500">Scanning live Top Ads across accounts...</div>';
+    try {
+      const res = await api(forceRescan ? '/api/top-ads/scan' : '/api/top-ads/cache', forceRescan
+        ? { method: 'POST', body: JSON.stringify({ accounts: ['ALL'], maxCpt: parseFloat(document.getElementById('bestSetsMaxCpt')?.value) || 250 }) }
+        : {});
+      if (res && Array.isArray(res.ads) && res.ads.length) {
+        STATE.topAdsData = res;
+      } else if (!forceRescan) {
+        const scanned = await api('/api/top-ads/scan', { method: 'POST', body: JSON.stringify({ accounts: ['ALL'], maxCpt: parseFloat(document.getElementById('bestSetsMaxCpt')?.value) || 250 }) });
+        if (scanned && Array.isArray(scanned.ads)) STATE.topAdsData = scanned;
+      }
+    } catch (e) {
+      if (listEl) listEl.innerHTML = `<div class="p-6 text-center text-rose-600">${esc(e.message)}</div>`;
+      return;
+    }
+  }
+  rebuildBestAdSetsCandidates({ autoSelect: true });
+}
+
+function rebuildBestAdSetsCandidates({ autoSelect = false } = {}) {
+  const data = STATE.topAdsData || {};
+  const allAds = Array.isArray(data.ads) ? data.ads : [];
+  const maxCpt = parseFloat(document.getElementById('bestSetsMaxCpt')?.value) || 250;
+  const adsPerSet = Math.max(1, Math.min(50, parseInt(document.getElementById('bestSetsAdsPerSet')?.value, 10) || 6));
+  const hint = document.getElementById('bestAdSetsWindowHint');
+  if (hint && data.window) {
+    hint.textContent = `Source: Top Ads ${data.window.since || ''}..${data.window.until || ''} (${allAds.length} total winning ads) — pick Best Ad Sets count & exact Best Ads inside each.`;
+  }
+
+  const byKey = new Map();
+  for (const a of allAds) {
+    if (Number(a.cpt || 999999) > maxCpt) continue;
+    const prod = String(a.product || 'AT').toUpperCase();
+    const offer = String(a.offer || '').trim() || 'General';
+    const lang = uiLangOrHindi(a.lang || '');
+    const key = `${prod}::${offer.toLowerCase()}::${lang.toLowerCase()}`;
+    if (!byKey.has(key)) {
+      byKey.set(key, {
+        key,
+        product: prod,
+        offer,
+        lang,
+        ads: [],
+        states: new Set(),
+        accounts: new Set(),
+        adsetNames: new Set(),
+        totalSpend: 0,
+        totalSales: 0,
+        bestCpt: Number(a.cpt || 999999),
+        newestCreatedMs: 0,
+        newestCreatedTime: ''
+      });
+    }
+    const g = byKey.get(key);
+    g.ads.push(a);
+    g.states.add(a.state || 'Unmapped');
+    g.accounts.add(a.account);
+    if (a.adsetName) g.adsetNames.add(a.adsetName);
+    g.totalSpend += Number(a.spend || 0);
+    g.totalSales += Number(a.sales || 0);
+    if (Number(a.cpt) < g.bestCpt) g.bestCpt = Number(a.cpt);
+    const ms = parseMetaDateMs(a.createdTime);
+    if (ms > g.newestCreatedMs) {
+      g.newestCreatedMs = ms;
+      g.newestCreatedTime = a.createdTime;
+    }
+  }
+
+  const candidates = Array.from(byKey.values()).map(g => {
+    g.ads.sort((a, b) => (Number(a.cpt) - Number(b.cpt)) || (Number(b.sales) - Number(a.sales)) || (Number(b.spend) - Number(a.spend)));
+    g.totalSales = Math.round(g.totalSales * 100) / 100;
+    g.avgCpt = g.totalSales > 0 ? Math.round(g.totalSpend / g.totalSales) : g.bestCpt;
+    g.statesList = Array.from(g.states).sort();
+    g.accountsList = Array.from(g.accounts).sort();
+    return g;
+  }).sort((a, b) => (a.bestCpt - b.bestCpt) || (b.totalSales - a.totalSales));
+
+  const prev = STATE.bestAdSetsCtx || {};
+  const pickedAdsByKey = prev.pickedAdsByKey || {};
+  for (const g of candidates) {
+    if (!pickedAdsByKey[g.key]) {
+      pickedAdsByKey[g.key] = new Set(g.ads.slice(0, adsPerSet).map(x => String(x.uid)));
+    }
+  }
+  STATE.bestAdSetsCtx = {
+    candidates,
+    selectedKeys: autoSelect ? new Set() : (prev.selectedKeys || new Set()),
+    pickedAdsByKey,
+    expandedKeys: prev.expandedKeys || new Set(),
+    sort: prev.sort || 'cpt_asc'
+  };
+  if (autoSelect) autoSelectBestAdSetsTopN();
+  else renderBestAdSetsModalList();
+}
+
+function getFilteredBestAdSetCandidates() {
+  const ctx = STATE.bestAdSetsCtx;
+  if (!ctx) return [];
+  const prodF = document.getElementById('bestSetsProduct')?.value || 'ALL';
+  const matchState = !!document.getElementById('bestSetsMatchStateLang')?.checked;
+  const builderState = document.getElementById('fState')?.value || 'PAN India';
+  const q = String(document.getElementById('bestSetsSearch')?.value || '').trim();
+  const excQ = String(document.getElementById('bestSetsSearchExclude')?.value || '').trim();
+
+  const list = ctx.candidates.filter(g => {
+    if (prodF !== 'ALL' && g.product !== prodF) return false;
+    if (matchState && !isLangAllowedForStateUi(g.lang, builderState)) return false;
+    const hay = [g.product, g.offer, g.lang, ...g.statesList, ...g.accountsList, ...Array.from(g.adsetNames)];
+    if (excQ && matchesMultiSearch(excQ, hay)) return false;
+    if (q && !matchesMultiSearch(q, hay)) return false;
+    return true;
+  });
+
+  const [metric, dir] = String(ctx.sort || 'cpt_asc').split('_');
+  const val = g => {
+    if (metric === 'sales') return Number(g.totalSales || 0);
+    if (metric === 'spend') return Number(g.totalSpend || 0);
+    if (metric === 'created') return Number(g.newestCreatedMs || 0);
+    return Number(g.bestCpt || 999999);
+  };
+  list.sort((a, b) => (dir === 'asc' ? val(a) - val(b) : val(b) - val(a)));
+  return list;
+}
+
+function toggleBestSetsSort(metric) {
+  const ctx = STATE.bestAdSetsCtx;
+  if (!ctx) return;
+  const cur = ctx.sort || 'cpt_asc';
+  const defDir = metric === 'cpt' ? 'asc' : 'desc';
+  const altDir = defDir === 'asc' ? 'desc' : 'asc';
+  ctx.sort = cur === `${metric}_${defDir}` ? `${metric}_${altDir}` : `${metric}_${defDir}`;
+  ['cpt', 'sales', 'spend', 'created'].forEach(m => {
+    const btn = document.getElementById(`bestSetsSortBtn-${m}`);
+    if (!btn) return;
+    const lbl = m === 'cpt' ? 'CPT' : (m === 'sales' ? 'Sales' : (m === 'spend' ? 'Spend' : 'Created'));
+    const on = ctx.sort.startsWith(`${m}_`);
+    const descLbl = m === 'created' ? '↓ Newest' : '↓ High→Low';
+    const ascLbl = m === 'created' ? '↑ Oldest' : '↑ Low→High';
+    btn.textContent = on ? `${lbl} ${ctx.sort.endsWith('desc') ? descLbl : ascLbl}` : `${lbl} ⇅`;
+    btn.className = on
+      ? 'rounded-lg border border-indigo-400 bg-indigo-50 px-2 py-1 text-[11px] font-bold text-indigo-700'
+      : 'rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700';
+  });
+  renderBestAdSetsModalList();
+}
+
+function autoSelectBestAdSetsTopN() {
+  const ctx = STATE.bestAdSetsCtx;
+  if (!ctx) return;
+  const n = Math.max(1, Math.min(25, parseInt(document.getElementById('bestSetsTargetCount')?.value, 10) || 6));
+  const adsPerSet = Math.max(1, Math.min(50, parseInt(document.getElementById('bestSetsAdsPerSet')?.value, 10) || 6));
+  const visible = getFilteredBestAdSetCandidates();
+  ctx.selectedKeys.clear();
+  visible.slice(0, n).forEach(g => {
+    ctx.selectedKeys.add(g.key);
+    ctx.pickedAdsByKey[g.key] = new Set(g.ads.slice(0, adsPerSet).map(a => String(a.uid)));
+  });
+  renderBestAdSetsModalList();
+}
+
+function selectAllBestAdSets(val) {
+  const ctx = STATE.bestAdSetsCtx;
+  if (!ctx) return;
+  if (!val) ctx.selectedKeys.clear();
+  else getFilteredBestAdSetCandidates().forEach(g => ctx.selectedKeys.add(g.key));
+  renderBestAdSetsModalList();
+}
+
+function syncBestAdSetsDefaultAdLimit() {
+  const ctx = STATE.bestAdSetsCtx;
+  if (!ctx) return;
+  const adsPerSet = Math.max(1, Math.min(50, parseInt(document.getElementById('bestSetsAdsPerSet')?.value, 10) || 6));
+  for (const g of ctx.candidates) {
+    ctx.pickedAdsByKey[g.key] = new Set(g.ads.slice(0, adsPerSet).map(a => String(a.uid)));
+  }
+  renderBestAdSetsModalList();
+}
+
+function toggleBestAdSetChecked(key, checked) {
+  const ctx = STATE.bestAdSetsCtx;
+  if (!ctx) return;
+  ctx.selectedKeys[checked ? 'add' : 'delete'](key);
+  updateBestAdSetsFooter();
+}
+
+function toggleBestAdSetExpand(key) {
+  const ctx = STATE.bestAdSetsCtx;
+  if (!ctx) return;
+  if (ctx.expandedKeys.has(key)) ctx.expandedKeys.delete(key);
+  else ctx.expandedKeys.add(key);
+  renderBestAdSetsModalList();
+}
+
+function toggleBestAdSetSingleAd(key, adUid, checked) {
+  const ctx = STATE.bestAdSetsCtx;
+  if (!ctx) return;
+  if (!ctx.pickedAdsByKey[key]) ctx.pickedAdsByKey[key] = new Set();
+  ctx.pickedAdsByKey[key][checked ? 'add' : 'delete'](String(adUid));
+  if (checked) ctx.selectedKeys.add(key);
+  renderBestAdSetsModalList();
+}
+
+function updateBestAdSetsFooter() {
+  const ctx = STATE.bestAdSetsCtx;
+  const el = document.getElementById('bestAdSetsFooterSummary');
+  if (!ctx || !el) return;
+  let sets = 0;
+  let ads = 0;
+  for (const g of ctx.candidates) {
+    if (!ctx.selectedKeys.has(g.key)) continue;
+    sets++;
+    const picked = ctx.pickedAdsByKey[g.key];
+    ads += picked ? picked.size : g.ads.length;
+  }
+  el.textContent = `${sets} Best Ad Set(s) selected · ${ads} Total Best Ad(s) queued`;
+}
+
+function renderBestAdSetsModalList() {
+  const wrap = document.getElementById('bestAdSetsList');
+  const ctx = STATE.bestAdSetsCtx;
+  if (!wrap || !ctx) return;
+  const rows = getFilteredBestAdSetCandidates();
+  if (!rows.length) {
+    wrap.innerHTML = '<div class="p-8 text-center text-slate-400">No Best Ad Sets match these filters. Try raising Max CPT, unchecking "Match State Languages", or clicking <strong>Rescan Live Top Ads</strong>.</div>';
+    updateBestAdSetsFooter();
+    return;
+  }
+  wrap.innerHTML = rows.map(g => {
+    const isSel = ctx.selectedKeys.has(g.key);
+    const isExp = ctx.expandedKeys.has(g.key);
+    const pickedSet = ctx.pickedAdsByKey[g.key] || new Set();
+    const safeKey = esc(g.key);
+    return `
+      <div class="rounded-xl border ${isSel ? 'border-indigo-300 bg-white shadow-sm' : 'border-slate-200 bg-white/80'} overflow-hidden">
+        <div class="p-2.5 flex flex-wrap items-center justify-between gap-2">
+          <label class="flex items-center gap-2 cursor-pointer min-w-0 flex-1">
+            <input type="checkbox" ${isSel ? 'checked' : ''} onchange="toggleBestAdSetChecked('${safeKey}', this.checked)" class="rounded border-slate-300" />
+            <div class="min-w-0">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="px-1.5 py-0.5 rounded bg-slate-900 text-white text-[10px] font-bold">${esc(g.product)}</span>
+                <span class="font-bold text-slate-900">${esc(g.offer)} — ${esc(g.lang)}</span>
+                <span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-bold">Best ₹${g.bestCpt}</span>
+                <span class="text-[11px] text-slate-500">${g.totalSales}s · ₹${Math.round(g.totalSpend)}</span>
+              </div>
+              <p class="text-[10px] text-slate-500 truncate mt-0.5">${esc(g.accountsList.join(', '))} · ${esc(g.statesList.slice(0, 4).join(', '))}${g.newestCreatedTime ? ` · Created ${esc(String(g.newestCreatedTime).slice(0, 10))}` : ''}</p>
+            </div>
+          </label>
+          <div class="flex items-center gap-2 shrink-0">
+            <span class="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 text-[11px] font-bold">${pickedSet.size}/${g.ads.length} ads</span>
+            <button type="button" onclick="toggleBestAdSetExpand('${safeKey}')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-[11px] font-semibold">
+              ${isExp ? 'Hide Ads ▴' : 'Pick Ads ▾'}
+            </button>
+          </div>
+        </div>
+        ${isExp ? `
+          <div class="border-t border-slate-100 bg-slate-50 p-2 grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-56 overflow-y-auto thin-scroll">
+            ${g.ads.slice(0, 50).map(a => {
+              const adChecked = pickedSet.has(String(a.uid));
+              return `
+                <label class="rounded-lg border ${adChecked ? 'border-emerald-300 bg-white' : 'border-slate-200 bg-white/60'} p-2 flex items-center justify-between gap-2 cursor-pointer text-[11px]">
+                  <span class="flex items-center gap-1.5 min-w-0">
+                    <input type="checkbox" ${adChecked ? 'checked' : ''} onchange="toggleBestAdSetSingleAd('${safeKey}', '${esc(a.uid)}', this.checked)" class="rounded border-slate-300 shrink-0" />
+                    <span class="min-w-0">
+                      <span class="font-semibold text-slate-800 block truncate" title="${esc(a.adName)}">${esc(a.adName)}</span>
+                      <span class="text-[10px] text-slate-400 block truncate">${esc(a.account)} · ${esc(a.state)} · ${esc(a.adsetName)}</span>
+                    </span>
+                  </span>
+                  <span class="shrink-0 text-right">
+                    <span class="font-bold text-emerald-700 block">₹${a.cpt}</span>
+                    <span class="text-[10px] text-slate-500">${a.sales}s · ₹${a.spend}</span>
+                  </span>
+                </label>`;
+            }).join('')}
+          </div>` : ''}
+      </div>`;
+  }).join('');
+  updateBestAdSetsFooter();
+}
+
+function applyBestAdSetsModalToBuilder() {
+  const ctx = STATE.bestAdSetsCtx;
+  if (!ctx) return;
+  const maxCpt = parseFloat(document.getElementById('bestSetsMaxCpt')?.value) || 250;
+  const defBudget = parseFloat(document.getElementById('fBudget')?.value) || 500;
+  const defBidStrat = document.getElementById('fBidStrategy')?.value || 'Cost Cap';
+  const defBid = defBidStrat === 'Highest Volume' ? 0 : (parseFloat(document.getElementById('fBid')?.value) || 0);
+
+  const chosen = getFilteredBestAdSetCandidates().filter(g => ctx.selectedKeys.has(g.key));
+  const fallbackChosen = chosen.length ? chosen : ctx.candidates.filter(g => ctx.selectedKeys.has(g.key));
+  if (!fallbackChosen.length) {
+    return showErrorBanner('Select at least one Best Ad Set first.');
+  }
+
+  STATE.builderAdSets = fallbackChosen.map((g, idx) => {
+    const picked = Array.from(ctx.pickedAdsByKey[g.key] || []);
+    const adsCount = picked.length || Math.min(6, g.ads.length);
+    return {
+      product: g.product,
+      offer: g.offer,
+      lang: g.lang,
+      budget: defBudget,
+      bidStrategy: defBidStrat,
+      bid: defBid,
+      adsCount,
+      driveStartNum: 1,
+      mediaSource: 'top_ads',
+      maxCpt,
+      topAdIds: picked.length ? picked : g.ads.slice(0, adsCount).map(x => String(x.uid)),
+      asName: `${g.product} ${g.offer} ${g.lang} Series 1`
+    };
+  });
+
+  if (STATE.builderAdSets[0] && document.getElementById('fProduct')) {
+    const allSameProd = STATE.builderAdSets.every(a => a.product === STATE.builderAdSets[0].product);
+    if (allSameProd) document.getElementById('fProduct').value = STATE.builderAdSets[0].product;
+  }
+  const cntEl = document.getElementById('fAdsetCount');
+  if (cntEl) cntEl.value = STATE.builderAdSets.length;
+  closeModal('modalBestAdSetsBuilder');
+  renderBuilderAdSets();
+  updateNamePreview();
+  showToast(`Loaded ${STATE.builderAdSets.length} Best Ad Set(s) into Campaign Builder! Pick IG(s) / Account(s) & Add to Queue.`, 'success');
+}
+
 // ══════════════════════════════════════════════════════════════════════════════
 // MODE 1 SUBTAB B: AD SET LAUNCH INTO EXISTING CAMPAIGNS
 // ══════════════════════════════════════════════════════════════════════════════
@@ -6800,7 +7169,7 @@ function renderAslCampaignsTable() {
   const cntEl = document.getElementById('aslMatchCount');
   if (cntEl) cntEl.textContent = `${STATE.aslSelectedIds.size} selected (${rows.length} visible)`;
   if (!rows.length) {
-    body.innerHTML = `<tr><td colspan="6" class="p-8 text-center text-slate-400">${STATE.aslCampaigns.length ? 'No campaigns match these filters / multi-name search.' : 'Click <strong>Load Existing Campaigns</strong> to pick target campaigns.'}</td></tr>`;
+    body.innerHTML = `<tr><td colspan="7" class="p-8 text-center text-slate-400">${STATE.aslCampaigns.length ? 'No campaigns match these filters / multi-name search.' : 'Click <strong>Load Existing Campaigns</strong> to pick target campaigns.'}</td></tr>`;
     return;
   }
   body.innerHTML = rows.map(c => `
@@ -6814,6 +7183,7 @@ function renderAslCampaignsTable() {
         <p class="font-semibold text-slate-900 truncate" title="${esc(c.campaignName)}">${esc(c.campaignName)}</p>
         <p class="text-[10px] text-slate-400">${esc(c.campaignId)} · ${esc(c.status)}</p>
       </td>
+      <td class="p-2.5 whitespace-nowrap text-[11px]" data-sort="${parseMetaDateMs(c.createdTime)}">${formatPanelCreatedDateHtml(c.createdTime)}</td>
       <td class="p-2.5 whitespace-nowrap font-semibold">${c.isCbo ? 'CBO' : 'ABO'} · ₹${c.budgetRs || '—'}</td>
       <td class="p-2.5">${c.adsetCount}</td>
       <td class="p-2.5 text-[11px] font-semibold">${esc(c.resultMsg || '')}</td>
@@ -7188,22 +7558,26 @@ function getFilteredTopAds() {
     list.sort((a, b) => getSearchMatchOrderIndex(q, getHay(a)) - getSearchMatchOrderIndex(q, getHay(b)));
   } else if (STATE.topAdsSort) {
     const [metric, dir] = STATE.topAdsSort.split('_');
-    const val = r => Number(r[metric] || 0);
+    const val = r => metric === 'created'
+      ? (parseMetaDateMs(r.createdTime) || (dir === 'asc' ? Number.MAX_SAFE_INTEGER : -1))
+      : Number(r[metric] || 0);
     list.sort((a, b) => (dir === 'asc' ? val(a) - val(b) : val(b) - val(a)));
   }
   return list;
 }
 
-// Spend / CPT / Sales toggles for Top Ads: first click High→Low, second Low→High, third click clears
+// Created / Spend / CPT / Sales toggles for Top Ads: first click High→Low (Newest), second Low→High (Oldest), third click clears
 function toggleTopAdsSort(metric) {
   const cur = STATE.topAdsSort || '';
   STATE.topAdsSort = cur === `${metric}_desc` ? `${metric}_asc` : (cur === `${metric}_asc` ? '' : `${metric}_desc`);
-  ['spend', 'cpt', 'sales'].forEach(m => {
+  ['created', 'spend', 'cpt', 'sales'].forEach(m => {
     const btn = document.getElementById(`topAdsSortBtn-${m}`);
     if (!btn) return;
-    const label = m === 'cpt' ? 'CPT' : (m === 'spend' ? 'Spend' : 'Sales');
+    const label = m === 'created' ? 'Created' : (m === 'cpt' ? 'CPT' : (m === 'spend' ? 'Spend' : 'Sales'));
     const on = STATE.topAdsSort && STATE.topAdsSort.startsWith(`${m}_`);
-    btn.textContent = on ? `${label} ${STATE.topAdsSort.endsWith('desc') ? '↓ High→Low' : '↑ Low→High'}` : `${label} ⇅`;
+    const descTxt = m === 'created' ? '↓ Newest' : '↓ High→Low';
+    const ascTxt = m === 'created' ? '↑ Oldest' : '↑ Low→High';
+    btn.textContent = on ? `${label} ${STATE.topAdsSort.endsWith('desc') ? descTxt : ascTxt}` : `${label} ⇅`;
     btn.className = on
       ? 'rounded-lg border border-indigo-400 bg-indigo-50 px-2 py-1 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100 transition'
       : 'rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-indigo-50 transition';

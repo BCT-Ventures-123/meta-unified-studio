@@ -445,6 +445,9 @@
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <span class="text-xs font-bold uppercase tracking-wider text-slate-600">Ad Sets &amp; Drive Creatives</span>
                   <div id="builderAdsetCountControls" class="flex items-center gap-2">
+                    <button type="button" onclick="openBestAdSetsModal()" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200 hover:bg-indigo-100" title="Choose number of Best Ad Sets and pick exact Best Ads from Top Ads data">
+                      <span>🏆 Best Sets &amp; Ads</span>
+                    </button>
                     <button type="button" onclick="applyBestToAllBuilderRows()" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100" title="Pull Best Top Ads from saved 7-day cache for all rows">
                       <span>⭐ Best (All)</span>
                     </button>
@@ -739,13 +742,14 @@
                       <th class="p-2.5 w-8"><input type="checkbox" onchange="toggleAslSelectAll(this.checked)" /></th>
                       <th class="p-2.5">Acct / State</th>
                       <th class="p-2.5">Existing Campaign</th>
+                      <th class="p-2.5 whitespace-nowrap">Created</th>
                       <th class="p-2.5">Type / Budget</th>
                       <th class="p-2.5">Ad Sets</th>
                       <th class="p-2.5">Result</th>
                     </tr>
                   </thead>
                   <tbody id="aslCampaignsTableBody" class="divide-y divide-slate-100">
-                    <tr><td colspan="6" class="p-8 text-center text-slate-400">Click <strong>Load Existing Campaigns</strong> to pick target campaigns.</td></tr>
+                    <tr><td colspan="7" class="p-8 text-center text-slate-400">Click <strong>Load Existing Campaigns</strong> to pick target campaigns.</td></tr>
                   </tbody>
                 </table>
               </div>
@@ -1083,6 +1087,12 @@
               <span id="anaMatchCount" class="text-[11px] font-semibold text-slate-500"></span>
             </div>
             <div class="flex flex-wrap items-center gap-2">
+              <div class="inline-flex items-center gap-1">
+                <button type="button" id="anaSortBtn-created" onclick="toggleAnalyzerSort('created')" title="Sort Analyzer by AdSet Created Date: Newest → Oldest / Oldest → Newest" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-indigo-50 transition">Created ⇅</button>
+                <button type="button" id="anaSortBtn-spend" onclick="toggleAnalyzerSort('spend')" title="Sort Analyzer by Spend: High → Low / Low → High" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-indigo-50 transition">Spend ⇅</button>
+                <button type="button" id="anaSortBtn-cpt" onclick="toggleAnalyzerSort('cpt')" title="Sort Analyzer by CPT: High → Low / Low → High" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-indigo-50 transition">CPT ⇅</button>
+                <button type="button" id="anaSortBtn-sales" onclick="toggleAnalyzerSort('sales')" title="Sort Analyzer by Sales: High → Low / Low → High" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-indigo-50 transition">Sales ⇅</button>
+              </div>
               <button onclick="openPushResults()" class="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-semibold hover:bg-indigo-100" title="How the ad sets made by Relaunch, New Root, Top Ads and Top Ad Sets are doing">📈 Push Results</button>
               <button onclick="setAnalyzerAllSuggested()" class="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 font-semibold hover:bg-emerald-100">Use All Suggestions</button>
               <button onclick="setAnalyzerAllKeep()" class="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 font-semibold hover:bg-slate-200">Reset All to Keep</button>
@@ -1100,6 +1110,7 @@
                 <tr>
                   <th class="p-3">Account / State</th>
                   <th class="p-3">Ad Set &amp; Campaign</th>
+                  <th class="p-3 whitespace-nowrap">Created</th>
                   <th class="p-3">Age</th>
                   <th class="p-3">Spend / Sales / CPT</th>
                   <th class="p-3">Day-Wise Breakdown</th>
@@ -1110,7 +1121,7 @@
                 </tr>
               </thead>
               <tbody id="anaTableBody" class="divide-y divide-slate-100">
-                <tr><td colspan="9" class="p-8 text-center text-slate-400">Click <strong>Analyze Ad Sets</strong> to inspect active ad sets running ≥ N days.</td></tr>
+                <tr><td colspan="10" class="p-8 text-center text-slate-400">Click <strong>Analyze Ad Sets</strong> to inspect active ad sets running ≥ N days.</td></tr>
               </tbody>
             </table>
           </div>
@@ -1320,7 +1331,7 @@
                 <button type="button" onclick="clearTopAdsSelection()" class="underline hover:text-rose-900">Clear</button>
               </div>
               <div id="topAdsSummaryPill" class="text-[11px] font-semibold text-slate-600 px-3 py-1 rounded-full bg-slate-100">Not scanned yet</div>
-              <div class="inline-flex items-center gap-1"><button type="button" id="topAdsSortBtn-spend" onclick="toggleTopAdsSort('spend')" title="Sort Top Ads by Spend: High → Low, click again for Low → High, third click resets" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-indigo-50 transition">Spend ⇅</button><button type="button" id="topAdsSortBtn-cpt" onclick="toggleTopAdsSort('cpt')" title="Sort Top Ads by CPT: High → Low, click again for Low → High, third click resets" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-indigo-50 transition">CPT ⇅</button><button type="button" id="topAdsSortBtn-sales" onclick="toggleTopAdsSort('sales')" title="Sort Top Ads by Sales: High → Low, click again for Low → High, third click resets" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-indigo-50 transition">Sales ⇅</button></div>
+              <div class="inline-flex items-center gap-1"><button type="button" id="topAdsSortBtn-created" onclick="toggleTopAdsSort('created')" title="Sort Top Ads by Created Date: Newest → Oldest, click again for Oldest → Newest, third click resets" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-indigo-50 transition">Created ⇅</button><button type="button" id="topAdsSortBtn-spend" onclick="toggleTopAdsSort('spend')" title="Sort Top Ads by Spend: High → Low, click again for Low → High, third click resets" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-indigo-50 transition">Spend ⇅</button><button type="button" id="topAdsSortBtn-cpt" onclick="toggleTopAdsSort('cpt')" title="Sort Top Ads by CPT: High → Low, click again for Low → High, third click resets" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-indigo-50 transition">CPT ⇅</button><button type="button" id="topAdsSortBtn-sales" onclick="toggleTopAdsSort('sales')" title="Sort Top Ads by Sales: High → Low, click again for Low → High, third click resets" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-indigo-50 transition">Sales ⇅</button></div>
             </div>
           </div>
         </div>
@@ -2559,6 +2570,76 @@
       <div class="flex justify-end gap-2 pt-1">
         <button onclick="closeModal('modalTopAdSetsDeploy')" class="px-4 py-2 rounded-xl font-semibold bg-slate-100">Cancel</button>
         <button onclick="confirmTopAdSetsDeployExecution()" class="px-4 py-2 rounded-xl font-semibold bg-indigo-600 text-white hover:bg-indigo-700">Push Top Ad Sets Now</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Best Ad Sets & Best Ads Campaign Builder Modal -->
+  <div id="modalBestAdSetsBuilder" class="hidden fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4">
+    <div class="w-full max-w-4xl bg-white rounded-2xl shadow-2xl border border-slate-200 p-5 space-y-3 text-xs max-h-[90vh] flex flex-col">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+        <div>
+          <h3 class="text-base font-bold text-slate-900">🏆 Build Campaign from Best Ad Sets &amp; Best Ads</h3>
+          <p id="bestAdSetsWindowHint" class="text-[11px] text-slate-500">Pick how many Best Ad Sets to launch and choose individual Best Ads inside each from Top Ads data.</p>
+        </div>
+        <div class="flex items-center gap-2">
+          <button type="button" onclick="openBestAdSetsModal({ forceRescan: true })" class="px-2.5 py-1.5 rounded-lg bg-rose-600 text-white font-semibold hover:bg-rose-700">Rescan Live Top Ads</button>
+          <button type="button" onclick="closeModal('modalBestAdSetsBuilder')" class="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Close</button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 sm:grid-cols-6 gap-2 bg-slate-50 border border-slate-200 rounded-xl p-2.5">
+        <div>
+          <label class="block text-[10px] font-bold text-slate-500 uppercase mb-0.5">Product</label>
+          <select id="bestSetsProduct" onchange="renderBestAdSetsModalList()" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold">
+            <option value="ALL">All (AT + MT)</option>
+            <option value="AT">AT Only</option>
+            <option value="MT">MT Only</option>
+          </select>
+        </div>
+        <div>
+          <label class="block text-[10px] font-bold text-slate-500 uppercase mb-0.5">Max CPT (₹)</label>
+          <input id="bestSetsMaxCpt" type="number" min="20" step="10" value="250" onchange="rebuildBestAdSetsCandidates()" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold" />
+        </div>
+        <div>
+          <label class="block text-[10px] font-bold text-indigo-700 uppercase mb-0.5">Best Ad Sets (#)</label>
+          <input id="bestSetsTargetCount" type="number" min="1" max="25" value="6" class="w-full rounded-lg border border-indigo-300 bg-white px-2 py-1 font-bold text-indigo-900" />
+        </div>
+        <div>
+          <label class="block text-[10px] font-bold text-emerald-700 uppercase mb-0.5">Ads / Ad Set</label>
+          <input id="bestSetsAdsPerSet" type="number" min="1" max="50" value="6" onchange="syncBestAdSetsDefaultAdLimit()" class="w-full rounded-lg border border-emerald-300 bg-white px-2 py-1 font-bold text-emerald-900" />
+        </div>
+        <div class="col-span-2 flex items-end gap-1.5">
+          <button type="button" onclick="autoSelectBestAdSetsTopN()" class="flex-1 py-1.5 rounded-lg bg-indigo-600 text-white font-bold hover:bg-indigo-700">Auto-Pick Top N</button>
+          <button type="button" onclick="selectAllBestAdSets(false)" class="px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 font-semibold hover:bg-slate-100">Clear</button>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <label class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-900 font-semibold cursor-pointer">
+            <input id="bestSetsMatchStateLang" type="checkbox" checked onchange="renderBestAdSetsModalList()" class="rounded border-indigo-300" />
+            <span>Match State Languages (<span id="bestSetsBuilderStateLbl">APTS</span>)</span>
+          </label>
+          <input id="bestSetsSearch" type="text" oninput="renderBestAdSetsModalList()" placeholder="Search Root, Lang, AdSet..." class="w-44 rounded-lg border border-slate-300 bg-white px-2.5 py-1 outline-none focus:border-indigo-500" />
+          <input id="bestSetsSearchExclude" type="text" oninput="renderBestAdSetsModalList()" placeholder="Exclude..." class="w-32 rounded-lg border border-rose-200 bg-rose-50/40 px-2.5 py-1 outline-none focus:border-rose-500" />
+        </div>
+        <div class="inline-flex items-center gap-1">
+          <button type="button" id="bestSetsSortBtn-cpt" onclick="toggleBestSetsSort('cpt')" class="rounded-lg border border-indigo-400 bg-indigo-50 px-2 py-1 text-[11px] font-bold text-indigo-700">CPT ↑ Low→High</button>
+          <button type="button" id="bestSetsSortBtn-sales" onclick="toggleBestSetsSort('sales')" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700">Sales ⇅</button>
+          <button type="button" id="bestSetsSortBtn-spend" onclick="toggleBestSetsSort('spend')" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700">Spend ⇅</button>
+          <button type="button" id="bestSetsSortBtn-created" onclick="toggleBestSetsSort('created')" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700">Created ⇅</button>
+        </div>
+      </div>
+
+      <div id="bestAdSetsList" class="flex-1 overflow-y-auto thin-scroll space-y-2 border border-slate-200 rounded-xl p-2.5 bg-slate-50/60"></div>
+
+      <div class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-2.5">
+        <span id="bestAdSetsFooterSummary" class="font-semibold text-slate-700">0 Ad Set(s) selected</span>
+        <div class="flex items-center gap-2">
+          <button type="button" onclick="closeModal('modalBestAdSetsBuilder')" class="px-4 py-2 rounded-xl font-semibold bg-slate-100">Cancel</button>
+          <button type="button" onclick="applyBestAdSetsModalToBuilder()" class="px-4 py-2 rounded-xl font-bold bg-[#1877F2] text-white hover:bg-[#166FE5]">Load Selected into Builder</button>
+        </div>
       </div>
     </div>
   </div>

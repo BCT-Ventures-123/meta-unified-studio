@@ -117,6 +117,7 @@ const {
   getJobInfo,
   waitForAccountLock,
   withSemaphore,
+  runAccountQueue,
   isJobStopped,
   mapAccountsBounded
 } = require('./lib/gateway');
@@ -598,47 +599,28 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
   try {
     broadcast('progress', { jobId, owner: session.username, pct: 10, label: `${resumeMode ? 'Resuming' : 'Starting'} ${list.length} campaign(s) · ${effectiveTotalAdsets} Ad Set(s) [${launchStatus}]...` });
 
-    // Launch every account at the same time
-    const tokenUseCount = new Map();
-    for (const a of targetAccts) if (a.token) tokenUseCount.set(a.token, (tokenUseCount.get(a.token) || 0) + 1);
-    await Promise.all(targetAccts.map(async acctWrap => {
-      const acctName = acctWrap.name;
-      const acctItems = byAcct.get(acctName) || [];
-      const acct = st.accounts[acctName];
-
-      // Wait in line if another job holds this account (never skip campaigns because of a lock)
-      const lk = await waitForAccountLock(acctName, {
-        holder: session.displayName,
-        task: resumeMode ? 'Resuming' : 'Launching',
-        detail: `${acctItems.length} campaign(s)`,
-        jobId
-      }, {
-        shouldStop,
-        onWait: (lock, waitedSec) => {
-          const note = `Waiting for ${lock.holder} (${lock.task}) to finish on ${acctName}`;
-          for (const item of acctItems) {
-            updateQueueItemPatch(item.uid, { status: 'launching', statusText: `⏳ ${note}...` });
-            broadcast('item_update', { uid: item.uid, status: 'launching', statusText: `⏳ ${note}...` });
-          }
-          broadcast('log', { jobId, owner: session.username, type: 'info', msg: `⏳ ${note} — queued ${acctItems.length} campaign(s), waited ${waitedSec}s so far.` });
-        }
-      });
-
-      if (!lk.ok) {
-        for (const item of acctItems) {
+    // Paced Account Queue (MA1 -> MA2 -> ... -> FA5) so large multi-campaign/ad-set batches complete in one go without Meta burst throttling or UI buffer stalls
+    await runAccountQueue({
+      accts: targetAccts,
+      itemsByAcct: byAcct,
+      jobId,
+      lockInfo: (acct, n) => ({ holder: session.displayName, task: resumeMode ? 'Resuming' : 'Launching', detail: `${n} campaign(s)` }),
+      shouldStop,
+      say: msg => broadcast('log', { jobId, owner: session.username, type: 'info', msg }),
+      onGiveUp: (acct, remItems, reason) => {
+        for (const item of remItems) {
           const patch = {
             status: 'warning',
-            statusText: `Locked by ${lk.lock.holder}`,
-            validation: { ok: false, errors: [lk.error], warnings: [] }
+            statusText: reason,
+            validation: { ok: false, errors: [reason], warnings: [] }
           };
           updateQueueItemPatch(item.uid, patch);
           broadcast('item_update', { uid: item.uid, ...patch });
-          broadcast('log', { jobId, owner: session.username, type: 'error', msg: `🔒 ${lk.error}` });
-          launchResults.push({ ok: false, uid: item.uid, error: lk.error });
+          launchResults.push({ ok: false, uid: item.uid, error: reason });
         }
-        return;
       }
-
+    }, async (acct, acctItems, ctx) => {
+      const acctName = acct.name;
       try {
         if (!acct || !acct.token || !acct.id) {
           throw new Error(`Account "${acctName}" missing credentials.`);
@@ -649,20 +631,23 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
         }
         await resolveAccountPageId(acct, shouldStop);
 
-        // Run up to 2 campaigns side-by-side per account × 2 Ad Sets in parallel per campaign.
-        // Accounts sharing one token (e.g. MA1 + MA4) share 2 campaign slots and take turns campaign by campaign.
-        const tokenKey = `launch_tok_${String(acct.token || acctName).slice(-24)}`;
-        const tokenShared = (tokenUseCount.get(acct.token) || 0) > 1;
-        const launchOne = async (item) => (tokenShared ? withSemaphore(tokenKey, 2, () => launchOneInner(item)) : launchOneInner(item));
-        const launchOneInner = async (item) => {
+        // Run 1 campaign at a time cleanly per account & 1 Ad Set sequentially per campaign (media already pre-warmed + cached per account)
+        const launchOne = async (item) => {
           if (shouldStop()) {
             broadcast('log', { jobId, owner: session.username, type: 'error', msg: `🛑 Job stopped — skipped campaign ${item.campName} on ${acctName}.` });
-            return;
+            return { ok: false, stopped: true };
+          }
+          if (ctx.shouldPark && ctx.shouldPark()) {
+            return { ok: false, parked: true };
           }
 
+          const latestSt = loadStore();
+          const latestItem = (latestSt.stagedQueue || []).find(q => q.uid === item.uid) || item;
           const prep = preparedMap.get(item.uid) || {};
           const rawAdsets = prep.rawAdsets || item.adsets || [];
-          const existingCp = prep.existingCp || null;
+          const existingCp = (latestItem && latestItem.launchCheckpoint && latestItem.launchCheckpoint.campaignId && !latestItem.launchCheckpoint.completed)
+            ? latestItem.launchCheckpoint
+            : (prep.existingCp || null);
 
           let targetCampId = null;
           let cp = null;
@@ -857,13 +842,13 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
               result: { ok: false, partial: true, campaignId: targetCampId, campaignName: campSpec.campName, adsManagerUrl, totalAds, adsets: createdAdsets.map(({ _raw, ...rest }) => rest) }
             });
 
-            // Launch remaining valid Ad Sets with ADSET_CONCURRENCY = 2 inside this campaign
+            // Launch remaining valid Ad Sets sequentially (1 at a time) inside this campaign to eliminate Meta burst rate limits & SSE buffering
             let stoppedMidway = false;
             const pendingSlots = validEntries
               .map((entry, slot) => ({ entry, slot }))
               .filter(({ entry }) => !doneByAIdx.has(entry.aIdx));
 
-            await runBoundedPool(pendingSlots, 2, async ({ entry, slot }) => {
+            await runBoundedPool(pendingSlots, 1, async ({ entry, slot }) => {
               if (shouldStop()) {
                 stoppedMidway = true;
                 return;
@@ -1159,6 +1144,8 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
               summary: `${resumedFromCheckpoint ? 'Resumed' : 'Published'} "${campSpec.campName}" (${createdAdsets.length} ad sets, ${totalAds} ads${skippedAdsets.length ? `, ${skippedAdsets.length} skipped` : ''})`
             });
             launchResults.push(resultObj);
+            ctx.markDone(item);
+            return resultObj;
           } catch (err) {
             let msg = err.message || String(err);
             const hasPartial = !!(targetCampId && createdAdsets.length > 0);
@@ -1186,6 +1173,13 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
                 validation: { ok: false, errors: [msg], warnings: skippedAdsets.map(s => `${s.name}: ${s.reason}`) }
               });
             }
+            if (ctx.parkOnLimitError && ctx.parkOnLimitError(err)) {
+              updateItemState({
+                status: 'warning',
+                statusText: hasPartial ? `⏸ Parked at ${createdAdsets.length}/${cp.totalAdsets || rawAdsets.length} sets (API cooldown)` : '⏸ Parked (API cooldown — auto-resuming)'
+              });
+              return { ok: false, parked: true, error: msg };
+            }
             appendLaunchLog({
               account: acctName,
               campaignName: item.campName || '',
@@ -1196,16 +1190,21 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
             });
             broadcast('log', { jobId, owner: session.username, type: 'error', msg: `❌ Launch failed for "${item.campName}": ${msg}` });
             launchResults.push({ ok: false, uid: item.uid, error: msg, skippedAdsets });
+            return { ok: false, error: msg };
           } finally {
             completedCamps++;
             reportAdsetProgress();
           }
         };
 
-        await runBoundedPool(acctItems, 2, launchOne);
+        for (const item of acctItems) {
+          if (shouldStop() || (ctx.shouldPark && ctx.shouldPark())) break;
+          const r = await launchOne(item);
+          if (r && r.parked) break;
+        }
 
-        // Auto-retry campaigns that failed for a temporary reason (rate limit / timeout / Meta 5xx)
-        for (let round = 1; round <= LAUNCH_MAX_RETRY_ROUNDS && !shouldStop(); round++) {
+        // Auto-retry campaigns that failed for a temporary reason (non-cooldown transient errors)
+        for (let round = 1; round <= LAUNCH_MAX_RETRY_ROUNDS && !shouldStop() && !(ctx.shouldPark && ctx.shouldPark()); round++) {
           const lastByUid = new Map();
           for (const r of launchResults) lastByUid.set(r.uid, r);
           const retryItems = acctItems.filter(it => {
@@ -1221,7 +1220,6 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
           for (let i = launchResults.length - 1; i >= 0; i--) {
             if (retryUids.has(launchResults[i].uid)) launchResults.splice(i, 1);
           }
-          // Refresh the saved checkpoint so the retry resumes instead of duplicating
           const fresh = loadStore();
           for (const it of retryItems) {
             const stored = (fresh.stagedQueue || []).find(q => q.uid === it.uid);
@@ -1232,9 +1230,14 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
             }
             completedCamps = Math.max(0, completedCamps - 1);
           }
-          await runBoundedPool(retryItems, 2, launchOne);
+          for (const it of retryItems) {
+            if (shouldStop() || (ctx.shouldPark && ctx.shouldPark())) break;
+            const rr = await launchOne(it);
+            if (rr && rr.parked) break;
+          }
         }
       } catch (acctErr) {
+        if (ctx.parkOnLimitError && ctx.parkOnLimitError(acctErr)) return;
         const errMsg = acctErr.message || String(acctErr);
         for (const item of acctItems) {
           const patch = {
@@ -1246,11 +1249,10 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
           broadcast('item_update', { uid: item.uid, ...patch });
           broadcast('log', { jobId, owner: session.username, type: 'error', msg: `❌ Launch failed for "${item.campName}": ${errMsg}` });
           launchResults.push({ ok: false, uid: item.uid, error: errMsg });
+          ctx.markDone(item);
         }
-      } finally {
-        releaseAccountLock(acctName, jobId);
       }
-    }));
+    });
 
     const stopped = shouldStop();
     broadcast('progress', { jobId, owner: session.username, pct: 100, label: stopped ? 'Launch stopped.' : 'Launch completed.' });
