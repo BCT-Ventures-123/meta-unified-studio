@@ -941,8 +941,8 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
                   if (out.created > 0) {
                     adIds = Array.from({ length: out.created }, (_, k) => `top_${k + 1}`);
                   }
-                  if (!out.created && out.errors && out.errors.length) {
-                    throw new Error(out.errors[0]);
+                  if (!out.created && ((out.errors && out.errors.length) || out.message)) {
+                    throw new Error((out.errors && out.errors[0]) || out.message);
                   }
                 } else {
                   adIds = await createAdsForAdSet(

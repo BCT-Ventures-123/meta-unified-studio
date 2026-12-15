@@ -1500,8 +1500,9 @@ function onBuilderStateChange() {
 function onBuilderIGChange() {
   const ig = STATE.igMap[document.getElementById('fIG').value];
   if (!ig) return;
-  document.getElementById('fIgKeywordCount').textContent = ig.keywords && ig.keywords.length ? `${ig.keywords.length} keywords` : 'Broad';
-  document.getElementById('fIgKeywordsPreview').textContent = ig.keywords && ig.keywords.length ? ig.keywords.join(', ') : 'Broad targeting (no interest restrictions).';
+  const kws = igKeywordsToArray(ig.keywords);
+  document.getElementById('fIgKeywordCount').textContent = kws.length ? `${kws.length} keywords` : 'Broad';
+  document.getElementById('fIgKeywordsPreview').textContent = kws.length ? kws.join(', ') : 'Broad targeting (no interest restrictions).';
   updateNamePreview();
 }
 
