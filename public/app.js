@@ -23,6 +23,9 @@ const STATE = {
   igMap: {},
   igCombineCheckedIdx: new Set(),
   adCopies: {},
+  baseGroups: [],
+  editingBaseGroupId: null,
+  bgEditorAdSets: [],
   builderAdSets: [],
   builderMultiMode: false,
   builderMultiAccounts: [],
@@ -883,6 +886,7 @@ function applyBootstrapData(data) {
   STATE.igMap = {};
   STATE.igPresets.forEach(ig => { STATE.igMap[ig.name] = ig; });
   STATE.stateAllowedLangs = data.stateAllowedLangs || {};
+  STATE.baseGroups = Array.isArray(data.baseGroups) ? data.baseGroups : [];
   STATE.adCopies = data.adCopies || {};
   STATE.queue = Array.isArray(data.stagedQueue) ? data.stagedQueue : [];
   STATE.launchHistory = data.launchHistory || [];
@@ -955,6 +959,7 @@ function populateDropdowns() {
   onBuilderIGChange();
   onBuilderCampCountChange();
   renderBuilderMultiAcctUi();
+  if (typeof populateBaseGroupDropdowns === 'function') populateBaseGroupDropdowns();
 }
 
 function mountGeoPickers() {
@@ -974,7 +979,7 @@ document.addEventListener('DOMContentLoaded', mountGeoPickers);
 function switchMode(mode) {
   STATE.activeMode = mode;
   localStorage.setItem('studio_mode', mode);
-  ['launch', 'panel', 'analyzer', 'topads', 'rules', 'tools', 'pin', 'logs'].forEach(m => {
+  ['launch', 'panel', 'analyzer', 'topads', 'rules', 'tools', 'pin', 'logs', 'basegroups'].forEach(m => {
     const el = document.getElementById(`view-${m}`);
     if (el) el.classList.toggle('hidden', m !== mode);
     const btn = document.getElementById(`modeBtn-${m}`);
@@ -990,6 +995,7 @@ function switchMode(mode) {
   if (mode === 'topads') initTopAdsDefaults();
   if (mode === 'logs' && typeof initActivityLogsView === 'function') initActivityLogsView();
   if (mode === 'pin' && typeof initPinCampaignsView === 'function') initPinCampaignsView();
+  if (mode === 'basegroups' && typeof initBaseGroupsView === 'function') initBaseGroupsView();
   lucide.createIcons();
 }
 
@@ -1446,7 +1452,48 @@ function pinAdsetNameUi(product, offer, lang, stateStr) {
 }
 
 // auto name for a Camp Launch ad set row (before any manual edit)
+const META_SUPPORTED_LANG_UI = {
+  english: 'EN', hindi: 'HI', marathi: 'MR', telugu: 'TE', tamil: 'TA',
+  kannada: 'KN', malayalam: 'ML', bengali: 'BN', gujarati: 'GU', punjabi: 'PA', urdu: 'UR'
+};
+
+function getMultiLangUiInfo(stateStr) {
+  const s = String(stateStr || '').split('||')[0].trim().toLowerCase();
+  const map = STATE.stateAllowedLangs || {};
+  let raw = [];
+  if (s && map[s]) {
+    raw = map[s].slice();
+  } else if (s && s !== 'unmapped' && s !== 'pan india') {
+    const keys = Object.keys(map).filter(k => k !== 'up' && k !== 'mp' && k !== 'ncr' && s.includes(k)).sort((a, b) => b.length - a.length);
+    const seen = new Set();
+    keys.forEach(k => (map[k] || []).forEach(l => { if (!seen.has(l)) { seen.add(l); raw.push(l); } }));
+  }
+  if (!raw.length || raw.includes('*')) raw = ['hindi', 'english'];
+  const active = [];
+  const skipped = [];
+  const tags = [];
+  const seen = new Set();
+  raw.forEach(l => {
+    if (l === '*') return;
+    const low = String(l).trim().toLowerCase();
+    if (seen.has(low)) return;
+    seen.add(low);
+    const nice = low.charAt(0).toUpperCase() + low.slice(1);
+    if (META_SUPPORTED_LANG_UI[low]) {
+      active.push(nice);
+      tags.push(META_SUPPORTED_LANG_UI[low]);
+    } else {
+      skipped.push(nice);
+    }
+  });
+  return { active, skipped, tagsStr: tags.join('+') || 'MultiLang' };
+}
+
 function builderAutoAdsetName(as, stateStr) {
+  if (as && as.mediaSource === 'multi_lang') {
+    const info = getMultiLangUiInfo(stateStr);
+    return `${as.product} ${as.offer} MultiLang (${info.tagsStr}) Series 1`;
+  }
   return pinAdsetNameUi(as.product, as.offer, as.lang, stateStr) || `${as.product} ${as.offer} ${as.lang} Series 1`;
 }
 function builderAdsetName(as, stateStr) {
@@ -1459,6 +1506,12 @@ function aslPinAdsetName(as) {
 }
 // same as the server's computeAdsetName when not a pin-code location
 function aslAutoAdsetName(as, idx) {
+  if (as && as.mediaSource === 'multi_lang') {
+    const inherit = !!document.getElementById('aslInheritTargeting')?.checked;
+    const stStr = inherit ? '' : (document.getElementById('aslState')?.value || '');
+    const tag = stStr ? getMultiLangUiInfo(stStr).tagsStr : 'State';
+    return [String(as.product || 'AT').toUpperCase(), as.offer, `MultiLang (${tag})`, `Set ${(idx || 0) + 1}`].filter(Boolean).join(' ');
+  }
   return aslPinAdsetName(as)
     || [String(as.product || 'AT').toUpperCase(), as.offer, as.lang, `Set ${(idx || 0) + 1}`].filter(Boolean).join(' ');
 }
@@ -1495,6 +1548,7 @@ function onBuilderStateChange() {
   document.getElementById('fStateDetailsHint').textContent = parts.length > 1
     ? `${parts.length} locations combined${(() => { const n = parts.reduce((a, p) => a + pinsOf(STATE.locMap[p]), 0); return n ? ` · ${n} pin codes` : ''; })()} — use "Verify with Meta" below to check they don't overlap`
     : (loc ? `${pinsOf(loc) ? pinsOf(loc) + ' pin codes · ' : ''}${loc.placesText} (${loc.radiusKm || 40}km)` : '');
+  if (typeof populateBaseGroupDropdowns === 'function') populateBaseGroupDropdowns();
   updateNamePreview();
 }
 
@@ -1507,19 +1561,14 @@ function onBuilderIGChange() {
   updateNamePreview();
 }
 
-// CBO adds a "ROAS" bid strategy (set on the campaign); with it, the Bid ₹ box becomes the ROAS goal
+// Both ABO and CBO support "ROAS" bid strategy; with it, the Bid box becomes the ROAS goal
 function onBudgetModeChange() {
-  const mode = document.getElementById('fBudgetMode').value;
   const sel = document.getElementById('fBidStrategy');
-  const hasRoas = Array.from(sel.options).some(o => o.value === 'ROAS');
-  if (mode === 'CBO' && !hasRoas) {
+  if (sel && !Array.from(sel.options).some(o => o.value === 'ROAS')) {
     const o = document.createElement('option');
     o.value = 'ROAS';
     o.textContent = 'ROAS (Min ROAS goal)';
     sel.appendChild(o);
-  } else if (mode !== 'CBO' && hasRoas) {
-    if (sel.value === 'ROAS') sel.value = 'Cost Cap';
-    sel.querySelector('option[value="ROAS"]').remove();
   }
   onBidStrategyChange();
   updateNamePreview();
@@ -1652,7 +1701,10 @@ function updateBuilderAdSetField(idx, field, val) {
   const as = STATE.builderAdSets[idx];
   if (!as) return;
   as[field] = val;
-  if (field === 'offer') {
+  if (field === 'mediaSource' && val === 'multi_lang') {
+    if (!as.multiLangMode) as.multiLangMode = 'auto';
+    if (!as.adsCount || as.adsCount === 6) as.adsCount = 3;
+  } else if (field === 'offer') {
     const cached = STATE.langsByOfferCache[langsCacheKey(as.product, val)];
     if (Array.isArray(cached)) {
       const match = cached.find(l => l.toLowerCase() === String(as.lang || '').trim().toLowerCase());
@@ -1673,6 +1725,8 @@ function renderBuilderAdSets() {
   const lockCls = locked ? 'opacity-75 bg-slate-100 cursor-not-allowed' : 'bg-white';
   const countCtrl = document.getElementById('builderAdsetCountControls');
   if (countCtrl) countCtrl.classList.toggle('hidden', locked);
+  const curStateVal = document.getElementById('fState')?.value || '';
+  const mlUi = getMultiLangUiInfo(curStateVal);
 
   wrap.innerHTML = STATE.builderAdSets.map((as, idx) => {
     let offers = (STATE.offersByProduct[as.product] || []).slice();
@@ -1702,6 +1756,7 @@ function renderBuilderAdSets() {
     }
     const src = as.mediaSource || 'drive';
     const pickedCnt = Array.isArray(as.topAdIds) ? as.topAdIds.length : 0;
+    const mlMode = as.multiLangMode || 'auto';
     return `
       <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-2 text-xs">
         <div class="flex flex-wrap items-center justify-between gap-1.5">
@@ -1709,10 +1764,11 @@ function renderBuilderAdSets() {
           <div class="flex items-center gap-1 flex-wrap">
             ${!locked ? `<select onchange="updateBuilderAdSetField(${idx}, 'mediaSource', this.value); renderBuilderAdSets();" class="rounded-md border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] font-semibold">
               <option value="drive" ${src === 'drive' ? 'selected' : ''}>Drive Start #</option>
+              <option value="multi_lang" ${src === 'multi_lang' ? 'selected' : ''}>Multi-Lang (State)</option>
               <option value="top_ads" ${src === 'top_ads' ? 'selected' : ''}>Top Ads (&le; ₹${as.maxCpt || 250})</option>
               <option value="local" ${src === 'local' ? 'selected' : ''}>Local Files</option>
             </select>` : ''}
-            ${src === 'drive' ? `<button type="button" onclick="previewAdSetDrive(${idx})" class="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] font-semibold text-[#1877F2] hover:bg-blue-50">Preview</button>` : ''}
+            ${(src === 'drive' || src === 'multi_lang') ? `<button type="button" onclick="previewAdSetDrive(${idx})" class="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] font-semibold text-[#1877F2] hover:bg-blue-50">Preview</button>` : ''}
             ${!locked ? `<button type="button" onclick="useBestAdsForRow('camp', ${idx})" class="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-[11px] font-bold text-amber-800 hover:bg-amber-100" title="Fetch best winning ads from cached 7-day Top Ads">⭐ Best</button>` : ''}
             ${src === 'top_ads' ? `<button type="button" onclick="openPickTopAdsModal('camp', ${idx})" class="px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-[11px] font-semibold text-rose-700 hover:bg-rose-100">Pick Top Ads (${pickedCnt || 'Auto'}${pickedCnt && (Number(as.adsCount) || 0) > pickedCnt ? ` + ${Number(as.adsCount) - pickedCnt} Drive` : ''})</button>` : ''}
             ${!locked ? `<label class="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] font-semibold text-slate-600 cursor-pointer hover:bg-slate-100">
@@ -1721,10 +1777,15 @@ function renderBuilderAdSets() {
             ${(!locked && STATE.builderAdSets.length > 1) ? `<button type="button" onclick="removeBuilderAdSet(${idx})" class="text-rose-500 hover:text-rose-700 font-bold px-1">✕</button>` : ''}
           </div>
         </div>
-        ${adsetNameInputHtml('camp', idx, as, builderAutoAdsetName(as, document.getElementById('fState').value), locked)}
+        ${adsetNameInputHtml('camp', idx, as, builderAutoAdsetName(as, curStateVal), locked)}
         <div class="grid grid-cols-12 gap-1.5 items-center">
           <select ${disAttr} onchange="updateBuilderAdSetField(${idx}, 'offer', this.value)" class="col-span-4 rounded-lg border border-slate-300 ${lockCls} px-2 py-1 font-medium">${offerOpts}</select>
-          <select ${disAttr} onchange="updateBuilderAdSetField(${idx}, 'lang', this.value)" class="col-span-3 rounded-lg border border-slate-300 ${lockCls} px-2 py-1 font-medium">${langOpts}</select>
+          ${src === 'multi_lang'
+            ? `<select ${disAttr} onchange="updateBuilderAdSetField(${idx}, 'multiLangMode', this.value)" title="Multi-Language pairing across Drive folders" class="col-span-3 rounded-lg border border-indigo-300 ${lockCls} px-1.5 py-1 font-semibold text-indigo-800">
+                <option value="auto" ${mlMode === 'auto' ? 'selected' : ''}>Match # → Order</option>
+                <option value="strict_num" ${mlMode === 'strict_num' ? 'selected' : ''}>Exact # Only</option>
+              </select>`
+            : `<select ${disAttr} onchange="updateBuilderAdSetField(${idx}, 'lang', this.value)" class="col-span-3 rounded-lg border border-slate-300 ${lockCls} px-2 py-1 font-medium">${langOpts}</select>`}
           <div class="col-span-3 flex items-center gap-1">
             <input ${disAttr} type="number" min="1" max="50" value="${as.adsCount}" onchange="updateBuilderAdSetField(${idx}, 'adsCount', Number(this.value))" title="Max Ads count" class="w-full rounded-lg border border-slate-300 ${lockCls} px-1.5 py-1 text-center font-semibold" />
             ${!locked ? `<button type="button" onclick="setRowMaxAds('camp', ${idx})" title="Set to maximum available" class="px-1.5 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-[10px] font-bold shrink-0">Max</button>` : ''}
@@ -1734,6 +1795,7 @@ function renderBuilderAdSets() {
             : `<input ${disAttr} type="number" min="1" value="${as.driveStartNum}" onchange="updateBuilderAdSetField(${idx}, 'driveStartNum', Number(this.value))" title="Start from Drive file #" class="col-span-2 rounded-lg border border-slate-300 ${lockCls} px-1.5 py-1 text-center font-semibold" />`}
         </div>
         ${langWarn}
+        ${src === 'multi_lang' ? `<p class="text-[11px] text-indigo-700 font-semibold">Multi-Lang (${esc(curStateVal || 'State')}): ${esc(mlUi.active.join(' + '))} inside each Ad${mlUi.skipped.length ? ` · <span class="text-amber-700">${esc(mlUi.skipped.join(', '))} skipped (no Meta locale)</span>` : ''}.</p>` : ''}
         ${src === 'top_ads' ? `<p class="text-[11px] text-rose-700 font-semibold">${pickedCnt ? `${pickedCnt} specific Top Ad(s) picked` : `Auto top ${as.adsCount} winning ads (&le; ₹${as.maxCpt || 250}) for ${esc(as.offer || 'Root')} / ${esc(as.lang || 'Lang')}`}.</p>` : ''}
         ${src === 'local' && as.localFiles.length ? `<p class="text-[11px] text-emerald-700 font-semibold">Using ${as.localFiles.length} local file(s) ${!locked ? `· <button type="button" onclick="updateBuilderAdSetField(${idx}, 'mediaSource', 'drive'); renderBuilderAdSets()" class="underline">Switch to Drive</button>` : ''}</p>` : ''}
       </div>`;
@@ -1744,11 +1806,16 @@ async function previewAdSetDrive(idx) {
   const as = STATE.builderAdSets[idx];
   if (!as) return;
   try {
-    const url = `/api/drive/preview?product=${encodeURIComponent(as.product)}&offer=${encodeURIComponent(as.offer)}&lang=${encodeURIComponent(as.lang)}&start=${as.driveStartNum}&count=${as.adsCount}`;
+    const stateVal = document.getElementById('fState')?.value || 'PAN India';
+    const url = as.mediaSource === 'multi_lang'
+      ? `/api/drive/preview?mediaSource=multi_lang&product=${encodeURIComponent(as.product)}&offer=${encodeURIComponent(as.offer)}&state=${encodeURIComponent(stateVal)}&multiLangMode=${encodeURIComponent(as.multiLangMode || 'auto')}&start=${as.driveStartNum}&count=${as.adsCount}`
+      : `/api/drive/preview?product=${encodeURIComponent(as.product)}&offer=${encodeURIComponent(as.offer)}&lang=${encodeURIComponent(as.lang)}&start=${as.driveStartNum}&count=${as.adsCount}`;
     const d = await api(url);
-    document.getElementById('previewModalMeta').textContent = `${as.product} / ${as.offer} / ${as.lang} — ${d.selectedCount} selected (${d.totalAvailable} available): ${d.reason}`;
+    document.getElementById('previewModalMeta').textContent = as.mediaSource === 'multi_lang'
+      ? `${as.product} / ${as.offer} (${stateVal}) — ${d.selectedCount} multi-lang ad(s): ${d.reason}`
+      : `${as.product} / ${as.offer} / ${as.lang} — ${d.selectedCount} selected (${d.totalAvailable} available): ${d.reason}`;
     document.getElementById('previewModalList').innerHTML = (d.items || []).map(it =>
-      `<div class="p-2 rounded-lg bg-slate-50 border border-slate-200 flex justify-between"><span>#${it.num} · ${esc(it.name)}</span><span class="font-bold uppercase text-[#1877F2]">${esc(it.type)}</span></div>`
+      `<div class="p-2 rounded-lg bg-slate-50 border border-slate-200 flex justify-between gap-2"><span class="truncate">${esc(it.name)}</span><span class="font-bold uppercase text-[#1877F2] shrink-0">${esc(it.type)}</span></div>`
     ).join('') || '<p class="text-rose-600">No files found.</p>';
     document.getElementById('modalPreviewFiles').classList.remove('hidden');
   } catch (e) { showErrorBanner(e.message); }
@@ -1831,14 +1898,29 @@ function resetCustomCampName() {
   updateNamePreview();
 }
 
+function campNameAttrDigits(attr) {
+  return String(attr || '7-1-1').replace(/[^0-9]/g, '') || '711';
+}
+
+function formatAutoCampName({ product, state, ig, campNum, budgetMode, attribution, prefixOverride = '' }) {
+  const prod = String(product || 'AT').trim().toUpperCase();
+  const basePrefix = prefixOverride ? prefixOverride : `${prod === 'MT' ? 'MT ' : ''}${locNameLabel(state)}`;
+  const igClean = String(ig || '').replace(/\s+/g, '');
+  const attrDigits = campNameAttrDigits(attribution);
+  return `${basePrefix} ${igClean} ${campNum} ${budgetMode} ${attrDigits}`.replace(/\s+/g, ' ').trim();
+}
+
 function updateNamePreview() {
   const prod = document.getElementById('fProduct').value;
   const state = locNameLabel(document.getElementById('fState').value); // "A||B" -> "A + B" for names
+  const prodPrefix = prod === 'MT' ? 'MT ' : '';
   const count = Math.max(1, Math.min(5, parseInt(document.getElementById('fCampCount')?.value, 10) || 1));
   const targetAccts = getBuilderTargetAccountNames();
   const isMultiAccts = !STATE.editingQueueId && STATE.builderMultiMode && targetAccts.length > 1;
   const mode = document.getElementById('fBudgetMode').value;
   const num = document.getElementById('fCampNum').value;
+  const attr = document.getElementById('fAttribution')?.value || '7-1-1';
+  const attrDigits = campNameAttrDigits(attr);
   const bgt = document.getElementById('fBudget').value || 500;
   const nameEl = document.getElementById('fCampName');
   const hintEl = document.getElementById('fCampNameMultiHint');
@@ -1846,27 +1928,27 @@ function updateNamePreview() {
     const startN = parseInt((String(num).match(/\d+/) || ['1'])[0], 10) || 1;
     const igs = getBuilderMultiIgSelections().map(x => x.replace(/\s+/g, '')).join('/');
     if (count > 1 && nameEl && !STATE.campNameManual) {
-      nameEl.value = `${prod} ${state}`;
+      nameEl.value = `${prodPrefix}${state}`;
     } else if (count === 1 && nameEl && !STATE.campNameManual) {
-      const ig = (document.getElementById('fIG').value || '').replace(/\s+/g, '');
-      nameEl.value = `${prod} ${state} ${num} ${ig} ${mode}`;
+      const ig = document.getElementById('fIG').value || '';
+      nameEl.value = formatAutoCampName({ product: prod, state, ig, campNum: num, budgetMode: mode, attribution: attr });
     }
     if (hintEl) {
       hintEl.classList.remove('hidden');
       const totalCamps = targetAccts.length * count;
       const acctTxt = isMultiAccts ? `${targetAccts.length} accounts (${targetAccts.join(', ')}) × ` : '';
       const campRange = count > 1 ? `Camp ${startN}..${startN + count - 1}` : num;
-      const basePrefix = (nameEl && nameEl.value.trim()) || `${prod} ${state}`;
-      hintEl.textContent = `Stages ${acctTxt}${count} camp(s) = ${totalCamps} campaign(s) (${count > 1 ? basePrefix + ' ' : ''}${campRange} [${igs}] ${mode}) with same Ad Sets`;
+      const basePrefix = (nameEl && nameEl.value.trim()) || `${prodPrefix}${state}`;
+      hintEl.textContent = `Stages ${acctTxt}${count} camp(s) = ${totalCamps} campaign(s) (${count > 1 ? basePrefix + ' ' : ''}[${igs}] ${campRange} ${mode} ${attrDigits}) with same Ad Sets`;
     }
   } else {
-    const ig = (document.getElementById('fIG').value || '').replace(/\s+/g, '');
+    const ig = document.getElementById('fIG').value || '';
     if (nameEl && !STATE.campNameManual) {
-      nameEl.value = `${prod} ${state} ${num} ${ig} ${mode}`;
+      nameEl.value = formatAutoCampName({ product: prod, state, ig, campNum: num, budgetMode: mode, attribution: attr });
     }
     if (hintEl) hintEl.classList.add('hidden');
   }
-  const tagParts = [mode, `₹${bgt}/day`];
+  const tagParts = [mode, `₹${bgt}/day`, attrDigits];
   if (isMultiAccts) tagParts.push(`${targetAccts.length} Accts`);
   if (count > 1 && !STATE.editingQueueId) tagParts.push(`${count} Camps`);
   document.getElementById('previewBudgetTag').textContent = tagParts.join(' • ');
@@ -1954,13 +2036,14 @@ function buildQueueItemFromBuilder(overrides = {}) {
   const ig = overrides.ig || document.getElementById('fIG').value;
   const budgetMode = document.getElementById('fBudgetMode').value;
   const campNum = overrides.campNum || document.getElementById('fCampNum').value;
-  const igClean = String(ig || '').replace(/\s+/g, '');
-  const autoSingleName = `${prod} ${locNameLabel(state)} ${campNum} ${igClean} ${budgetMode}`;
+  const attribution = document.getElementById('fAttribution').value;
+  const autoSingleName = formatAutoCampName({ product: prod, state, ig, campNum, budgetMode, attribution });
   const typedCampName = (document.getElementById('fCampName')?.value || '').trim();
   let campName = autoSingleName;
   if (overrides.isMulti) {
-    const basePrefix = (STATE.campNameManual && typedCampName) ? typedCampName : `${prod} ${locNameLabel(state)}`;
-    campName = `${basePrefix} ${campNum} ${igClean} ${budgetMode}`.replace(/\s+/g, ' ').trim();
+    const prodPrefix = prod === 'MT' ? 'MT ' : '';
+    const basePrefix = (STATE.campNameManual && typedCampName) ? typedCampName : `${prodPrefix}${locNameLabel(state)}`;
+    campName = formatAutoCampName({ product: prod, state, ig, campNum, budgetMode, attribution, prefixOverride: basePrefix });
   } else if (overrides.forceAutoName) {
     campName = autoSingleName;
   } else if (typedCampName) {
@@ -2044,6 +2127,7 @@ async function saveBuilderToQueue({ keepForDuplicate = false } = {}) {
     if (!langs.length) {
       return showErrorBanner(`Ad Set ${i + 1}: Root "${as.offer}" has no language subfolders in ${as.product} Drive. Pick another Root or upload Local files.`);
     }
+    if (as.mediaSource === 'multi_lang') continue;
     if (!as.lang || !langs.some(l => l.toLowerCase() === String(as.lang).trim().toLowerCase())) {
       return showErrorBanner(`Ad Set ${i + 1}: Language "${as.lang || '(none)'}" does not exist inside "${as.offer}" in Drive.`);
     }
@@ -5862,19 +5946,74 @@ function igKeywordsToArray(kw) {
   return String(kw || '').split(/[,;\n]+|\s+or\s+/i).map(x => x.trim()).filter(Boolean);
 }
 
+const LOC_LANG_PRESETS = ['Hindi', 'English', 'Marathi', 'Telugu', 'Tamil', 'Kannada', 'Malayalam', 'Bengali', 'Gujarati', 'Bhojpuri', 'Punjabi', 'Odia', 'Marwari', 'Haryanvi', 'Assamese'];
+
+function parseLocLanguagesInput(raw) {
+  return String(raw || '')
+    .split(/[,;|/\n]+/)
+    .map(s => s.trim())
+    .filter(Boolean)
+    .map(s => s.charAt(0).toUpperCase() + s.slice(1).toLowerCase());
+}
+
+function getEffectiveLanguagesForLocation(loc) {
+  if (loc && Array.isArray(loc.languages) && loc.languages.length) {
+    return loc.languages.map(l => l === '*' ? '*' : (String(l).charAt(0).toUpperCase() + String(l).slice(1)));
+  }
+  const map = STATE.stateAllowedLangs || {};
+  const k = String((loc && loc.name) || '').trim().toLowerCase();
+  const mapped = k && map[k];
+  if (Array.isArray(mapped) && mapped.length) {
+    return mapped.map(l => l === '*' ? '*' : (String(l).charAt(0).toUpperCase() + String(l).slice(1)));
+  }
+  return [];
+}
+
+function renderLocLangChips() {
+  const box = document.getElementById('locLangChips');
+  const inp = document.getElementById('locLanguagesInput');
+  if (!box || !inp) return;
+  const cur = new Set(parseLocLanguagesInput(inp.value).map(x => x.toLowerCase()));
+  box.innerHTML = LOC_LANG_PRESETS.map(lang => {
+    const on = cur.has(lang.toLowerCase());
+    return `<button type="button" onclick="toggleLocLangChip('${lang}')" class="px-2 py-0.5 rounded-full text-[11px] font-semibold border transition ${on ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-slate-700 border-slate-300 hover:bg-indigo-50'}">${on ? '✓ ' : '+ '}${lang}</button>`;
+  }).join('');
+}
+
+function toggleLocLangChip(lang) {
+  const inp = document.getElementById('locLanguagesInput');
+  if (!inp) return;
+  const list = parseLocLanguagesInput(inp.value);
+  const low = lang.toLowerCase();
+  const idx = list.findIndex(x => x.toLowerCase() === low);
+  if (idx >= 0) list.splice(idx, 1);
+  else list.push(lang);
+  inp.value = list.join(', ');
+  renderLocLangChips();
+}
+
 function renderLocationsView() {
   document.getElementById('locTotalCount').textContent = STATE.locations.length;
-  document.getElementById('locationsListContainer').innerHTML = STATE.locations.map(l => `
+  renderLocLangChips();
+  document.getElementById('locationsListContainer').innerHTML = STATE.locations.map(l => {
+    const effLangs = getEffectiveLanguagesForLocation(l);
+    const hasCustomLangs = Array.isArray(l.languages) && l.languages.length > 0;
+    const langBadges = effLangs.length
+      ? effLangs.map(lg => `<span class="inline-block px-1.5 py-0.5 rounded ${hasCustomLangs ? 'bg-indigo-100 text-indigo-800 font-bold' : 'bg-slate-100 text-slate-600 font-semibold'} text-[10px]">${esc(lg === '*' ? 'All Languages' : lg)}</span>`).join(' ')
+      : '<span class="text-[10px] text-slate-400">Default</span>';
+    return `
     <div class="rounded-xl border border-slate-200 p-3 text-xs flex items-start justify-between gap-2">
-      <div class="min-w-0">
-        <p class="font-bold text-slate-900">${esc(l.name)}${l.verified ? ' <span class="text-[10px] font-bold text-emerald-700">✓ Verified</span>' : ''}</p>
+      <div class="min-w-0 space-y-1">
+        <p class="font-bold text-slate-900">${esc(l.name)}${l.verified ? ' <span class="text-[10px] font-bold text-emerald-700">✓ Verified</span>' : ''}${l.builtIn ? ' <span class="text-[10px] font-semibold text-slate-400">Built-in</span>' : ''}</p>
         <p class="text-[11px] text-slate-500 truncate">${(() => { const z = (l.geoItems || []).filter(g => g.type === 'zip').length; return z ? `<span class="font-bold text-emerald-700">${z} pin code${z === 1 ? '' : 's'}</span> · ` : ''; })()}${(l.excludeGeoItems || []).length ? `<span class="font-bold text-rose-700">−${l.excludeGeoItems.length} excluded</span> · ` : ''}${esc(l.placesText)} (${l.radiusKm || 40}km)</p>
+        <div class="flex flex-wrap items-center gap-1">${langBadges}</div>
       </div>
       <div class="flex items-center gap-1 shrink-0">
-        ${!l.builtIn ? `<button type="button" onclick="editCustomLocation('${esc(l.id)}')" class="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-blue-50 text-[#1877F2] font-semibold">Edit</button>` : ''}
+        <button type="button" onclick="editCustomLocation('${esc(l.id)}')" class="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-blue-50 text-[#1877F2] font-semibold">${l.builtIn ? 'Langs' : 'Edit'}</button>
         ${!l.builtIn ? `<button type="button" onclick="deleteCustomLocation('${esc(l.id)}')" class="text-rose-600 font-bold px-1">✕</button>` : ''}
       </div>
-    </div>`).join('');
+    </div>`;
+  }).join('');
 }
 
 function renderPickedGeoItems() {
@@ -5916,11 +6055,15 @@ function editCustomLocation(id) {
   STATE.locPickedGeoItems = Array.isArray(loc.geoItems) ? loc.geoItems.slice() : [];
   STATE.locExcludeItems = Array.isArray(loc.excludeGeoItems) ? loc.excludeGeoItems.slice() : [];
   renderExcludedGeoItems();
-  document.getElementById('locFormTitle').textContent = `Edit Location: ${loc.name}`;
+  document.getElementById('locFormTitle').textContent = loc.builtIn ? `Allowed Languages: ${loc.name}` : `Edit Location: ${loc.name}`;
   document.getElementById('btnCancelLocEdit').classList.remove('hidden');
   document.getElementById('locNameInput').value = loc.name || '';
   document.getElementById('locPlacesTextInput').value = loc.placesText || '';
   document.getElementById('locRadiusInput').value = loc.radiusKm || 40;
+  const langInp = document.getElementById('locLanguagesInput');
+  if (langInp) langInp.value = getEffectiveLanguagesForLocation(loc).filter(x => x !== '*').join(', ');
+  document.getElementById('btnSaveLocLangsFast')?.classList.remove('hidden');
+  renderLocLangChips();
   renderPickedGeoItems();
 }
 
@@ -5934,6 +6077,10 @@ function resetLocationForm() {
   document.getElementById('btnCancelLocEdit').classList.add('hidden');
   document.getElementById('locNameInput').value = '';
   document.getElementById('locPlacesTextInput').value = '';
+  const langInp = document.getElementById('locLanguagesInput');
+  if (langInp) langInp.value = '';
+  document.getElementById('btnSaveLocLangsFast')?.classList.add('hidden');
+  renderLocLangChips();
   renderPickedGeoItems();
 }
 
@@ -6016,11 +6163,30 @@ function pickGeoLocation(item) {
   renderExcludedGeoItems();
 }
 
+async function saveLocationLanguagesFast() {
+  const name = document.getElementById('locNameInput')?.value.trim() || '';
+  if (!STATE.editingLocationId && !name) return showErrorBanner('Pick a Location from the list first.');
+  const languages = parseLocLanguagesInput(document.getElementById('locLanguagesInput')?.value || '');
+  try {
+    const res = await api('/api/locations/languages', {
+      method: 'POST',
+      body: JSON.stringify({ id: STATE.editingLocationId, name, languages })
+    });
+    STATE.locations = res.locations || STATE.locations;
+    if (res.stateAllowedLangs) STATE.stateAllowedLangs = res.stateAllowedLangs;
+    renderLocationsView();
+    if (typeof renderBuilderAdSets === 'function') renderBuilderAdSets();
+    if (typeof renderAslAdSets === 'function') renderAslAdSets();
+    showToast(`Saved languages for "${(res.location && res.location.name) || name}": ${languages.join(', ') || 'Default'}`, 'success');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
 async function saveCustomLocation() {
   const name = document.getElementById('locNameInput').value.trim();
   if (!name) return showErrorBanner('Location name is required.');
   const overlaps = findPinOverlaps(STATE.locPickedGeoItems || []);
   if (overlaps.length && !confirm(`Meta will reject overlapping locations:\n\n${overlaps.join('\n')}\n\nRemove the city/state or those pin codes first. Save anyway?`)) return;
+  const languages = parseLocLanguagesInput(document.getElementById('locLanguagesInput')?.value || '');
   await withBusyAction('save_location', `Verifying & Saving "${name}"...`, 'Checking places against Meta Geolocation API.', null, async () => {
     try {
       const res = await api('/api/locations', {
@@ -6031,10 +6197,12 @@ async function saveCustomLocation() {
           geoItems: STATE.locPickedGeoItems,
           excludeGeoItems: STATE.locExcludeItems || [],
           placesText: document.getElementById('locPlacesTextInput').value.trim(),
-          radiusKm: Number(document.getElementById('locRadiusInput').value) || 40
+          radiusKm: Number(document.getElementById('locRadiusInput').value) || 40,
+          languages
         })
       });
       STATE.locations = res.locations || [];
+      if (res.stateAllowedLangs) STATE.stateAllowedLangs = res.stateAllowedLangs;
       resetLocationForm();
       await refreshBootstrapQuiet();
       renderLocationsView();
@@ -6808,8 +6976,8 @@ function rebuildBestAdSetsCandidates({ autoSelect = false } = {}) {
   }
 
   const candidates = Array.from(byKey.values()).map(g => {
-    g.rank1Ads.sort((a, b) => (Number(a.cpt) - Number(b.cpt)) || (Number(b.sales) - Number(a.sales)) || (Number(b.spend) - Number(a.spend)));
-    g.rank2Ads.sort((a, b) => (Number(b.sales) - Number(a.sales)) || (Number(a.cpt) - Number(b.cpt)) || (Number(b.spend) - Number(a.spend)));
+    g.rank1Ads.sort((a, b) => compareTopPerf(a.sales, a.cpt, b.sales, b.cpt, maxCpt) || (Number(b.spend) - Number(a.spend)));
+    g.rank2Ads.sort((a, b) => compareTopPerf(a.sales, a.cpt, b.sales, b.cpt, maxCpt) || (Number(b.spend) - Number(a.spend)));
     g.ads = [...g.rank1Ads, ...g.rank2Ads];
     g.tierRank = g.rank1Ads.length > 0 ? 1 : 2;
     g.totalSales = Math.round(g.totalSales * 100) / 100;
@@ -6817,7 +6985,7 @@ function rebuildBestAdSetsCandidates({ autoSelect = false } = {}) {
     g.statesList = Array.from(g.states).sort();
     g.accountsList = Array.from(g.accounts).sort();
     return g;
-  }).sort((a, b) => (a.tierRank - b.tierRank) || (a.tierRank === 1 ? (a.bestCpt - b.bestCpt) || (b.totalSales - a.totalSales) : (b.totalSales - a.totalSales) || (a.bestCpt - b.bestCpt)));
+  }).sort((a, b) => (a.tierRank - b.tierRank) || compareTopPerf(a.totalSales, a.avgCpt || a.bestCpt, b.totalSales, b.avgCpt || b.bestCpt, maxCpt));
 
   const prev = STATE.bestAdSetsCtx || {};
   const pickedAdsByKey = autoSelect ? {} : (prev.pickedAdsByKey || {});
@@ -7193,7 +7361,10 @@ function updateAslAdSetField(idx, field, val) {
   const as = STATE.aslAdSets[idx];
   if (!as) return;
   as[field] = val;
-  if (field === 'offer') {
+  if (field === 'mediaSource' && val === 'multi_lang') {
+    if (!as.multiLangMode) as.multiLangMode = 'auto';
+    if (!as.adsCount || as.adsCount === 6) as.adsCount = 3;
+  } else if (field === 'offer') {
     as.topAdIds = [];
     const cached = STATE.langsByOfferCache[langsCacheKey(as.product, val)];
     if (Array.isArray(cached)) {
@@ -7252,6 +7423,7 @@ function renderAslAdSets() {
     }
     const src = as.mediaSource || 'drive';
     const pickedCnt = Array.isArray(as.topAdIds) ? as.topAdIds.length : 0;
+    const mlMode = as.multiLangMode || 'auto';
     return `
       <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-2 text-xs">
         <div class="flex flex-wrap items-center justify-between gap-1.5">
@@ -7259,6 +7431,7 @@ function renderAslAdSets() {
           <div class="flex items-center gap-1 flex-wrap">
             <select onchange="updateAslAdSetField(${idx}, 'mediaSource', this.value); renderAslAdSets();" class="rounded-md border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] font-semibold">
               <option value="drive" ${src === 'drive' ? 'selected' : ''}>Drive Start #</option>
+              <option value="multi_lang" ${src === 'multi_lang' ? 'selected' : ''}>Multi-Lang (State)</option>
               <option value="top_ads" ${src === 'top_ads' ? 'selected' : ''}>Top Ads (&le; ₹${as.maxCpt || 250})</option>
               <option value="local" ${src === 'local' ? 'selected' : ''}>Local Files</option>
             </select>
@@ -7273,7 +7446,12 @@ function renderAslAdSets() {
         ${adsetNameInputHtml('asl', idx, as, aslAutoAdsetName(as, idx), false)}
         <div class="grid grid-cols-12 gap-1.5 items-center">
           <select onchange="updateAslAdSetField(${idx}, 'offer', this.value)" class="col-span-4 rounded-lg border border-slate-300 bg-white px-2 py-1 font-medium">${offerOpts}</select>
-          <select onchange="updateAslAdSetField(${idx}, 'lang', this.value)" class="col-span-3 rounded-lg border border-slate-300 bg-white px-2 py-1 font-medium">${langOpts}</select>
+          ${src === 'multi_lang'
+            ? `<select onchange="updateAslAdSetField(${idx}, 'multiLangMode', this.value)" class="col-span-3 rounded-lg border border-indigo-300 bg-white px-1.5 py-1 font-semibold text-indigo-800">
+                <option value="auto" ${mlMode === 'auto' ? 'selected' : ''}>Match # → Order</option>
+                <option value="strict_num" ${mlMode === 'strict_num' ? 'selected' : ''}>Exact # Only</option>
+              </select>`
+            : `<select onchange="updateAslAdSetField(${idx}, 'lang', this.value)" class="col-span-3 rounded-lg border border-slate-300 bg-white px-2 py-1 font-medium">${langOpts}</select>`}
           <div class="col-span-3 flex items-center gap-1">
             <input type="number" min="1" max="50" value="${as.adsCount}" onchange="updateAslAdSetField(${idx}, 'adsCount', Number(this.value))" title="Max Ads" class="w-full rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-center font-semibold" />
             <button type="button" onclick="setRowMaxAds('asl', ${idx})" class="px-1.5 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-[10px] font-bold shrink-0">Max</button>
@@ -7282,6 +7460,7 @@ function renderAslAdSets() {
             ? `<input type="number" min="10" step="10" value="${as.maxCpt || 250}" onchange="updateAslAdSetField(${idx}, 'maxCpt', Number(this.value)); renderAslAdSets();" title="Max CPT ₹" class="col-span-2 rounded-lg border border-rose-300 bg-white px-1.5 py-1 text-center font-semibold text-rose-700" />`
             : `<input type="number" min="1" value="${as.driveStartNum}" onchange="updateAslAdSetField(${idx}, 'driveStartNum', Number(this.value))" title="Start file #" class="col-span-2 rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-center font-semibold" />`}
         </div>
+        ${src === 'multi_lang' ? `<p class="text-[11px] text-indigo-700 font-semibold">Auto-matches each target campaign's state languages (${as.adsCount} multi-lang ad(s)/set).</p>` : ''}
         ${src === 'top_ads' ? `<p class="text-[11px] text-rose-700 font-semibold">${pickedCnt ? `${pickedCnt} specific Top Ad(s) picked` : `Auto top ${as.adsCount} winning ads (&le; ₹${as.maxCpt || 250})`}</p>` : ''}
         ${src === 'local' && as.localFiles.length ? `<p class="text-[11px] text-emerald-700 font-semibold">Using ${as.localFiles.length} local file(s)</p>` : ''}
       </div>`;
@@ -7361,10 +7540,22 @@ function getSelectedAslAccountCounts() {
 function onAslBidStrategyChange() {
   const strat = document.getElementById('aslBidStrategy')?.value || 'Cost Cap';
   const bidEl = document.getElementById('aslBid');
+  const label = document.getElementById('aslBidLabel');
   if (bidEl) {
+    const wasRoas = bidEl.dataset.mode === 'roas';
+    const isRoas = strat === 'ROAS';
+    if (isRoas !== wasRoas) {
+      if (isRoas) { bidEl.dataset.rupeeBid = bidEl.value; bidEl.value = bidEl.dataset.roasGoal || '1.2'; }
+      else { bidEl.dataset.roasGoal = bidEl.value; bidEl.value = bidEl.dataset.rupeeBid || '120'; }
+      bidEl.dataset.mode = isRoas ? 'roas' : 'rupee';
+      for (const ov of Object.values(STATE.aslAccountOverrides || {})) if (ov) ov.bid = parseFloat(bidEl.value) || 0;
+    }
+    if (label) label.textContent = isRoas ? 'ROAS goal (×)' : 'Bid (₹)';
+    bidEl.step = isRoas ? '0.1' : '5';
+    bidEl.title = isRoas ? 'Minimum ROAS floor, e.g. 1.2 = ₹1.20 return per ₹1 spent. 0 = highest value (no floor).' : '';
     bidEl.disabled = strat === 'Highest Volume';
     if (bidEl.disabled) bidEl.value = 0;
-    else if (Number(bidEl.value) === 0) bidEl.value = 120;
+    else if (!isRoas && Number(bidEl.value) === 0) bidEl.value = 120;
   }
   renderAslMultiAcctConfig();
 }
@@ -7427,7 +7618,9 @@ function renderAslMultiAcctConfig() {
   const defVr = document.getElementById('aslValueRule')?.value || 'None';
   const defPartner = document.getElementById('aslPartnership')?.value || 'CONFIG';
   const defUrl = document.getElementById('aslDestUrl')?.value.trim() || '';
-  const bidDisabled = (document.getElementById('aslBidStrategy')?.value || '') === 'Highest Volume';
+  const aslStrat = document.getElementById('aslBidStrategy')?.value || '';
+  const bidDisabled = aslStrat === 'Highest Volume';
+  const bidIsRoas = aslStrat === 'ROAS';
 
   rowsEl.innerHTML = selectedAccts.map(acct => {
     const ov = getOrInitAccountOverride(STATE.aslAccountOverrides, acct.name, {
@@ -7444,7 +7637,7 @@ function renderAslMultiAcctConfig() {
       scope: 'asl',
       subtitle: `${campCnt} selected camp(s) · ${isAcctPartnerOn(acct) ? 'Partner ON' : 'Partner OFF'}`,
       bidDisabled,
-      bidIsRoas: typeof bidIsRoas !== 'undefined' ? bidIsRoas : false,
+      bidIsRoas,
       budgetLabel: 'ABO Budget (₹)',
       partnershipMode: 'CONFIG_ON_OFF',
       onChangeFn: 'updateAslAcctOverride'
@@ -7480,7 +7673,9 @@ async function launchAdSetsIntoSelectedCampaigns() {
   const counts = getSelectedAslAccountCounts();
   const defBudget = parseFloat(document.getElementById('aslBudget').value) || 500;
   const strat = document.getElementById('aslBidStrategy').value;
-  const defBid = strat === 'Highest Volume' ? 0 : (parseFloat(document.getElementById('aslBid').value) || 0);
+  const rawAslBid = parseFloat(document.getElementById('aslBid').value) || 0;
+  const isAslRoas = strat === 'ROAS';
+  const defBid = (strat === 'Highest Volume' || isAslRoas) ? 0 : rawAslBid;
   const defVr = document.getElementById('aslValueRule')?.value || 'None';
   const defPartner = document.getElementById('aslPartnership').value;
   const defUrl = document.getElementById('aslDestUrl').value.trim();
@@ -7489,7 +7684,7 @@ async function launchAdSetsIntoSelectedCampaigns() {
   for (const acctName of counts.keys()) {
     const ov = getOrInitAccountOverride(STATE.aslAccountOverrides, acctName, {
       budget: defBudget,
-      bid: defBid,
+      bid: isAslRoas ? rawAslBid : defBid,
       valueRule: defVr,
       partnership: defPartner,
       destUrl: defUrl
@@ -7522,6 +7717,8 @@ async function launchAdSetsIntoSelectedCampaigns() {
     budget: defBudget,
     bidStrategy: strat,
     bid: defBid,
+    goal: isAslRoas ? 'ROAS' : 'CPT',
+    minRoas: isAslRoas ? (rawAslBid > 0 ? rawAslBid : 0) : 0,
     placements: document.getElementById('aslPlacements').value,
     partnership: defPartner,
     launchStatus: document.getElementById('aslLaunchStatus').value,
@@ -7689,6 +7886,22 @@ function onTopAdsFilterChange() {
   renderTopAdsCurrentLever();
 }
 
+function calcTopPerfScore(sales, cpt, refCpt = 250) {
+  const s = Number(sales) || 0;
+  const c = Number(cpt) || 0;
+  if (s <= 0 || c <= 0 || c >= 99999) return 0;
+  const effCpt = Math.max(80, c);
+  const target = Math.max(100, Number(refCpt) || 250);
+  return Math.log10(s + 1) * (target / effCpt);
+}
+
+function compareTopPerf(aSales, aCpt, bSales, bCpt, refCpt = 250) {
+  const sa = calcTopPerfScore(aSales, aCpt, refCpt);
+  const sb = calcTopPerfScore(bSales, bCpt, refCpt);
+  if (Math.abs(sb - sa) > 1e-6) return sb - sa;
+  return ((Number(bSales) || 0) - (Number(aSales) || 0)) || ((Number(aCpt) || 99999) - (Number(bCpt) || 99999));
+}
+
 function getFilteredTopAds() {
   const data = STATE.topAdsData;
   if (!data) return [];
@@ -7718,6 +7931,8 @@ function getFilteredTopAds() {
       ? (parseMetaDateMs(r.createdTime) || (dir === 'asc' ? Number.MAX_SAFE_INTEGER : -1))
       : Number(r[metric] || 0);
     list.sort((a, b) => (dir === 'asc' ? val(a) - val(b) : val(b) - val(a)));
+  } else {
+    list.sort((a, b) => compareTopPerf(a.sales, a.cpt, b.sales, b.cpt, maxCpt));
   }
   return list;
 }
@@ -7815,8 +8030,14 @@ function renderTopAdsLeverAdset(filtered) {
     }
     byAs.get(r.adsetId).ads.push(r);
   }
-  // With a Spend/CPT/Sales toggle on, keep groups in the sorted order of their best ad
-  let groups = STATE.topAdsSort ? Array.from(byAs.values()) : Array.from(byAs.values()).sort((a, b) => b.ads.length - a.ads.length || a.ads[0].cpt - b.ads[0].cpt);
+  // With a Spend/CPT/Sales toggle on, keep groups in the sorted order of their best ad; otherwise rank by Sales + CPT
+  let groups = STATE.topAdsSort ? Array.from(byAs.values()) : Array.from(byAs.values()).sort((a, b) => {
+    const aSales = a.ads.reduce((s, r) => s + Number(r.sales || 0), 0);
+    const bSales = b.ads.reduce((s, r) => s + Number(r.sales || 0), 0);
+    const aSpend = a.ads.reduce((s, r) => s + Number(r.spend || 0), 0);
+    const bSpend = b.ads.reduce((s, r) => s + Number(r.spend || 0), 0);
+    return compareTopPerf(aSales, aSales > 0 ? (aSpend / aSales) : a.ads[0].cpt, bSales, bSales > 0 ? (bSpend / bSales) : b.ads[0].cpt);
+  });
   if (pausedOnly) {
     groups = groups.filter(g => g.ads.some(a => String(a.effectiveStatus || '').toUpperCase() !== 'ACTIVE'));
   }
@@ -7969,7 +8190,7 @@ function renderTopAdsLeverState(filteredPre) {
     g.totalSales += r.sales;
     if (r.cpt < g.bestCpt) g.bestCpt = r.cpt;
   });
-  const lbRows = Array.from(byAs.values()).sort((a, b) => a.bestCpt - b.bestCpt || b.totalSales - a.totalSales);
+  const lbRows = Array.from(byAs.values()).sort((a, b) => compareTopPerf(a.totalSales, a.bestCpt, b.totalSales, b.bestCpt));
   lbEl.innerHTML = lbRows.map(g => `
     <div class="p-2.5 space-y-0.5 hover:bg-slate-50">
       <div class="flex items-center justify-between gap-2">
@@ -8044,19 +8265,24 @@ function buildTopAdSetsList(adsList) {
   const q = document.getElementById('topAdsSearch')?.value || '';
   const preserveOrder = q && getSearchTokens(q).length >= 2;
   const getHay = g => [g.account, g.state, g.product, g.offer, g.lang, g.adsetName, g.campaignName, g.adsetId];
-  return Array.from(byAs.values()).map(g => ({
-    ...g,
-    topCount: g.ads.length,
-    totalSales: Math.round(g.totalSales * 100) / 100,
-    avgCpt: g.totalSales > 0 ? Math.round(g.totalSpend / g.totalSales) : g.bestCpt
-  })).sort((a, b) => {
-    if (preserveOrder) return (getSearchMatchOrderIndex(q, getHay(a)) - getSearchMatchOrderIndex(q, getHay(b))) || (a.bestCpt - b.bestCpt);
+  return Array.from(byAs.values()).map(g => {
+    const sortedAds = STATE.topAdsSort ? g.ads : g.ads.slice().sort((a, b) => compareTopPerf(a.sales, a.cpt, b.sales, b.cpt));
+    const totalSales = Math.round(g.totalSales * 100) / 100;
+    return {
+      ...g,
+      ads: sortedAds,
+      topCount: sortedAds.length,
+      totalSales,
+      avgCpt: totalSales > 0 ? Math.round(g.totalSpend / totalSales) : g.bestCpt
+    };
+  }).sort((a, b) => {
+    if (preserveOrder) return (getSearchMatchOrderIndex(q, getHay(a)) - getSearchMatchOrderIndex(q, getHay(b))) || compareTopPerf(a.totalSales, a.avgCpt || a.bestCpt, b.totalSales, b.avgCpt || b.bestCpt);
     if (STATE.topAdsSort) {
       const [metric, dir] = STATE.topAdsSort.split('_');
       const val = x => Number(metric === 'spend' ? x.totalSpend : (metric === 'sales' ? x.totalSales : x.avgCpt)) || 0;
       return dir === 'asc' ? val(a) - val(b) : val(b) - val(a);
     }
-    return (a.bestCpt - b.bestCpt) || (b.totalSales - a.totalSales);
+    return compareTopPerf(a.totalSales, a.avgCpt || a.bestCpt, b.totalSales, b.avgCpt || b.bestCpt) || (b.topCount - a.topCount);
   });
 }
 
@@ -8162,7 +8388,7 @@ function renderTopAdsLeverGlobal(filtered) {
     if (!gMap.has(k)) gMap.set(k, { product: r.product, offer: r.offer, lang: r.lang, ads: [] });
     gMap.get(k).ads.push(r);
   }
-  const groups = STATE.topAdsSort ? Array.from(gMap.values()) : Array.from(gMap.values()).sort((a, b) => a.ads[0].cpt - b.ads[0].cpt);
+  const groups = STATE.topAdsSort ? Array.from(gMap.values()) : Array.from(gMap.values()).sort((a, b) => compareTopPerf(a.ads[0].sales, a.ads[0].cpt, b.ads[0].sales, b.ads[0].cpt));
   if (!groups.length) {
     wrap.innerHTML = '<div class="bg-white rounded-2xl border border-slate-200 p-8 text-center text-xs text-slate-400">No Top Ads match your filters.</div>';
     updateTopAdsSelectionChrome();
@@ -8223,7 +8449,7 @@ function renderTopAdSetsLeverGlobal(filtered) {
     if (!gMap.has(k)) gMap.set(k, { product: s.product, offer: s.offer, lang: s.lang, sets: [] });
     gMap.get(k).sets.push(s);
   }
-  const groups = STATE.topAdsSort ? Array.from(gMap.values()) : Array.from(gMap.values()).sort((a, b) => a.sets[0].bestCpt - b.sets[0].bestCpt);
+  const groups = STATE.topAdsSort ? Array.from(gMap.values()) : Array.from(gMap.values()).sort((a, b) => compareTopPerf(a.sets[0].totalSales, a.sets[0].avgCpt || a.sets[0].bestCpt, b.sets[0].totalSales, b.sets[0].avgCpt || b.sets[0].bestCpt));
   wrap.innerHTML = groups.map(g => {
     const shown = g.sets.slice(0, 12);
     const allChk = shown.length > 0 && shown.every(x => STATE.topAdSetsSelectedIds.has(x.adsetId));
@@ -8385,15 +8611,15 @@ function toggleTopAdSetsDeployAllVisible() {
 // Ordered ads for a new Top Ad Set: winners (≤ Max CPT, best CPT first), then other ads from the
 // same ad set that got a sale, ranked by sales — used when the winners are fewer than the ads count.
 function topAdSetOrderedAds(srcAs) {
-  const winners = (srcAs.ads || []).slice().sort((a, b) => ((a.cpt || 99999) - (b.cpt || 99999)) || ((b.sales || 0) - (a.sales || 0)));
+  const winners = (srcAs.ads || []).slice().sort((a, b) => compareTopPerf(a.sales, a.cpt, b.sales, b.cpt, 250));
   const have = new Set(winners.map(a => String(a.adId)));
-  // Backups: more sales but CPT a bit higher (within the backup CPT cap), ranked by sales
+  // Backups: more sales + good CPT within backup CPT cap
   const minSales = Math.max(1, parseInt(document.getElementById('topAdSetsBackupSales')?.value || '2', 10) || 2);
   const maxCpt = parseFloat(document.getElementById('topAdSetsBackupCpt')?.value || '350') || 350;
   const fillers = ((STATE.topAdsData && STATE.topAdsData.ads) || [])
     .filter(a => String(a.adsetId) === String(srcAs.adsetId) && !have.has(String(a.adId))
       && Number(a.sales || 0) >= minSales && Number(a.cpt || 0) > 0 && Number(a.cpt) <= maxCpt)
-    .sort((a, b) => ((b.sales || 0) - (a.sales || 0)) || ((a.cpt || 99999) - (b.cpt || 99999)));
+    .sort((a, b) => compareTopPerf(a.sales, a.cpt, b.sales, b.cpt, maxCpt));
   return { winners, fillers };
 }
 
@@ -9044,3 +9270,522 @@ async function fetchAccountBalances(target = 'ALL') {
     renderBalancePopover();
   }
 }
+
+// ══════════════════════════════════════════════════════════════════════════════
+// BASE AD SET GROUPS (SAVED REUSABLE AD SET STACKS BY STATE & SHEET IMPORTER)
+// ══════════════════════════════════════════════════════════════════════════════
+function populateBaseGroupDropdowns() {
+  const groups = Array.isArray(STATE.baseGroups) ? STATE.baseGroups : [];
+  const activeState = (document.getElementById('fState')?.value || '').split('||')[0].trim().toLowerCase();
+  const sorted = groups.slice().sort((a, b) => {
+    const aMatch = activeState && String(a.state || '').trim().toLowerCase() === activeState ? 1 : 0;
+    const bMatch = activeState && String(b.state || '').trim().toLowerCase() === activeState ? 1 : 0;
+    if (aMatch !== bMatch) return bMatch - aMatch;
+    return String(a.name || '').localeCompare(String(b.name || ''));
+  });
+
+  const makeOpts = (emptyText) => {
+    if (!sorted.length) return `<option value="">${emptyText}</option>`;
+    return `<option value="">-- Pick Base Group (${sorted.length}) --</option>` + sorted.map(g => {
+      const cnt = (g.adsets || []).length;
+      const isMatch = activeState && String(g.state || '').trim().toLowerCase() === activeState;
+      return `<option value="${esc(g.id)}">${isMatch ? '★ ' : ''}${esc(g.name)} (${esc(g.state || 'PAN India')} · ${esc(g.product || 'AT')} · ${cnt} sets)</option>`;
+    }).join('');
+  };
+
+  const bSel = document.getElementById('fBaseGroupSelect');
+  if (bSel) {
+    const prev = bSel.value;
+    bSel.innerHTML = makeOpts('No Base Groups saved yet');
+    if (prev && sorted.some(g => g.id === prev)) bSel.value = prev;
+  }
+  const aslSel = document.getElementById('aslBaseGroupSelect');
+  if (aslSel) {
+    const prev = aslSel.value;
+    aslSel.innerHTML = makeOpts('No Base Groups');
+    if (prev && sorted.some(g => g.id === prev)) aslSel.value = prev;
+  }
+}
+
+function populateBgStateSelectors() {
+  const locNames = STATE.locations.map(l => l.name);
+  const stateOpts = locNames.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+  const preserve = (id, html, defVal = '') => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const prev = el.value;
+    el.innerHTML = html;
+    if (prev && Array.from(el.options).some(o => o.value === prev)) el.value = prev;
+    else if (defVal && Array.from(el.options).some(o => o.value === defVal)) el.value = defVal;
+  };
+  preserve('bgStateSelect', stateOpts, locNames.includes('Maharashtra') ? 'Maharashtra' : (locNames[0] || ''));
+  preserve('bgImportDefState', `<option value="">From Sheet Column (or PAN India)</option>` + stateOpts);
+  preserve('bgFilterState', `<option value="ALL">All States</option>` + stateOpts, 'ALL');
+}
+
+function initBaseGroupsView() {
+  populateBgStateSelectors();
+  if (!Array.isArray(STATE.bgEditorAdSets) || !STATE.bgEditorAdSets.length) {
+    addBgAdSetRow();
+  } else {
+    renderBgAdSetsEditor();
+  }
+  renderBaseGroupsView();
+}
+
+function addBgAdSetRow(preset = {}) {
+  const prod = preset.product || document.getElementById('bgProductSelect')?.value || 'AT';
+  const offers = STATE.offersByProduct[prod] || [];
+  const chosenOffer = preset.offer !== undefined ? preset.offer : (offers[0] || '');
+  const cachedLangs = STATE.langsByOfferCache[langsCacheKey(prod, chosenOffer)];
+  const chosenLang = preset.lang !== undefined
+    ? preset.lang
+    : (Array.isArray(cachedLangs) ? (cachedLangs[0] || '') : '');
+  STATE.bgEditorAdSets.push({
+    product: prod,
+    offer: chosenOffer,
+    lang: chosenLang,
+    mediaSource: preset.mediaSource || 'drive',
+    adsCount: preset.adsCount || (preset.mediaSource === 'multi_lang' ? 3 : 6),
+    driveStartNum: preset.driveStartNum || 1,
+    maxCpt: preset.maxCpt || 250,
+    multiLangMode: preset.multiLangMode || 'auto',
+    customName: preset.customName || ''
+  });
+  renderBgAdSetsEditor();
+  if (chosenOffer && preset.mediaSource !== 'local') {
+    ensureLanguagesForOffer(prod, chosenOffer).then(() => {
+      if (STATE.activeMode === 'basegroups') renderBgAdSetsEditor();
+    });
+  }
+}
+
+function removeBgAdSetRow(idx) {
+  if (STATE.bgEditorAdSets.length <= 1) return;
+  STATE.bgEditorAdSets.splice(idx, 1);
+  renderBgAdSetsEditor();
+}
+
+function updateBgAdSetField(idx, field, val) {
+  const row = STATE.bgEditorAdSets[idx];
+  if (!row) return;
+  row[field] = val;
+  if (field === 'mediaSource' && val === 'multi_lang') {
+    if (!row.multiLangMode) row.multiLangMode = 'auto';
+    if (!row.adsCount || row.adsCount === 6) row.adsCount = 3;
+    renderBgAdSetsEditor();
+  } else if (field === 'offer') {
+    const cached = STATE.langsByOfferCache[langsCacheKey(row.product, val)];
+    if (Array.isArray(cached)) {
+      const m = cached.find(l => l.toLowerCase() === String(row.lang || '').toLowerCase());
+      row.lang = m || (cached[0] || '');
+      renderBgAdSetsEditor();
+    } else {
+      row.lang = '';
+      renderBgAdSetsEditor();
+      ensureLanguagesForOffer(row.product, val).then(() => {
+        if (STATE.activeMode === 'basegroups') renderBgAdSetsEditor();
+      });
+    }
+  }
+}
+
+function onBgProductChange() {
+  const prod = document.getElementById('bgProductSelect')?.value || 'AT';
+  const offers = STATE.offersByProduct[prod] || [];
+  STATE.bgEditorAdSets.forEach(r => {
+    r.product = prod;
+    if (!offers.includes(r.offer)) r.offer = offers[0] || '';
+  });
+  renderBgAdSetsEditor();
+}
+
+function renderBgAdSetsEditor() {
+  const wrap = document.getElementById('bgAdSetsEditorContainer');
+  const cntEl = document.getElementById('bgAdSetsCountLabel');
+  if (cntEl) cntEl.textContent = (STATE.bgEditorAdSets || []).length;
+  if (!wrap) return;
+
+  wrap.innerHTML = (STATE.bgEditorAdSets || []).map((as, idx) => {
+    const offers = (STATE.offersByProduct[as.product] || []).slice();
+    if (as.offer && !offers.includes(as.offer)) offers.unshift(as.offer);
+    const offerOpts = offers.length
+      ? offers.map(o => `<option value="${esc(o)}" ${o === as.offer ? 'selected' : ''}>${esc(o)}</option>`).join('')
+      : '<option value="">No Drive folders</option>';
+
+    const cachedLangs = STATE.langsByOfferCache[langsCacheKey(as.product, as.offer)];
+    let langOpts = '';
+    if (!as.offer) langOpts = '<option value="">Select Root</option>';
+    else if (cachedLangs === undefined) {
+      ensureLanguagesForOffer(as.product, as.offer).then(() => {
+        if (STATE.activeMode === 'basegroups') renderBgAdSetsEditor();
+      });
+      langOpts = as.lang ? `<option value="${esc(as.lang)}" selected>${esc(as.lang)}</option>` : '<option value="">Loading...</option>';
+    } else if (!cachedLangs.length) {
+      langOpts = as.lang ? `<option value="${esc(as.lang)}" selected>${esc(as.lang)}</option>` : '<option value="">No lang folders</option>';
+    } else {
+      const mergedLangs = (as.lang && !cachedLangs.some(l => l.toLowerCase() === String(as.lang).toLowerCase()))
+        ? [as.lang, ...cachedLangs]
+        : cachedLangs;
+      langOpts = mergedLangs.map(l => `<option value="${esc(l)}" ${l.toLowerCase() === String(as.lang || '').toLowerCase() ? 'selected' : ''}>${esc(l)}</option>`).join('');
+    }
+    const src = as.mediaSource || 'drive';
+    return `
+      <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-2 space-y-1.5 text-xs">
+        <div class="flex items-center justify-between gap-2">
+          <span class="font-bold text-slate-700">Set ${idx + 1}</span>
+          <div class="flex items-center gap-1.5">
+            <select onchange="updateBgAdSetField(${idx}, 'mediaSource', this.value)" class="rounded-lg border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-semibold">
+              <option value="drive" ${src === 'drive' ? 'selected' : ''}>Drive Start #</option>
+              <option value="multi_lang" ${src === 'multi_lang' ? 'selected' : ''}>Multi-Lang (State)</option>
+              <option value="top_ads" ${src === 'top_ads' ? 'selected' : ''}>Top Ads</option>
+            </select>
+            ${STATE.bgEditorAdSets.length > 1 ? `<button type="button" onclick="removeBgAdSetRow(${idx})" class="text-rose-600 hover:text-rose-800 font-bold px-1">✕</button>` : ''}
+          </div>
+        </div>
+        <div class="grid grid-cols-12 gap-1.5 items-center">
+          <select onchange="updateBgAdSetField(${idx}, 'offer', this.value)" class="col-span-5 rounded-lg border border-slate-300 bg-white px-2 py-1 font-medium">${offerOpts}</select>
+          ${src === 'multi_lang'
+            ? `<select onchange="updateBgAdSetField(${idx}, 'multiLangMode', this.value)" class="col-span-3 rounded-lg border border-indigo-300 bg-white px-1.5 py-1 font-semibold text-indigo-800">
+                <option value="auto" ${as.multiLangMode !== 'strict_num' ? 'selected' : ''}>Match #</option>
+                <option value="strict_num" ${as.multiLangMode === 'strict_num' ? 'selected' : ''}>Exact #</option>
+              </select>`
+            : `<select onchange="updateBgAdSetField(${idx}, 'lang', this.value)" class="col-span-3 rounded-lg border border-slate-300 bg-white px-2 py-1 font-medium">${langOpts}</select>`}
+          <input type="number" min="1" max="50" value="${as.adsCount || 6}" onchange="updateBgAdSetField(${idx}, 'adsCount', Number(this.value))" title="Ads count" class="col-span-2 rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-center font-semibold" />
+          ${src === 'top_ads'
+            ? `<input type="number" min="10" step="10" value="${as.maxCpt || 250}" onchange="updateBgAdSetField(${idx}, 'maxCpt', Number(this.value))" title="Max CPT ₹" class="col-span-2 rounded-lg border border-rose-300 bg-white px-1.5 py-1 text-center font-semibold text-rose-700" />`
+            : `<input type="number" min="1" value="${as.driveStartNum || 1}" onchange="updateBgAdSetField(${idx}, 'driveStartNum', Number(this.value))" title="Start file #" class="col-span-2 rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-center font-semibold" />`}
+        </div>
+      </div>`;
+  }).join('');
+}
+
+function resetBaseGroupForm() {
+  STATE.editingBaseGroupId = null;
+  document.getElementById('bgFormTitle').textContent = 'Create Base Group';
+  document.getElementById('btnCancelBgEdit')?.classList.add('hidden');
+  document.getElementById('bgNameInput').value = '';
+  document.getElementById('bgNotesInput').value = '';
+  STATE.bgEditorAdSets = [];
+  addBgAdSetRow();
+}
+
+function editBaseGroup(id) {
+  const g = (STATE.baseGroups || []).find(x => x.id === id);
+  if (!g) return;
+  STATE.editingBaseGroupId = g.id;
+  document.getElementById('bgFormTitle').textContent = `Edit Group: ${g.name}`;
+  document.getElementById('btnCancelBgEdit')?.classList.remove('hidden');
+  document.getElementById('bgNameInput').value = g.name || '';
+  document.getElementById('bgNotesInput').value = g.notes || '';
+  const stSel = document.getElementById('bgStateSelect');
+  if (stSel && Array.from(stSel.options).some(o => o.value === g.state)) stSel.value = g.state;
+  const pSel = document.getElementById('bgProductSelect');
+  if (pSel) pSel.value = g.product || 'AT';
+  STATE.bgEditorAdSets = (g.adsets || []).map(a => ({ ...a }));
+  if (!STATE.bgEditorAdSets.length) addBgAdSetRow();
+  else renderBgAdSetsEditor();
+}
+
+function loadCurrentBuilderIntoBgEditor() {
+  if (!Array.isArray(STATE.builderAdSets) || !STATE.builderAdSets.length) {
+    return showToast('Campaign Launch builder has no Ad Set rows yet.', 'warn');
+  }
+  const prod = document.getElementById('fProduct')?.value || 'AT';
+  const st = (document.getElementById('fState')?.value || '').split('||')[0].trim();
+  const stSel = document.getElementById('bgStateSelect');
+  if (stSel && st && Array.from(stSel.options).some(o => o.value === st)) stSel.value = st;
+  const pSel = document.getElementById('bgProductSelect');
+  if (pSel) pSel.value = prod;
+  STATE.bgEditorAdSets = STATE.builderAdSets.map(a => ({
+    product: a.product || prod,
+    offer: a.offer || '',
+    lang: a.lang || '',
+    mediaSource: a.mediaSource === 'local' ? 'drive' : (a.mediaSource || 'drive'),
+    adsCount: a.adsCount || 6,
+    driveStartNum: a.driveStartNum || 1,
+    maxCpt: a.maxCpt || 250,
+    multiLangMode: a.multiLangMode || 'auto',
+    customName: a.customName || ''
+  }));
+  renderBgAdSetsEditor();
+  showToast(`Loaded ${STATE.bgEditorAdSets.length} Ad Set row(s) from Campaign Launch.`, 'info');
+}
+
+async function saveBaseGroup() {
+  const name = document.getElementById('bgNameInput')?.value.trim() || '';
+  if (!name) return showErrorBanner('Base Group Name is required.');
+  const state = document.getElementById('bgStateSelect')?.value || 'PAN India';
+  const product = document.getElementById('bgProductSelect')?.value || 'AT';
+  const notes = document.getElementById('bgNotesInput')?.value.trim() || '';
+  const adsets = (STATE.bgEditorAdSets || []).filter(a => a && a.offer);
+  if (!adsets.length) return showErrorBanner('Select a Root folder on at least one Ad Set row.');
+
+  try {
+    const res = await api('/api/base-groups', {
+      method: 'POST',
+      body: JSON.stringify({ id: STATE.editingBaseGroupId, name, state, product, notes, adsets })
+    });
+    STATE.baseGroups = res.baseGroups || [];
+    resetBaseGroupForm();
+    renderBaseGroupsView();
+    populateBaseGroupDropdowns();
+    showToast(`Saved Base Group "${name}" (${adsets.length} Ad Sets).`, 'success');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+async function duplicateBaseGroup(id) {
+  const g = (STATE.baseGroups || []).find(x => x.id === id);
+  if (!g) return;
+  try {
+    const res = await api('/api/base-groups', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: `${g.name} (Copy)`,
+        state: g.state,
+        product: g.product,
+        notes: g.notes,
+        adsets: g.adsets || []
+      })
+    });
+    STATE.baseGroups = res.baseGroups || [];
+    renderBaseGroupsView();
+    populateBaseGroupDropdowns();
+    showToast(`Duplicated "${g.name}".`, 'success');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+async function deleteBaseGroup(id) {
+  const g = (STATE.baseGroups || []).find(x => x.id === id);
+  if (!g || !confirm(`Delete Base Group "${g.name}"?`)) return;
+  try {
+    const res = await api('/api/base-groups/delete', { method: 'POST', body: JSON.stringify({ id }) });
+    STATE.baseGroups = res.baseGroups || [];
+    renderBaseGroupsView();
+    populateBaseGroupDropdowns();
+    showToast('Base Group deleted.', 'info');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+function renderBaseGroupsView() {
+  const container = document.getElementById('bgListContainer');
+  const cntEl = document.getElementById('bgSavedCount');
+  if (!container) return;
+  const stFilter = document.getElementById('bgFilterState')?.value || 'ALL';
+  const prodFilter = document.getElementById('bgFilterProd')?.value || 'ALL';
+  const q = (document.getElementById('bgSearchInput')?.value || '').trim().toLowerCase();
+
+  const rows = (STATE.baseGroups || []).filter(g => {
+    if (stFilter !== 'ALL' && String(g.state || '').toLowerCase() !== stFilter.toLowerCase()) return false;
+    if (prodFilter !== 'ALL' && String(g.product || 'AT').toUpperCase() !== prodFilter) return false;
+    if (q) {
+      const hay = [g.name, g.state, g.product, g.notes, ...(g.adsets || []).map(a => `${a.offer} ${a.lang}`)].join(' ').toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+  if (cntEl) cntEl.textContent = rows.length;
+  if (!rows.length) {
+    container.innerHTML = `<div class="col-span-full p-8 text-center text-slate-400 rounded-xl border border-dashed border-slate-200">${(STATE.baseGroups || []).length ? 'No Base Groups match your filter.' : 'No Base Groups saved yet. Create one on the left or click <strong>Import Sheet / Paste CSV</strong> above.'}</div>`;
+    return;
+  }
+
+  container.innerHTML = rows.map(g => {
+    const sets = Array.isArray(g.adsets) ? g.adsets : [];
+    const pills = sets.map(a => {
+      const srcBadge = a.mediaSource === 'multi_lang' ? 'MultiLang' : (a.mediaSource === 'top_ads' ? `Top≤₹${a.maxCpt || 250}` : `#${a.driveStartNum || 1}`);
+      return `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 text-slate-800 text-[11px] font-semibold">${esc(a.offer)} · ${esc(a.mediaSource === 'multi_lang' ? 'State Langs' : (a.lang || 'Any'))} · ${esc(srcBadge)} · ${a.adsCount || 6} ads</span>`;
+    }).join(' ');
+    return `
+      <div class="rounded-xl border border-slate-200 p-3 space-y-2.5 bg-slate-50/50 flex flex-col justify-between">
+        <div class="space-y-1.5">
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <h4 class="font-bold text-slate-900 text-sm">${esc(g.name)}</h4>
+              <p class="text-[11px] text-slate-500">${esc(g.state || 'PAN India')} · <strong>${esc(g.product || 'AT')}</strong> · ${sets.length} Ad Set(s)${g.notes ? ' · ' + esc(g.notes) : ''}</p>
+            </div>
+            <div class="flex items-center gap-1 shrink-0">
+              <button type="button" onclick="editBaseGroup('${esc(g.id)}')" class="px-1.5 py-0.5 rounded bg-white border border-slate-200 hover:bg-blue-50 text-[#1877F2] font-semibold text-[11px]">Edit</button>
+              <button type="button" onclick="duplicateBaseGroup('${esc(g.id)}')" class="px-1.5 py-0.5 rounded bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-semibold text-[11px]" title="Duplicate">Dup</button>
+              <button type="button" onclick="deleteBaseGroup('${esc(g.id)}')" class="px-1.5 py-0.5 rounded text-rose-600 hover:bg-rose-50 font-bold text-[11px]">✕</button>
+            </div>
+          </div>
+          <div class="flex flex-wrap gap-1">${pills}</div>
+        </div>
+        <div class="flex items-center gap-1.5 pt-2 border-t border-slate-200">
+          <button type="button" onclick="applyBaseGroupToBuilder('${esc(g.id)}', true)" class="flex-1 py-1.5 rounded-lg bg-[#1877F2] hover:bg-[#166FE5] text-white font-bold text-[11px]">Use in Campaign Launch</button>
+          <button type="button" onclick="applyBaseGroupToAsl('${esc(g.id)}', true)" class="flex-1 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px]">Use in Ad Set Launch</button>
+        </div>
+      </div>`;
+  }).join('');
+}
+
+function toggleBgImportBox(forceVal = null) {
+  const el = document.getElementById('bgImportCard');
+  if (!el) return;
+  if (forceVal === null) el.classList.toggle('hidden');
+  else el.classList.toggle('hidden', !forceVal);
+}
+
+async function importBaseGroupsFromSheet(allTemplates = false) {
+  const url = document.getElementById('bgSheetUrlInput')?.value.trim() || '';
+  const defaultState = document.getElementById('bgImportDefState')?.value || '';
+  const defaultProduct = document.getElementById('bgImportDefProd')?.value || 'AT';
+  const defaultGroupName = document.getElementById('bgImportDefName')?.value.trim() || '';
+  const statusEl = document.getElementById('bgImportStatus');
+  if (!url) return showErrorBanner('Paste the Google Sheet URL first.');
+  if (statusEl) statusEl.textContent = allTemplates ? 'Reading all states from "Templates" tab...' : 'Reading Google Sheet tab...';
+  try {
+    const res = await api('/api/base-groups/import-sheet', {
+      method: 'POST',
+      body: JSON.stringify({ url, allTemplates: !!allTemplates, defaultState, defaultProduct, defaultGroupName })
+    });
+    STATE.baseGroups = res.baseGroups || [];
+    renderBaseGroupsView();
+    populateBaseGroupDropdowns();
+    if (statusEl) statusEl.textContent = `Imported ${res.savedCount || 0} Base Group(s) from "${res.sheetTitle || 'Sheet'}".`;
+    showToast(`Imported ${res.savedCount || 0} Base Group(s) from "${res.sheetTitle || 'Google Sheet'}"!`, 'success');
+  } catch (e) {
+    if (statusEl) statusEl.textContent = e.message;
+    showErrorBanner(e.message);
+  }
+}
+
+async function importBaseGroupsFromPaste() {
+  const text = document.getElementById('bgCsvPasteInput')?.value || '';
+  const defaultState = document.getElementById('bgImportDefState')?.value || '';
+  const defaultProduct = document.getElementById('bgImportDefProd')?.value || 'AT';
+  const defaultGroupName = document.getElementById('bgImportDefName')?.value.trim() || '';
+  const statusEl = document.getElementById('bgImportStatus');
+  if (!text.trim()) return showErrorBanner('Paste rows from Google Sheets or CSV first.');
+  if (statusEl) statusEl.textContent = 'Parsing & saving Base Groups...';
+  try {
+    const res = await api('/api/base-groups/import-csv', {
+      method: 'POST',
+      body: JSON.stringify({ text, defaultState, defaultProduct, defaultGroupName })
+    });
+    STATE.baseGroups = res.baseGroups || [];
+    document.getElementById('bgCsvPasteInput').value = '';
+    renderBaseGroupsView();
+    populateBaseGroupDropdowns();
+    if (statusEl) statusEl.textContent = `Saved ${res.savedCount || 0} Base Group(s)!`;
+    showToast(`Imported & saved ${res.savedCount || 0} Base Group(s)!`, 'success');
+  } catch (e) {
+    if (statusEl) statusEl.textContent = e.message;
+    showErrorBanner(e.message);
+  }
+}
+
+function cloneBaseGroupAdsets(group) {
+  return (group.adsets || []).map(a => ({
+    product: a.product || group.product || 'AT',
+    offer: a.offer || '',
+    lang: a.lang || '',
+    adsCount: a.adsCount || 6,
+    driveStartNum: a.driveStartNum || 1,
+    mediaSource: a.mediaSource || 'drive',
+    localFiles: [],
+    topAdIds: Array.isArray(a.topAdIds) ? a.topAdIds.slice() : [],
+    maxCpt: a.maxCpt || 250,
+    multiLangMode: a.multiLangMode || 'auto',
+    customName: a.customName || ''
+  }));
+}
+
+function applyBaseGroupToBuilder(explicitId = null, switchToLaunch = false) {
+  const id = explicitId || document.getElementById('fBaseGroupSelect')?.value;
+  if (!id) return showToast('Pick a Base Group from the dropdown first.', 'warn');
+  const g = (STATE.baseGroups || []).find(x => x.id === id);
+  if (!g) return showErrorBanner('Base Group not found.');
+  STATE.adsetsLocked = false;
+  updateDuplicateUiState();
+  const prodEl = document.getElementById('fProduct');
+  if (prodEl && g.product) prodEl.value = g.product;
+  const stEl = document.getElementById('fState');
+  if (switchToLaunch && stEl && g.state && Array.from(stEl.options).some(o => o.value === g.state)) {
+    stEl.value = g.state;
+    onBuilderStateChange();
+  }
+  STATE.builderAdSets = cloneBaseGroupAdsets(g);
+  document.getElementById('fAdsetCount').value = STATE.builderAdSets.length;
+  for (const row of STATE.builderAdSets) {
+    if (row.offer && row.mediaSource !== 'local') ensureLanguagesForOffer(row.product, row.offer);
+  }
+  const bSel = document.getElementById('fBaseGroupSelect');
+  if (bSel) bSel.value = g.id;
+  renderBuilderAdSets();
+  updateNamePreview();
+  if (switchToLaunch) switchMode('launch');
+  showToast(`Loaded Base Group "${g.name}" (${STATE.builderAdSets.length} Ad Sets) into Campaign Launch.`, 'success');
+}
+
+function applyBaseGroupToAsl(explicitId = null, switchToAsl = false) {
+  const id = explicitId || document.getElementById('aslBaseGroupSelect')?.value;
+  if (!id) return showToast('Pick a Base Group first.', 'warn');
+  const g = (STATE.baseGroups || []).find(x => x.id === id);
+  if (!g) return showErrorBanner('Base Group not found.');
+  const prodEl = document.getElementById('aslProduct');
+  if (prodEl && g.product) prodEl.value = g.product;
+  STATE.aslAdSets = cloneBaseGroupAdsets(g);
+  for (const row of STATE.aslAdSets) {
+    if (row.offer && row.mediaSource !== 'local') ensureLanguagesForOffer(row.product, row.offer);
+  }
+  const aSel = document.getElementById('aslBaseGroupSelect');
+  if (aSel) aSel.value = g.id;
+  if (switchToAsl) {
+    switchMode('launch');
+    setLaunchSubTab('adset');
+  }
+  renderAslAdSets();
+  showToast(`Loaded Base Group "${g.name}" (${STATE.aslAdSets.length} Ad Sets) into Ad Set Launch.`, 'success');
+}
+
+async function saveRowsAsBaseGroupPrompt(rows, defaultState, defaultProduct) {
+  const clean = (rows || []).filter(r => r && r.offer).map(r => ({
+    product: r.product || defaultProduct || 'AT',
+    offer: r.offer,
+    lang: r.lang || '',
+    mediaSource: r.mediaSource === 'local' ? 'drive' : (r.mediaSource || 'drive'),
+    adsCount: r.adsCount || 6,
+    driveStartNum: r.driveStartNum || 1,
+    maxCpt: r.maxCpt || 250,
+    multiLangMode: r.multiLangMode || 'auto',
+    customName: r.customName || ''
+  }));
+  if (!clean.length) return showErrorBanner('Add at least 1 Ad Set row with a Root folder first.');
+  const suggested = `${defaultState || 'PAN India'} ${defaultProduct || 'AT'} Base ${clean.length}`;
+  const name = prompt('Enter a name for this Base Group:', suggested);
+  if (!name || !name.trim()) return;
+  try {
+    const res = await api('/api/base-groups', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: name.trim(),
+        state: defaultState || 'PAN India',
+        product: defaultProduct || 'AT',
+        adsets: clean
+      })
+    });
+    STATE.baseGroups = res.baseGroups || [];
+    populateBaseGroupDropdowns();
+    renderBaseGroupsView();
+    showToast(`Saved Base Group "${name.trim()}"!`, 'success');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+function saveBuilderAsBaseGroup() {
+  const st = (document.getElementById('fState')?.value || '').split('||')[0].trim();
+  const prod = document.getElementById('fProduct')?.value || 'AT';
+  saveRowsAsBaseGroupPrompt(STATE.builderAdSets, st, prod);
+}
+
+function saveAslAsBaseGroup() {
+  const st = (document.getElementById('aslState')?.value || '').split('||')[0].trim();
+  const prod = document.getElementById('aslProduct')?.value || 'AT';
+  saveRowsAsBaseGroupPrompt(STATE.aslAdSets, st, prod);
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  const langInp = document.getElementById('locLanguagesInput');
+  if (langInp) langInp.addEventListener('input', renderLocLangChips);
+});

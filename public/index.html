@@ -228,6 +228,10 @@
             <i data-lucide="scroll-text" class="w-3.5 h-3.5 text-slate-700"></i>
             <span>Logs</span>
           </button>
+          <button onclick="switchMode('basegroups')" id="modeBtn-basegroups" class="mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition">
+            <i data-lucide="layers" class="w-3.5 h-3.5 text-indigo-600"></i>
+            <span>Base Groups</span>
+          </button>
         </nav>
 
         <!-- ROW 2: SHARED PER-ACCOUNT LIVE API COUNTER & VISIBLE TEAM LOCKS -->
@@ -485,6 +489,13 @@
                     </button>
                   </div>
                 </div>
+                <div class="flex flex-wrap items-center gap-1.5 rounded-xl bg-indigo-50/70 border border-indigo-200 px-2.5 py-2 text-xs">
+                  <span class="font-bold text-indigo-900 text-[11px] shrink-0">📦 Base Group:</span>
+                  <select id="fBaseGroupSelect" class="flex-1 min-w-[160px] rounded-lg border border-indigo-200 bg-white px-2 py-1 text-xs font-semibold text-slate-800 outline-none"></select>
+                  <button type="button" onclick="applyBaseGroupToBuilder()" class="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold">Load Group</button>
+                  <button type="button" onclick="saveBuilderAsBaseGroup()" class="px-2 py-1 rounded-lg bg-white border border-indigo-200 hover:bg-indigo-100 text-indigo-800 text-[11px] font-semibold" title="Save these Ad Sets as a reusable Base Group">Save Group</button>
+                  <button type="button" onclick="switchMode('basegroups')" class="px-2 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-[11px] font-semibold">Manage</button>
+                </div>
                 <div id="builderAdSetsContainer" class="space-y-2.5"></div>
               </div>
 
@@ -501,6 +512,7 @@
                       <option value="Cost Cap">Cost Cap</option>
                       <option value="Highest Volume">Highest Volume</option>
                       <option value="Bid Cap">Bid Cap</option>
+                      <option value="ROAS">ROAS (Min ROAS goal)</option>
                     </select>
                   </div>
                   <div>
@@ -512,7 +524,7 @@
                 <div class="grid grid-cols-3 gap-2.5">
                   <div>
                     <label class="block text-xs font-semibold text-slate-700 mb-1">Attribution</label>
-                    <select id="fAttribution" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs outline-none">
+                    <select id="fAttribution" onchange="updateNamePreview()" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs outline-none">
                       <option value="7-1-1">7-1-1</option>
                       <option value="1-1-1">1-1-1</option>
                     </select>
@@ -631,8 +643,13 @@
               </div>
               <div class="p-4 space-y-3.5 text-xs">
                 <div>
-                  <div class="flex items-center justify-between mb-1.5">
+                  <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
                     <span class="font-bold uppercase tracking-wider text-slate-600 text-[11px]">Ad Set Rows (Drive Start # / Top Ads / Local)</span>
+                    <div class="flex items-center gap-1.5">
+                      <select id="aslBaseGroupSelect" class="rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-800 max-w-[200px]"></select>
+                      <button type="button" onclick="applyBaseGroupToAsl()" class="px-2 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold">Load Group</button>
+                      <button type="button" onclick="saveAslAsBaseGroup()" class="px-2 py-1 rounded-lg bg-white border border-indigo-200 hover:bg-indigo-100 text-indigo-800 text-[11px] font-semibold">Save</button>
+                    </div>
                   </div>
                   <div id="aslAdSetsContainer" class="space-y-2.5"></div>
                 </div>
@@ -668,10 +685,11 @@
                         <option value="Cost Cap">Cost Cap</option>
                         <option value="Highest Volume">Highest Vol</option>
                         <option value="Bid Cap">Bid Cap</option>
+                        <option value="ROAS">ROAS (Min ROAS)</option>
                       </select>
                     </div>
                     <div>
-                      <label class="block font-semibold text-slate-700 mb-1">Bid (₹)</label>
+                      <label id="aslBidLabel" class="block font-semibold text-slate-700 mb-1">Bid (₹)</label>
                       <input type="number" id="aslBid" value="120" min="0" step="5" oninput="onAslGlobalBudgetOrBidChange('bid')" class="w-full rounded-xl border border-slate-300 px-2.5 py-1.5" />
                     </div>
                   </div>
@@ -1990,6 +2008,120 @@
           </div>
         </div>
       </section>
+
+      <!-- BASE AD SET GROUPS: save reusable Ad Set combinations by state and import from Google Sheet / CSV -->
+      <section id="view-basegroups" class="hidden space-y-5">
+        <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="text-sm sm:text-base font-bold text-slate-900">Base Ad Set Groups (Campaign Launch Templates by State)</h2>
+            <p class="text-xs text-slate-500">Save state-wise Ad Set stacks once and load any Base Group directly inside <strong>Campaign Launch</strong> or <strong>Ad Set Launch</strong>.</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <button type="button" onclick="resetBaseGroupForm()" class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold">+ New Base Group</button>
+            <button type="button" onclick="toggleBgImportBox()" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold">Import Sheet / Paste CSV</button>
+          </div>
+        </div>
+
+        <!-- Sheet / CSV Import Drawer Box -->
+        <div id="bgImportCard" class="hidden bg-white rounded-2xl border border-emerald-200 p-4 shadow-sm space-y-3 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
+            <div>
+              <h3 class="text-sm font-bold text-slate-900">Import Base Groups from Google Sheet or Pasted Table</h3>
+              <p class="text-[11px] text-slate-500">Click <strong>Fetch via Google Sheets</strong> (if signed in) OR copy rows in Google Sheets and paste directly into the box below (columns like Group Name, State, Product, Root, Language, Source, Ads).</p>
+            </div>
+            <button type="button" onclick="toggleBgImportBox(false)" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold">✕ Close</button>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <input id="bgSheetUrlInput" type="text" value="https://docs.google.com/spreadsheets/d/1S0kCETXRDnySfKUMAprPFW9xpysym3cWKbwikG7PjtM/edit?gid=2351046#gid=2351046" placeholder="Paste Google Sheet URL or ID..." class="flex-1 min-w-[260px] rounded-xl border border-slate-300 px-3 py-2 text-xs font-mono" />
+            <button type="button" onclick="importBaseGroupsFromSheet(false)" id="btnBgFetchSheet" class="px-3.5 py-2 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white font-semibold">Fetch This Tab</button>
+            <button type="button" onclick="importBaseGroupsFromSheet(true)" id="btnBgFetchAllTemplates" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold" title="Read the Templates master tab and import all states at once">Import All States (Templates Tab)</button>
+            <a href="https://docs.google.com/spreadsheets/d/1S0kCETXRDnySfKUMAprPFW9xpysym3cWKbwikG7PjtM/edit?gid=2351046#gid=2351046" target="_blank" class="px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 font-semibold">Open Sheet ↗</a>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-2">
+            <div>
+              <label class="block font-semibold text-slate-700 mb-1">Default State (if sheet omits State col)</label>
+              <select id="bgImportDefState" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5"></select>
+            </div>
+            <div>
+              <label class="block font-semibold text-slate-700 mb-1">Default Product</label>
+              <select id="bgImportDefProd" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5">
+                <option value="AT">AT (Arjuna Tea)</option>
+                <option value="MT">MT (Milk Tea)</option>
+              </select>
+            </div>
+            <div>
+              <label class="block font-semibold text-slate-700 mb-1">Default Group Name (optional)</label>
+              <input id="bgImportDefName" type="text" placeholder="e.g. Maharashtra Core Stack" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5" />
+            </div>
+          </div>
+          <textarea id="bgCsvPasteInput" rows="5" placeholder="Paste rows directly from Google Sheets or CSV here...&#10;Example:&#10;Group Name	State	Product	Root	Language	Source	Ads&#10;MH Core 1	Maharashtra	AT	AT_SWAP	Hindi	drive	6&#10;MH Core 1	Maharashtra	AT	AT_DR 1ST	Marathi	drive	6" class="w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 font-mono text-xs outline-none"></textarea>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span id="bgImportStatus" class="text-[11px] font-semibold text-slate-600"></span>
+            <button type="button" onclick="importBaseGroupsFromPaste()" id="btnBgImportPaste" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold">Parse &amp; Save Base Groups</button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+          <!-- Left: Create / Edit Base Group -->
+          <div class="xl:col-span-5 bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3 text-xs">
+            <div class="flex items-center justify-between border-b border-slate-200 pb-2">
+              <h3 id="bgFormTitle" class="text-sm font-bold text-slate-900">Create Base Group</h3>
+              <div class="flex items-center gap-1.5">
+                <button type="button" onclick="loadCurrentBuilderIntoBgEditor()" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-[11px]" title="Copy current Campaign Launch Ad Sets into this form">Pull from Launch</button>
+                <button type="button" id="btnCancelBgEdit" onclick="resetBaseGroupForm()" class="hidden px-2 py-1 rounded-lg text-rose-600 font-semibold text-[11px]">Cancel Edit</button>
+              </div>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label class="block font-semibold text-slate-700 mb-1">Group Name *</label>
+                <input id="bgNameInput" type="text" placeholder="e.g. Maharashtra AT Core 6" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs outline-none focus:border-indigo-500" />
+              </div>
+              <div>
+                <label class="block font-semibold text-slate-700 mb-1">State / Location</label>
+                <select id="bgStateSelect" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs"></select>
+              </div>
+              <div>
+                <label class="block font-semibold text-slate-700 mb-1">Product</label>
+                <select id="bgProductSelect" onchange="onBgProductChange()" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs">
+                  <option value="AT">AT (Arjuna Tea)</option>
+                  <option value="MT">MT (Milk Tea)</option>
+                </select>
+              </div>
+              <div>
+                <label class="block font-semibold text-slate-700 mb-1">Notes (optional)</label>
+                <input id="bgNotesInput" type="text" placeholder="Best ROAS base sets..." class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+              </div>
+            </div>
+
+            <div class="pt-2 border-t border-slate-200 space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="font-bold uppercase tracking-wider text-slate-600 text-[11px]">Ad Sets in Group (<span id="bgAdSetsCountLabel">0</span>)</span>
+                <button type="button" onclick="addBgAdSetRow()" class="px-2.5 py-1 rounded-lg bg-blue-50 text-[#1877F2] hover:bg-blue-100 font-bold text-[11px]">+ Add Ad Set</button>
+              </div>
+              <div id="bgAdSetsEditorContainer" class="space-y-2 max-h-[420px] overflow-y-auto thin-scroll"></div>
+            </div>
+
+            <button type="button" onclick="saveBaseGroup()" id="btnSaveBaseGroup" class="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm">Save Base Group</button>
+          </div>
+
+          <!-- Right: Saved Base Groups List -->
+          <div class="xl:col-span-7 bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
+              <h3 class="text-sm font-bold text-slate-900">Saved Base Groups (<span id="bgSavedCount">0</span>)</h3>
+              <div class="flex flex-wrap items-center gap-2">
+                <select id="bgFilterState" onchange="renderBaseGroupsView()" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-semibold"></select>
+                <select id="bgFilterProd" onchange="renderBaseGroupsView()" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-semibold">
+                  <option value="ALL">All Products</option>
+                  <option value="AT">AT Only</option>
+                  <option value="MT">MT Only</option>
+                </select>
+                <input id="bgSearchInput" type="text" placeholder="Search name, root, state..." oninput="renderBaseGroupsView()" class="rounded-lg border border-slate-300 px-2.5 py-1 text-xs w-44" />
+              </div>
+            </div>
+            <div id="bgListContainer" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
+          </div>
+        </div>
+      </section>
     </main>
   </div>
 
@@ -2098,7 +2230,18 @@
             <div class="text-xs"><span class="font-semibold text-rose-700">Excluded (<span id="locExcludedCount">0</span>)</span> <span class="text-slate-400">— always left out when this location is used</span></div>
             <div id="locExcludedList" class="flex flex-wrap gap-1.5 min-h-[20px]"></div>
             <input id="locPlacesTextInput" type="text" placeholder="Or comma-separated city/state names" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs" />
-            <button onclick="saveCustomLocation()" class="w-full py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold">Save Location</button>
+            <div class="rounded-xl border border-indigo-200 bg-indigo-50/50 p-2.5 space-y-1.5 text-xs">
+              <div class="flex items-center justify-between gap-2">
+                <label class="font-bold text-indigo-950">Allowed Languages for this State</label>
+                <span class="text-[10px] text-indigo-700">Used by Top Ads, Analyzer &amp; Multi-Lang</span>
+              </div>
+              <input id="locLanguagesInput" type="text" placeholder="e.g. Hindi, English, Marathi (comma-separated)" class="w-full rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-xs outline-none" />
+              <div id="locLangChips" class="flex flex-wrap gap-1"></div>
+            </div>
+            <div class="flex items-center gap-2">
+              <button type="button" onclick="saveLocationLanguagesFast()" id="btnSaveLocLangsFast" class="hidden flex-1 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold">Save Languages Only</button>
+              <button type="button" onclick="saveCustomLocation()" id="btnSaveFullLoc" class="flex-1 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold">Save Location</button>
+            </div>
           </div>
           <div class="lg:col-span-7 space-y-2">
             <h4 class="text-xs font-bold uppercase text-slate-500">Saved Locations (<span id="locTotalCount">0</span>)</h4>

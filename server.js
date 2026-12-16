@@ -4,6 +4,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { URL } = require('url');
+const { execFile } = require('child_process');
 
 const { loadDotEnv } = require('./lib/env');
 loadDotEnv();
@@ -17,7 +18,10 @@ const {
   computeCampName,
   computeAdsetName,
   extractNumericId,
-  keywordsToString
+  keywordsToString,
+  canonLang,
+  normalizeLangListInput,
+  getEffectiveStateLangMap
 } = require('./lib/presets');
 const {
   DATA_DIR,
@@ -274,6 +278,205 @@ function readJsonBody(req, maxBytes = 60 * 1024 * 1024) {
   });
 }
 
+function normalizeBaseGroupAdSet(raw = {}, fallbackProd = 'AT') {
+  const prod = String(raw.product || fallbackProd || 'AT').trim().toUpperCase() === 'MT' ? 'MT' : 'AT';
+  const srcRaw = String(raw.mediaSource || raw.source || 'drive').trim().toLowerCase();
+  const mediaSource = ['drive', 'top_ads', 'multi_lang', 'local'].includes(srcRaw)
+    ? srcRaw
+    : (/multi/.test(srcRaw) ? 'multi_lang' : (/top|best/.test(srcRaw) ? 'top_ads' : 'drive'));
+  const langRaw = String(raw.lang || raw.language || '').trim();
+  return {
+    product: prod,
+    offer: String(raw.offer || raw.root || '').trim(),
+    lang: mediaSource === 'multi_lang' ? '' : (langRaw ? (canonLang(langRaw) || langRaw) : ''),
+    mediaSource,
+    adsCount: Math.max(1, Math.min(50, parseInt(raw.adsCount || raw.ads, 10) || (mediaSource === 'multi_lang' ? 3 : 6))),
+    driveStartNum: Math.max(1, parseInt(raw.driveStartNum || raw.startNum, 10) || 1),
+    maxCpt: Math.max(10, parseInt(raw.maxCpt, 10) || 250),
+    multiLangMode: raw.multiLangMode === 'strict_num' ? 'strict_num' : 'auto',
+    customName: String(raw.customName || raw.asName || '').trim(),
+    topAdIds: Array.isArray(raw.topAdIds) ? raw.topAdIds.map(String) : []
+  };
+}
+
+function parseTabularText(rawText) {
+  const text = String(rawText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+  if (!text) return [];
+  const lines = text.split('\n').filter(l => l.trim());
+  const first = lines[0] || '';
+  const delim = (first.split('\t').length > first.split(',').length) ? '\t' : ',';
+  const parseLine = (line) => {
+    if (delim === '\t') return line.split('\t').map(c => c.trim());
+    const out = [];
+    let cur = '';
+    let inQ = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') {
+        if (inQ && line[i + 1] === '"') { cur += '"'; i++; }
+        else inQ = !inQ;
+      } else if (ch === ',' && !inQ) {
+        out.push(cur.trim());
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    out.push(cur.trim());
+    return out;
+  };
+  return lines.map(parseLine).filter(r => r.some(c => c !== ''));
+}
+
+function matchOfferFolderName(rawOffer, knownOffers = []) {
+  const want = String(rawOffer || '').trim();
+  if (!want) return '';
+  if (!Array.isArray(knownOffers) || !knownOffers.length) return want;
+  const clean = s => String(s || '').toLowerCase().replace(/^(at|mt)[_\s-]+/i, '').replace(/[^a-z0-9]/g, '');
+  const exact = knownOffers.find(o => o.toLowerCase() === want.toLowerCase());
+  if (exact) return exact;
+  const wc = clean(want);
+  const fuzzy = knownOffers.find(o => clean(o) === wc) || knownOffers.find(o => wc && (clean(o).includes(wc) || wc.includes(clean(o))));
+  return fuzzy || want;
+}
+
+function rowsToBaseGroups(rows, { defaultState = '', defaultProduct = 'AT', defaultGroupName = '', sheetTabTitle = '', offersByProduct = {} } = {}) {
+  if (!Array.isArray(rows) || !rows.length) return [];
+  const head = rows[0].map(c => String(c || '').trim().toLowerCase());
+  const findCol = (...pats) => {
+    const exact = head.findIndex(h => pats.some(p => h === p));
+    if (exact >= 0) return exact;
+    return head.findIndex(h => pats.some(p => h.includes(p)));
+  };
+  let colGroup = findCol('template', 'group', 'base group', 'campaign');
+  let colState = findCol('state', 'location', 'region');
+  let colProd = findCol('product', 'prod', 'brand');
+  let colOffer = findCol('root', 'offer', 'folder', 'adset', 'ad set');
+  let colCombo = findCol('root x language', 'combo');
+  let colLang = findCol('language', 'lang');
+  let colSrc = findCol('source', 'mode', 'type');
+  let colAds = findCol('ads', 'ads count', 'max ads', 'ad count', 'limit');
+  let colStart = findCol('start', 'drive #', 'start num');
+  let colCpt = findCol('max cpt', 'cpt cap');
+  let colName = findCol('custom name', 'adset name', 'as name');
+
+  const isSectionedStateTab = (colGroup < 0 && colOffer < 0 && rows.some(r => Array.isArray(r) && /^Template\s+\d+/i.test(String(r[0] || '').trim())));
+  const hasTopHeader = !isSectionedStateTab && [colGroup, colState, colProd, colOffer, colCombo, colLang, colSrc, colAds, colStart].filter(i => i >= 0).length >= 2;
+  const dataRows = hasTopHeader ? rows.slice(1) : rows;
+  const groupsMap = new Map();
+
+  let currentSectionTpl = '';
+  let localColCombo = colCombo;
+  let localColOffer = colOffer;
+  let localColLang = colLang;
+  let totalCptIdx = -1;
+
+  for (const row of dataRows) {
+    if (!Array.isArray(row) || !row.some(c => String(c || '').trim())) continue;
+    const firstCell = String(row[0] || '').trim();
+    if (/^Total$/i.test(firstCell)) continue;
+
+    // Detect "Template 1 | CPT 280..." section banner inside state-level tabs
+    const tplMatch = firstCell.match(/^Template\s+(\d+)\b/i);
+    if (tplMatch && row.filter(c => String(c || '').trim()).length <= 2) {
+      const statePrefix = sheetTabTitle || defaultState || '';
+      currentSectionTpl = statePrefix ? `${statePrefix} - T${tplMatch[1]}` : `Template ${tplMatch[1]}`;
+      continue;
+    }
+    // Detect sub-header inside a section block: ["#", "Root x Language", "Language", "Units", "Spend", "CPT", ...]
+    const lowRow = row.map(c => String(c || '').trim().toLowerCase());
+    if (lowRow.includes('root x language') || (lowRow.includes('language') && (lowRow.includes('root') || lowRow.includes('#')))) {
+      const findLocal = (...ps) => {
+        const ex = lowRow.findIndex(h => ps.some(p => h === p));
+        return ex >= 0 ? ex : lowRow.findIndex(h => ps.some(p => h.includes(p)));
+      };
+      localColOffer = findLocal('root', 'offer');
+      localColCombo = findLocal('root x language');
+      localColLang = findLocal('language', 'lang');
+      totalCptIdx = findLocal('cpt');
+      continue;
+    }
+    // Skip top title banner rows on state tabs e.g. "Maharashtra: 3 templates..."
+    if (/:\s*\d+\s*templates?/i.test(firstCell) && row.filter(c => String(c || '').trim()).length <= 2) continue;
+
+    const effColOffer = localColOffer >= 0 ? localColOffer : colOffer;
+    const effColCombo = localColCombo >= 0 ? localColCombo : colCombo;
+    const effColLang = localColLang >= 0 ? localColLang : colLang;
+    const cell = i => (i >= 0 && i < row.length) ? String(row[i] || '').trim() : '';
+
+    let state = colState >= 0 ? cell(colState) : (defaultState || sheetTabTitle || 'PAN India');
+    const prodRaw = colProd >= 0 ? cell(colProd) : defaultProduct;
+    let offerRaw = effColOffer >= 0 ? cell(effColOffer) : '';
+    if (!offerRaw && effColCombo >= 0) {
+      const comboText = cell(effColCombo);
+      offerRaw = comboText.split(/\s+x\s+/i)[0].trim();
+    }
+    if (!offerRaw && !hasTopHeader && !isSectionedStateTab) {
+      offerRaw = row.length >= 3 ? cell(1) : cell(0);
+    }
+    let langRaw = effColLang >= 0 ? cell(effColLang) : ((!hasTopHeader && !isSectionedStateTab) ? (row.length >= 3 ? cell(2) : cell(1)) : '');
+    if (!langRaw && effColCombo >= 0 && cell(effColCombo).includes(' x ')) {
+      langRaw = cell(effColCombo).split(/\s+x\s+/i).slice(1).join(' ').trim();
+    }
+    if (!hasTopHeader && !isSectionedStateTab && row.length >= 4 && colState < 0 && effColOffer < 0) {
+      state = cell(0) || defaultState || 'PAN India';
+      offerRaw = cell(1);
+      langRaw = cell(2);
+    }
+    if (/^(not tagged|unknown|unclassified|-)$/i.test(langRaw)) langRaw = '';
+    if (!offerRaw) continue;
+    if (/^units|spend|cpt|total$/i.test(offerRaw)) continue;
+
+    const prod = String(prodRaw || defaultProduct || 'AT').toUpperCase() === 'MT' ? 'MT' : 'AT';
+    const grpName = (colGroup >= 0 ? cell(colGroup) : '') || currentSectionTpl || defaultGroupName || `${state || 'PAN India'} ${prod} Base`.trim();
+    const isMl = /multi[_\s-]*lang/i.test(colSrc >= 0 ? cell(colSrc) : '') || /multi[_\s-]*lang/i.test(langRaw);
+    const mediaSource = isMl ? 'multi_lang' : (colSrc >= 0 ? cell(colSrc) : 'drive');
+    const offer = matchOfferFolderName(offerRaw, offersByProduct[prod] || []);
+    const key = `${grpName.toLowerCase()}::${String(state || '').toLowerCase()}::${prod}`;
+    if (!groupsMap.has(key)) {
+      groupsMap.set(key, {
+        name: grpName,
+        state: state || defaultState || 'PAN India',
+        product: prod,
+        notes: sheetTabTitle ? `Imported from "${sheetTabTitle}"` : 'Imported from sheet/CSV',
+        adsets: []
+      });
+    }
+    groupsMap.get(key).adsets.push(normalizeBaseGroupAdSet({
+      product: prod,
+      offer,
+      lang: langRaw,
+      mediaSource,
+      adsCount: colAds >= 0 ? cell(colAds) : ((!hasTopHeader && !isSectionedStateTab && row[3]) ? cell(3) : undefined),
+      driveStartNum: colStart >= 0 ? cell(colStart) : undefined,
+      maxCpt: colCpt >= 0 ? cell(colCpt) : undefined,
+      customName: colName >= 0 ? cell(colName) : ''
+    }, prod));
+  }
+  return Array.from(groupsMap.values()).filter(g => g.adsets.length > 0);
+}
+
+function runGsheetsCli(args) {
+  return new Promise((resolve, reject) => {
+    const isWin = process.platform === 'win32';
+    const bin = isWin ? 'gsheets.cmd' : 'gsheets';
+    const finalArgs = isWin
+      ? args.map(a => (/[\s&|<>^()"]/.test(String(a)) ? `"${String(a).replace(/"/g, '\\"')}"` : String(a)))
+      : args;
+    execFile(bin, finalArgs, { timeout: 25000, shell: isWin }, (err, stdout, stderr) => {
+      if (err) {
+        const msg = String(stderr || stdout || err.message || 'gsheets CLI error').trim();
+        return reject(new Error(msg));
+      }
+      try {
+        resolve(JSON.parse(stdout || '{}'));
+      } catch {
+        reject(new Error(String(stdout || stderr || 'Unexpected gsheets output').trim()));
+      }
+    });
+  });
+}
+
 async function buildBootstrapPayload(session) {
   const st = loadStore();
   const [atOffers, mtOffers] = await Promise.all([
@@ -300,7 +503,8 @@ async function buildBootstrapPayload(session) {
     attributions: ['7-1-1', '1-1-1'],
     placements: ['Feed + Story + Reels (Dominant)', 'Feed + Reels', 'Feed Only', 'Automatic (Advantage+)'],
     partnerships: ['Auto', 'ON', 'OFF'],
-    stateAllowedLangs: STATE_ALLOWED_LANGS,
+    stateAllowedLangs: getEffectiveStateLangMap(),
+    baseGroups: st.baseGroups || [],
     stagedQueue: st.stagedQueue || [],
     launchHistory: (st.launchHistory || []).slice(-25).reverse(),
     teamActivity: (st.teamActivity || []).slice(0, 40)
@@ -384,6 +588,22 @@ async function handleValidateQueue(items, session) {
         reason = found.length
           ? 'OK'
           : `No Top Ads (≤ ₹${as.backupCpt || 350}) or Drive creatives found for ${prod} / ${offer} / ${lang}${driveReason ? ` (${driveReason})` : ''}`;
+      } else if (as.mediaSource === 'multi_lang') {
+        if (!offer) {
+          reason = 'Missing Drive Root folder';
+        } else {
+          const m = await resolveAdSetMediaGroups({
+            mediaSource: 'multi_lang',
+            product: prod,
+            offer,
+            state: item.state || 'PAN India',
+            driveStartNum: startNum,
+            adsCount,
+            multiLangMode: as.multiLangMode || 'auto'
+          });
+          found = m.groups || [];
+          reason = m.reason || 'OK';
+        }
       } else if (!offer || !lang) {
         reason = !offer ? 'Missing Drive Root folder' : `No Language subfolder selected under "${offer}"`;
       } else {
@@ -509,6 +729,7 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
         adsCount: parseInt(as.adsCount || storedItem.adsCount, 10) || 6,
         driveStartNum: parseInt(as.driveStartNum, 10) || 1,
         mediaSource: as.mediaSource || 'drive',
+        multiLangMode: as.multiLangMode || 'auto',
         localFiles: as.localFiles || [],
         topAdIds: Array.isArray(as.topAdIds) ? as.topAdIds : [],
         maxCpt: parseFloat(as.maxCpt) || 250,
@@ -600,7 +821,13 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
           : (entry.subSpec.mediaSource === 'top_ads' ? [] : entry.groups.slice(0, entry.subSpec.adsCount || 6));
         for (const grp of driveOnlyGroups) {
           if (!grp) continue;
-          for (const f of [grp.primaryFile, grp.fb, grp.ig, grp.main, grp.thumb]) {
+          const filesToWarm = [grp.primaryFile, grp.fb, grp.ig, grp.main, grp.thumb];
+          if (grp.isMultiLang && Array.isArray(grp.items)) {
+            grp.items.forEach(it => {
+              if (it && it.group) filesToWarm.push(it.group.primaryFile, it.group.fb, it.group.ig);
+            });
+          }
+          for (const f of filesToWarm) {
             if (f && f.id && f.source !== 'local' && !f.local && !uniqueDriveFiles.has(String(f.id))) {
               uniqueDriveFiles.set(String(f.id), f);
             }
@@ -1551,8 +1778,48 @@ const server = http.createServer(async (req, res) => {
       const prod = reqUrl.searchParams.get('product') || 'AT';
       const offer = reqUrl.searchParams.get('offer') || '';
       const lang = reqUrl.searchParams.get('lang') || '';
+      const mediaSource = reqUrl.searchParams.get('mediaSource') || 'drive';
+      const state = reqUrl.searchParams.get('state') || 'PAN India';
+      const multiLangMode = reqUrl.searchParams.get('multiLangMode') || 'auto';
       const start = parseInt(reqUrl.searchParams.get('start') || '1', 10) || 1;
       const count = parseInt(reqUrl.searchParams.get('count') || '6', 10) || 6;
+
+      if (mediaSource === 'multi_lang') {
+        if (!offer) {
+          return sendJson(res, 200, {
+            ok: true,
+            reason: 'Select a Drive Root folder first.',
+            totalAvailable: 0, selectedCount: 0, pairedCount: 0, videoCount: 0, singleCount: 0, items: []
+          });
+        }
+        const m = await resolveAdSetMediaGroups({
+          mediaSource: 'multi_lang',
+          product: prod,
+          offer,
+          state,
+          driveStartNum: start,
+          adsCount: count,
+          multiLangMode
+        });
+        const items = (m.groups || []).map(g => ({
+          num: g.num,
+          name: g.name,
+          type: g.type === 'video' ? 'multi-vid' : 'multi-img',
+          isPair: false
+        }));
+        return sendJson(res, 200, {
+          ok: true,
+          reason: m.reason,
+          activeLangs: m.activeLangs || [],
+          skippedNoLocale: m.skippedNoLocale || [],
+          totalAvailable: items.length,
+          selectedCount: items.length,
+          pairedCount: 0,
+          videoCount: items.filter(x => x.type === 'multi-vid').length,
+          singleCount: items.filter(x => x.type !== 'multi-vid').length,
+          items
+        });
+      }
 
       if (!offer || !lang) {
         return sendJson(res, 200, {
@@ -1816,6 +2083,10 @@ const server = http.createServer(async (req, res) => {
         (editId && l.id === editId) || l.name.toLowerCase() === name.toLowerCase()
       );
 
+      const languages = body.languages !== undefined
+        ? normalizeLangListInput(body.languages)
+        : (idx >= 0 && Array.isArray(st.locations[idx].languages) ? st.locations[idx].languages : []);
+
       const entry = {
         id: idx >= 0 ? st.locations[idx].id : `${makeLocationSlug(name)}_${Date.now().toString(36)}`,
         name,
@@ -1823,6 +2094,7 @@ const server = http.createServer(async (req, res) => {
         placesText,
         radiusKm,
         geoItems,
+        languages,
         // Places/pin codes to EXCLUDE whenever this location is used (picked from Meta search, so keys are verified)
         excludeGeoItems: (Array.isArray(body.excludeGeoItems) ? body.excludeGeoItems : (idx >= 0 ? (st.locations[idx].excludeGeoItems || []) : []))
           .filter(g => g && g.key)
@@ -1842,7 +2114,29 @@ const server = http.createServer(async (req, res) => {
         location: entry,
         locations: st.locations,
         states: st.locations.map(l => l.name),
+        stateAllowedLangs: getEffectiveStateLangMap(),
         verification: { verified: true, count: verified.verifiedCount, summary: verified.summary }
+      });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/locations/languages') {
+      const body = await readJsonBody(req);
+      const st = loadStore();
+      st.locations = Array.isArray(st.locations) ? st.locations : [];
+      const id = String(body.id || '').trim();
+      const name = String(body.name || '').trim().toLowerCase();
+      const idx = st.locations.findIndex(l =>
+        (id && l.id === id) || (name && String(l.name || '').trim().toLowerCase() === name)
+      );
+      if (idx < 0) return sendJson(res, 404, { ok: false, error: 'Location not found.' });
+      st.locations[idx].languages = normalizeLangListInput(body.languages);
+      st.locations[idx].updatedAt = new Date().toISOString();
+      saveStore(st);
+      return sendJson(res, 200, {
+        ok: true,
+        location: st.locations[idx],
+        locations: st.locations,
+        stateAllowedLangs: getEffectiveStateLangMap()
       });
     }
 
@@ -1897,7 +2191,12 @@ const server = http.createServer(async (req, res) => {
       });
       saveStore(st);
       clearGeoCache();
-      return sendJson(res, 200, { ok: true, locations: st.locations, states: st.locations.map(l => l.name) });
+      return sendJson(res, 200, {
+        ok: true,
+        locations: st.locations,
+        states: st.locations.map(l => l.name),
+        stateAllowedLangs: getEffectiveStateLangMap()
+      });
     }
 
     if (req.method === 'PUT' && pathname === '/api/ig-presets') {
@@ -1929,6 +2228,160 @@ const server = http.createServer(async (req, res) => {
         saveStore(st);
       }
       return sendJson(res, 200, { ok: true, adCopies: st.adCopies });
+    }
+
+    // ── BASE AD SET GROUPS (SAVED REUSABLE AD SET STACKS BY STATE) ──
+    if (req.method === 'GET' && pathname === '/api/base-groups') {
+      const st = loadStore();
+      return sendJson(res, 200, { ok: true, baseGroups: st.baseGroups || [] });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/base-groups') {
+      const body = await readJsonBody(req);
+      const st = loadStore();
+      st.baseGroups = Array.isArray(st.baseGroups) ? st.baseGroups : [];
+      const name = String(body.name || '').trim();
+      if (!name) return sendJson(res, 400, { ok: false, error: 'Base Group name is required.' });
+      const product = String(body.product || 'AT').trim().toUpperCase() === 'MT' ? 'MT' : 'AT';
+      const state = String(body.state || 'PAN India').trim();
+      const rawAdsets = Array.isArray(body.adsets) ? body.adsets : [];
+      const adsets = rawAdsets.map(a => normalizeBaseGroupAdSet(a, product)).filter(a => a.offer);
+      if (!adsets.length) return sendJson(res, 400, { ok: false, error: 'Add at least 1 valid Ad Set with a Root folder.' });
+
+      const editId = body.id ? String(body.id).trim() : '';
+      const idx = st.baseGroups.findIndex(g => (editId && g.id === editId) || g.name.toLowerCase() === name.toLowerCase());
+      const nowIso = new Date().toISOString();
+      const entry = {
+        id: idx >= 0 ? st.baseGroups[idx].id : `bg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        name,
+        state,
+        product,
+        notes: String(body.notes || '').trim(),
+        adsets,
+        createdBy: idx >= 0 ? (st.baseGroups[idx].createdBy || session.displayName) : session.displayName,
+        createdAt: idx >= 0 ? (st.baseGroups[idx].createdAt || nowIso) : nowIso,
+        updatedAt: nowIso
+      };
+      if (idx >= 0) st.baseGroups[idx] = entry;
+      else st.baseGroups.unshift(entry);
+      saveStore(st);
+      return sendJson(res, 200, { ok: true, baseGroup: entry, baseGroups: st.baseGroups });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/base-groups/delete') {
+      const body = await readJsonBody(req);
+      const st = loadStore();
+      const id = String(body.id || '').trim();
+      st.baseGroups = (st.baseGroups || []).filter(g => g && g.id !== id);
+      saveStore(st);
+      return sendJson(res, 200, { ok: true, baseGroups: st.baseGroups });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/base-groups/import-csv') {
+      const body = await readJsonBody(req);
+      const st = loadStore();
+      const rawText = String(body.text || '').trim();
+      if (!rawText) return sendJson(res, 400, { ok: false, error: 'Paste CSV / spreadsheet table rows first.' });
+      const [atOffers, mtOffers] = await Promise.all([
+        getRootsForProduct('AT', true).catch(() => []),
+        getRootsForProduct('MT', true).catch(() => [])
+      ]);
+      const rows = parseTabularText(rawText);
+      const parsedGroups = rowsToBaseGroups(rows, {
+        defaultState: String(body.defaultState || '').trim(),
+        defaultProduct: String(body.defaultProduct || 'AT').trim(),
+        defaultGroupName: String(body.defaultGroupName || '').trim(),
+        offersByProduct: { AT: atOffers, MT: mtOffers }
+      });
+      if (!parsedGroups.length) {
+        return sendJson(res, 400, { ok: false, error: 'No valid Ad Set rows found. Include columns like Group Name, State, Product, Root, Language.' });
+      }
+      if (body.dryRun) {
+        return sendJson(res, 200, { ok: true, dryRun: true, previewGroups: parsedGroups });
+      }
+      st.baseGroups = Array.isArray(st.baseGroups) ? st.baseGroups : [];
+      const nowIso = new Date().toISOString();
+      let savedCount = 0;
+      for (const pg of parsedGroups) {
+        const idx = st.baseGroups.findIndex(g => g.name.toLowerCase() === pg.name.toLowerCase());
+        const entry = {
+          id: idx >= 0 ? st.baseGroups[idx].id : `bg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+          ...pg,
+          createdBy: idx >= 0 ? (st.baseGroups[idx].createdBy || session.displayName) : session.displayName,
+          createdAt: idx >= 0 ? (st.baseGroups[idx].createdAt || nowIso) : nowIso,
+          updatedAt: nowIso
+        };
+        if (idx >= 0) st.baseGroups[idx] = entry;
+        else st.baseGroups.unshift(entry);
+        savedCount++;
+      }
+      saveStore(st);
+      return sendJson(res, 200, { ok: true, savedCount, baseGroups: st.baseGroups });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/base-groups/import-sheet') {
+      const body = await readJsonBody(req);
+      const urlOrId = String(body.url || body.spreadsheetId || '').trim();
+      const idMatch = urlOrId.match(/\/spreadsheets\/d\/([A-Za-z0-9_-]{10,80})/) || urlOrId.match(/^([A-Za-z0-9_-]{10,80})$/);
+      if (!idMatch) return sendJson(res, 400, { ok: false, error: 'Provide a valid Google Sheet URL or Spreadsheet ID.' });
+      const spreadsheetId = idMatch[1];
+      const gidMatch = urlOrId.match(/[?&#]gid=(\d+)/);
+      const wantGid = body.gid !== undefined ? String(body.gid) : (gidMatch ? gidMatch[1] : '');
+
+      try {
+        const meta = await runGsheetsCli(['readonly', 'list-sheets', spreadsheetId, '--json']);
+        const sheets = Array.isArray(meta.sheets) ? meta.sheets : (Array.isArray(meta) ? meta : []);
+        const wantAllTemplates = !!body.allTemplates;
+        const targetSheet = (wantAllTemplates && sheets.find(s => /^templates$/i.test(String(s.title || '').trim())))
+          || (wantGid && sheets.find(s => String(s.sheetId) === wantGid || String(s.id) === wantGid))
+          || sheets.find(s => /^templates$/i.test(String(s.title || '').trim()))
+          || sheets[0]
+          || { title: 'Sheet1' };
+        const tabTitle = String(targetSheet.title || 'Sheet1').replace(/'/g, '');
+        const sheetData = await runGsheetsCli(['readonly', 'read', spreadsheetId, `${tabTitle}!A1:Z2000`, '--json']);
+        const values = Array.isArray(sheetData.values) ? sheetData.values : (Array.isArray(sheetData) ? sheetData : []);
+        const [atOffers, mtOffers] = await Promise.all([
+          getRootsForProduct('AT', true).catch(() => []),
+          getRootsForProduct('MT', true).catch(() => [])
+        ]);
+        const parsedGroups = rowsToBaseGroups(values, {
+          defaultState: String(body.defaultState || '').trim(),
+          defaultProduct: String(body.defaultProduct || 'AT').trim(),
+          defaultGroupName: String(body.defaultGroupName || '').trim(),
+          sheetTabTitle: /^templates$/i.test(tabTitle) ? '' : tabTitle,
+          offersByProduct: { AT: atOffers, MT: mtOffers }
+        });
+        if (!parsedGroups.length) {
+          return sendJson(res, 400, { ok: false, error: `Read ${values.length} rows from "${tabTitle}" but could not detect Ad Set columns (Root/State/Language).` });
+        }
+        const st = loadStore();
+        st.baseGroups = Array.isArray(st.baseGroups) ? st.baseGroups : [];
+        const nowIso = new Date().toISOString();
+        for (const pg of parsedGroups) {
+          const idx = st.baseGroups.findIndex(g => g.name.toLowerCase() === pg.name.toLowerCase());
+          const entry = {
+            id: idx >= 0 ? st.baseGroups[idx].id : `bg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+            ...pg,
+            createdBy: idx >= 0 ? (st.baseGroups[idx].createdBy || session.displayName) : session.displayName,
+            createdAt: idx >= 0 ? (st.baseGroups[idx].createdAt || nowIso) : nowIso,
+            updatedAt: nowIso
+          };
+          if (idx >= 0) st.baseGroups[idx] = entry;
+          else st.baseGroups.unshift(entry);
+        }
+        saveStore(st);
+        return sendJson(res, 200, { ok: true, sheetTitle: tabTitle, savedCount: parsedGroups.length, baseGroups: st.baseGroups });
+      } catch (err) {
+        const msg = String(err.message || err);
+        const needsAuth = /not signed in|authentication|auth|token|login/i.test(msg);
+        return sendJson(res, needsAuth ? 401 : 400, {
+          ok: false,
+          needsAuth,
+          error: needsAuth
+            ? 'Google Sheets plugin is not signed in yet. Sign in to Google Sheets in Antigravity Plugins Manager, OR copy-paste the sheet rows into the "Paste Sheet Rows / CSV" box below (works immediately).'
+            : msg
+        });
+      }
     }
 
     // ── ON-DEMAND ACCOUNT BALANCES (MANUAL FETCH ONLY — NEVER CALLED ON PAGE REFRESH) ──
