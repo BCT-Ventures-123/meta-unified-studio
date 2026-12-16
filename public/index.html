@@ -179,8 +179,31 @@
             </button>
           </nav>
 
-          <!-- RIGHT CONTROLS: THEME + ACTIVITY LOGS + SETTINGS + USER/ADMIN LOCK -->
+          <!-- RIGHT CONTROLS: BALANCE + THEME + ACTIVITY LOGS + SETTINGS + USER/ADMIN LOCK -->
           <div class="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+            <div class="relative inline-block" id="walletCornerWrap">
+              <button type="button" onclick="toggleBalancePopover(event)" id="btnBalanceCorner" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 transition" title="Check Meta Ad Account Balance (Manual check only — never auto-fetches on page refresh)">
+                <i data-lucide="wallet" class="w-3.5 h-3.5"></i>
+                <span class="hidden sm:inline">Balance</span>
+              </button>
+              <div id="balancePopover" onclick="event.stopPropagation()" class="hidden fixed sm:absolute right-2 sm:right-0 top-14 sm:top-full sm:mt-2 w-[92vw] sm:w-[430px] max-h-[82vh] overflow-y-auto thin-scroll rounded-2xl border border-slate-200 bg-white shadow-2xl p-3.5 text-xs z-50 space-y-2.5">
+                <div class="flex items-center justify-between gap-2 border-b border-slate-200 pb-2">
+                  <div>
+                    <h4 class="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                      <i data-lucide="wallet" class="w-3.5 h-3.5 text-emerald-600"></i>
+                      <span>Meta Account Balances</span>
+                    </h4>
+                    <p id="balanceLastChecked" class="text-[10px] text-slate-500">Manual check only (does not auto-fetch on refresh)</p>
+                  </div>
+                  <div class="flex items-center gap-1">
+                    <button type="button" id="btnFetchAllBalances" onclick="fetchAccountBalances('ALL')" class="px-2.5 py-1 rounded-lg bg-[#1877F2] hover:bg-[#166FE5] text-white font-bold text-[11px] transition">↻ Check All</button>
+                    <button type="button" onclick="closeBalancePopover()" class="px-1.5 py-1 rounded-lg hover:bg-slate-100 text-slate-500 font-bold" title="Close">✕</button>
+                  </div>
+                </div>
+                <div id="balanceSummaryBar" class="hidden rounded-xl bg-slate-50 border border-slate-200 px-2.5 py-1.5 text-[11px] flex items-center justify-between"></div>
+                <div id="balanceAccountsList" class="space-y-1.5"></div>
+              </div>
+            </div>
             <button onclick="toggleThemeMode()" id="btnThemeToggle" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 transition" title="Toggle Dark / Light Mode">
               <span id="themeToggleIcon">🌙</span>
               <span class="hidden sm:inline" id="themeToggleText">Dark</span>

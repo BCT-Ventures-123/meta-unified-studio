@@ -88,7 +88,8 @@ const STATE = {
   pickTopAdsCtx: null,
   topDeployCtx: null,
   cachedTopAdsAll: [],
-  geoCleanupRows: []
+  geoCleanupRows: [],
+  acctBalances: { fetchedAt: 0, loading: false, loadingAcct: '', byName: {} }
 };
 
 function getSearchTokens(rawQuery) {
@@ -8907,4 +8908,139 @@ async function confirmTopAdsDeployExecution() {
         ? `Filling open active slots up to Target ${maxAds} across ${targets.length} existing Ad Set(s) (skipping duplicates)...`
         : `Pushing up to ${maxAds} Top Ad(s) into ${targets.length} selected Ad Set(s) (skipping duplicates)...`));
   } catch (e) { showErrorBanner(e.message); }
+}
+
+// ── UPPER-RIGHT ACCOUNT BALANCE WIDGET (MANUAL FETCH ONLY) ─────────────────────
+function formatBalanceInr(n) {
+  if (n === null || n === undefined || isNaN(Number(n))) return '—';
+  return '₹' + Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function closeBalancePopover() {
+  document.getElementById('balancePopover')?.classList.add('hidden');
+}
+
+function toggleBalancePopover(ev) {
+  if (ev) ev.stopPropagation();
+  const pop = document.getElementById('balancePopover');
+  if (!pop) return;
+  const opening = pop.classList.contains('hidden');
+  pop.classList.toggle('hidden', !opening);
+  if (opening) renderBalancePopover();
+}
+
+document.addEventListener('click', (e) => {
+  const wrap = document.getElementById('walletCornerWrap');
+  const pop = document.getElementById('balancePopover');
+  if (pop && !pop.classList.contains('hidden') && wrap && !wrap.contains(e.target)) {
+    pop.classList.add('hidden');
+  }
+});
+
+function renderBalancePopover() {
+  const listEl = document.getElementById('balanceAccountsList');
+  const sumEl = document.getElementById('balanceSummaryBar');
+  const tsEl = document.getElementById('balanceLastChecked');
+  if (!listEl) return;
+
+  const balState = STATE.acctBalances || { fetchedAt: 0, loading: false, loadingAcct: '', byName: {} };
+  const accts = Array.isArray(STATE.accounts) && STATE.accounts.length
+    ? STATE.accounts
+    : Object.keys(balState.byName).map(name => ({ name }));
+
+  if (tsEl) {
+    tsEl.textContent = balState.fetchedAt
+      ? `Last checked: ${new Date(balState.fetchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })} · Manual only`
+      : 'Manual check only — click Check All or Check per account';
+  }
+
+  let totalPrepay = 0;
+  let prepayChecked = 0;
+  for (const a of accts) {
+    const rec = balState.byName[String(a.name || '').toUpperCase()];
+    if (rec && rec.isPrepay && rec.availableRs !== null) {
+      totalPrepay += Number(rec.availableRs || 0);
+      prepayChecked++;
+    }
+  }
+  if (sumEl) {
+    if (prepayChecked > 0) {
+      sumEl.classList.remove('hidden');
+      sumEl.innerHTML = `<span class="font-semibold text-slate-600">Total Prepaid (${prepayChecked} acct${prepayChecked === 1 ? '' : 's'}):</span><span class="font-bold text-emerald-700">${formatBalanceInr(totalPrepay)}</span>`;
+    } else {
+      sumEl.classList.add('hidden');
+    }
+  }
+
+  const allBtn = document.getElementById('btnFetchAllBalances');
+  if (allBtn) {
+    allBtn.disabled = !!balState.loading;
+    allBtn.textContent = balState.loading ? 'Checking...' : '↻ Check All';
+  }
+
+  listEl.innerHTML = accts.map(a => {
+    const name = String(a.name || '').toUpperCase();
+    const rec = balState.byName[name];
+    const isBusy = balState.loading || balState.loadingAcct === name;
+
+    let bodyHtml = '<span class="text-[11px] text-slate-400">Not checked yet</span>';
+    if (rec) {
+      if (rec.error) {
+        bodyHtml = `<span class="text-[11px] text-rose-600 font-semibold break-all">${esc(rec.error)}</span>`;
+      } else if (rec.isPrepay && rec.availableRs !== null) {
+        const low = rec.availableRs < 15000;
+        const tone = low ? 'text-rose-700 bg-rose-50 border-rose-200' : 'text-emerald-700 bg-emerald-50 border-emerald-200';
+        bodyHtml = `
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="px-2 py-0.5 rounded-lg border font-bold text-[12px] ${tone}">${formatBalanceInr(rec.availableRs)}</span>
+            ${rec.currentDueRs > 0 ? `<span class="text-[10px] text-slate-500">Due: ${formatBalanceInr(rec.currentDueRs)}</span>` : ''}
+            ${rec.couponDisplay ? `<span class="text-[10px] text-indigo-700 font-semibold">Coupon: ${esc(rec.couponDisplay)}</span>` : ''}
+          </div>`;
+      } else {
+        bodyHtml = `
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="px-2 py-0.5 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 font-bold text-[11px]">${esc(rec.displayString || 'Postpaid / Monthly')}</span>
+            ${rec.currentDueRs > 0 ? `<span class="text-[11px] font-semibold text-slate-700">Billed/Due: ${formatBalanceInr(rec.currentDueRs)}</span>` : ''}
+            ${rec.couponDisplay ? `<span class="text-[10px] text-indigo-700 font-semibold">Coupon: ${esc(rec.couponDisplay)}</span>` : ''}
+          </div>`;
+      }
+    }
+
+    const stDot = rec && !rec.error
+      ? (rec.accountStatus === 1 ? '<span class="w-1.5 h-1.5 rounded-full bg-emerald-500 inline-block"></span>' : '<span class="w-1.5 h-1.5 rounded-full bg-rose-500 inline-block" title="Account Status ' + rec.accountStatus + '"></span>')
+      : '';
+
+    return `
+      <div class="rounded-xl border border-slate-200 bg-slate-50/70 px-2.5 py-2 flex items-center justify-between gap-2">
+        <div class="min-w-0 flex-1 space-y-0.5">
+          <div class="flex items-center gap-1.5">
+            ${stDot}
+            <span class="font-bold text-slate-900">${esc(name)}</span>
+            ${rec && rec.adAccountName ? `<span class="text-[10px] text-slate-500 truncate">${esc(rec.adAccountName)}</span>` : ''}
+          </div>
+          <div>${bodyHtml}</div>
+        </div>
+        <button type="button" ${isBusy ? 'disabled' : ''} onclick="fetchAccountBalances('${esc(name)}')" class="shrink-0 px-2 py-1 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-[11px] font-semibold text-slate-700 disabled:opacity-50">${balState.loadingAcct === name ? '...' : (rec ? '↻' : 'Check')}</button>
+      </div>`;
+  }).join('') || '<p class="text-center text-slate-400 py-4">No accounts configured.</p>';
+}
+
+async function fetchAccountBalances(target = 'ALL') {
+  const tgt = String(target || 'ALL').toUpperCase();
+  if (tgt === 'ALL') STATE.acctBalances.loading = true;
+  else STATE.acctBalances.loadingAcct = tgt;
+  renderBalancePopover();
+  try {
+    const res = await api(`/api/accounts/balances?account=${encodeURIComponent(tgt)}`);
+    for (const row of (res && res.accounts) || []) {
+      if (row && row.name) STATE.acctBalances.byName[String(row.name).toUpperCase()] = row;
+    }
+    STATE.acctBalances.fetchedAt = (res && res.fetchedAt) || Date.now();
+  } catch (e) {
+    showErrorBanner(e.message || 'Failed to fetch account balance');
+  } finally {
+    STATE.acctBalances.loading = false;
+    STATE.acctBalances.loadingAcct = '';
+    renderBalancePopover();
+  }
 }

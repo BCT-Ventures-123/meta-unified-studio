@@ -1931,6 +1931,78 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, adCopies: st.adCopies });
     }
 
+    // ── ON-DEMAND ACCOUNT BALANCES (MANUAL FETCH ONLY — NEVER CALLED ON PAGE REFRESH) ──
+    if (req.method === 'GET' && pathname === '/api/accounts/balances') {
+      const st = loadStore();
+      const single = String(reqUrl.searchParams.get('account') || 'ALL').trim().toUpperCase();
+      const order = ['MA1', 'MA2', 'MA3', 'MA4', 'FA1', 'FA2', 'FA3', 'FA5'];
+      let accts = Object.values(st.accounts || {}).filter(a => a && a.token && a.id);
+      if (single && single !== 'ALL') {
+        accts = accts.filter(a => String(a.name || '').toUpperCase() === single);
+      }
+      accts.sort((a, b) => {
+        const ia = order.indexOf(String(a.name || '').toUpperCase());
+        const ib = order.indexOf(String(b.name || '').toUpperCase());
+        return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+      });
+
+      const fields = encodeURIComponent('name,currency,balance,amount_spent,spend_cap,account_status,is_prepay_account,funding_source_details{display_string,coupon}');
+      const results = await mapAccountsBounded(accts, async acct => {
+        try {
+          const r = await metaRequest(`/${acct.id}?fields=${fields}`, 'GET', null, acct.token, 1, {
+            accountName: acct.name,
+            failFastOnCooldown: true
+          });
+          if (!r || r.error) throw new Error(parseMetaError(r || { error: { message: 'Failed to load balance' } }));
+          const disp = (r.funding_source_details && r.funding_source_details.display_string) ? String(r.funding_source_details.display_string) : '';
+          let availableRs = null;
+          if (r.is_prepay_account && disp) {
+            const m = disp.match(/([\d,]+(?:\.\d+)?)/);
+            if (m) availableRs = Math.round(parseFloat(m[1].replace(/,/g, '')) * 100) / 100;
+          }
+          const currentDueRs = Math.round((parseFloat(r.balance || 0) / 100) * 100) / 100;
+          const amountSpentRs = Math.round((parseFloat(r.amount_spent || 0) / 100) * 100) / 100;
+          const spendCapRs = Math.round((parseFloat(r.spend_cap || 0) / 100) * 100) / 100;
+          const couponDisplay = (r.funding_source_details && r.funding_source_details.coupon && r.funding_source_details.coupon.display_amount)
+            ? String(r.funding_source_details.coupon.display_amount)
+            : '';
+          return {
+            name: acct.name,
+            adAccountName: r.name || acct.name,
+            currency: r.currency || 'INR',
+            accountStatus: r.account_status || 1,
+            isPrepay: !!r.is_prepay_account,
+            displayString: disp,
+            availableRs,
+            currentDueRs,
+            amountSpentRs,
+            spendCapRs,
+            couponDisplay,
+            checkedAt: Date.now(),
+            error: ''
+          };
+        } catch (e) {
+          return {
+            name: acct.name,
+            adAccountName: acct.name,
+            currency: 'INR',
+            accountStatus: 0,
+            isPrepay: false,
+            displayString: '',
+            availableRs: null,
+            currentDueRs: null,
+            amountSpentRs: null,
+            spendCapRs: null,
+            couponDisplay: '',
+            checkedAt: Date.now(),
+            error: e.message || String(e)
+          };
+        }
+      }, 4);
+
+      return sendJson(res, 200, { ok: true, fetchedAt: Date.now(), accounts: results });
+    }
+
     // ── VALIDATE / LAUNCH / PER-JOB STOP ──
     if (req.method === 'POST' && pathname === '/api/validate') {
       const body = await readJsonBody(req);
