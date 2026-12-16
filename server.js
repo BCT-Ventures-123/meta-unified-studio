@@ -658,11 +658,12 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
   try {
     broadcast('progress', { jobId, owner: session.username, pct: 10, label: `${resumeMode ? 'Resuming' : 'Starting'} ${list.length} campaign(s) · ${effectiveTotalAdsets} Ad Set(s) [${launchStatus}]...` });
 
-    // Paced Account Queue (MA1 -> MA2 -> ... -> FA5) so large multi-campaign/ad-set batches complete in one go without Meta burst throttling or UI buffer stalls
+    // Smart Parallel Account Queue: 2 unblocked accounts simultaneously (skipping any locked/cooldown account first and returning cleanly when unlocked)
     await runAccountQueue({
       accts: targetAccts,
       itemsByAcct: byAcct,
       jobId,
+      concurrency: 2,
       lockInfo: (acct, n) => ({ holder: session.displayName, task: resumeMode ? 'Resuming' : 'Launching', detail: `${n} campaign(s)` }),
       shouldStop,
       say: msg => broadcast('log', { jobId, owner: session.username, type: 'info', msg }),
@@ -901,13 +902,13 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
               result: { ok: false, partial: true, campaignId: targetCampId, campaignName: campSpec.campName, adsManagerUrl, totalAds, adsets: createdAdsets.map(({ _raw, ...rest }) => rest) }
             });
 
-            // Launch remaining valid Ad Sets sequentially (1 at a time) inside this campaign to eliminate Meta burst rate limits & SSE buffering
+            // Launch remaining valid Ad Sets in parallel (2 at a time) inside each campaign
             let stoppedMidway = false;
             const pendingSlots = validEntries
               .map((entry, slot) => ({ entry, slot }))
               .filter(({ entry }) => !doneByAIdx.has(entry.aIdx));
 
-            await runBoundedPool(pendingSlots, 1, async ({ entry, slot }) => {
+            await runBoundedPool(pendingSlots, 2, async ({ entry, slot }) => {
               if (shouldStop()) {
                 stoppedMidway = true;
                 return;
@@ -1208,13 +1209,14 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
               result: resultObj
             });
 
-            st.launchHistory.push({
+            const histSt = loadStore();
+            histSt.launchHistory.push({
               ...resultObj,
               accountName: acctName,
               launchedBy: session.displayName,
               launchedAt: new Date().toISOString()
             });
-            saveStore(st);
+            saveStore(histSt);
             appendLaunchLog({
               account: acctName,
               campaignName: campSpec.campName,
@@ -1283,11 +1285,7 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
           }
         };
 
-        for (const item of acctItems) {
-          if (shouldStop() || (ctx.shouldPark && ctx.shouldPark())) break;
-          const r = await launchOne(item);
-          if (r && r.parked) break;
-        }
+        await runBoundedPool(acctItems, 2, launchOne);
 
         // Auto-retry campaigns that failed for a temporary reason (non-cooldown transient errors)
         for (let round = 1; round <= LAUNCH_MAX_RETRY_ROUNDS && !shouldStop() && !(ctx.shouldPark && ctx.shouldPark()); round++) {
@@ -1316,11 +1314,7 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
             }
             completedCamps = Math.max(0, completedCamps - 1);
           }
-          for (const it of retryItems) {
-            if (shouldStop() || (ctx.shouldPark && ctx.shouldPark())) break;
-            const rr = await launchOne(it);
-            if (rr && rr.parked) break;
-          }
+          await runBoundedPool(retryItems, 2, launchOne);
         }
       } catch (acctErr) {
         if (ctx.parkOnLimitError && ctx.parkOnLimitError(acctErr)) return;
@@ -1951,7 +1945,7 @@ const server = http.createServer(async (req, res) => {
       if (!items.length) return sendJson(res, 400, { ok: false, error: 'No campaigns selected to launch.' });
 
       const acctList = Array.from(new Set(items.map(x => String(x.accountName || '').toUpperCase()).filter(Boolean)));
-      const preflight = preFlightCheckAccounts(acctList, items.length * 8);
+      const preflight = preFlightCheckAccounts(acctList, items.length * 8, { allowBusyQueue: true });
       if (!preflight.ok && !body.ignoreWarnings) {
         return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
       }
@@ -1980,7 +1974,7 @@ const server = http.createServer(async (req, res) => {
 
       const launchStatus = body.launchStatus || (items[0].launchCheckpoint && items[0].launchCheckpoint.launchStatus) || 'ACTIVE';
       const acctList = Array.from(new Set(items.map(x => String(x.accountName || '').toUpperCase()).filter(Boolean)));
-      const preflight = preFlightCheckAccounts(acctList, items.length * 4);
+      const preflight = preFlightCheckAccounts(acctList, items.length * 4, { allowBusyQueue: true });
       if (!preflight.ok && !body.ignoreWarnings) {
         return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
       }
@@ -2200,7 +2194,7 @@ const server = http.createServer(async (req, res) => {
       const items = Array.isArray(body.items) ? body.items : [];
       if (!items.length) return sendJson(res, 400, { ok: false, error: 'No items selected to push.' });
       const accts = Array.from(new Set(items.map(i => i.account)));
-      const preflight = preFlightCheckAccounts(accts, items.length);
+      const preflight = preFlightCheckAccounts(accts, items.length, { allowBusyQueue: true });
       if (!preflight.ok) {
         return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
       }
@@ -2252,7 +2246,7 @@ const server = http.createServer(async (req, res) => {
       if (!campaigns.length) return sendJson(res, 400, { ok: false, error: 'Select at least one campaign.' });
       if (!targetAccounts.length) return sendJson(res, 400, { ok: false, error: 'Select at least one target account.' });
 
-      const preflight = preFlightCheckAccounts(targetAccounts, campaigns.length * 8);
+      const preflight = preFlightCheckAccounts(targetAccounts, campaigns.length * 8, { allowBusyQueue: true });
       if (!preflight.ok) return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
 
       const job = registerJob({ owner: session.username, task: 'Panel Duplicate Batch', accounts: targetAccounts });
@@ -2309,7 +2303,7 @@ const server = http.createServer(async (req, res) => {
       if (!adsets.length) return sendJson(res, 400, { ok: false, error: 'Configure at least one Ad Set row.' });
 
       const accts = Array.from(new Set(targets.map(t => String(t.account || t.accountName || '').toUpperCase()).filter(Boolean)));
-      const preflight = preFlightCheckAccounts(accts, targets.length * adsets.length * 6);
+      const preflight = preFlightCheckAccounts(accts, targets.length * adsets.length * 6, { allowBusyQueue: true });
       if (!preflight.ok) return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
 
       const job = registerJob({ owner: session.username, task: 'Ad Set Launch', accounts: accts });
@@ -2381,7 +2375,7 @@ const server = http.createServer(async (req, res) => {
       if (!targets.length) return sendJson(res, 400, { ok: false, error: 'Select at least one target ad set or campaign.' });
 
       const accts = Array.from(new Set(targets.map(t => String(t.account || '').toUpperCase()).filter(Boolean)));
-      const preflight = preFlightCheckAccounts(accts, targets.length * sourceAds.length * 2);
+      const preflight = preFlightCheckAccounts(accts, targets.length * sourceAds.length * 2, { allowBusyQueue: true });
       if (!preflight.ok) return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
 
       const job = registerJob({ owner: session.username, task: 'Top Ads Launch', accounts: accts });
@@ -2418,7 +2412,7 @@ const server = http.createServer(async (req, res) => {
       if (!targetCampaigns.length) return sendJson(res, 400, { ok: false, error: 'Select at least one Target Campaign.' });
 
       const accts = Array.from(new Set(targetCampaigns.map(c => String(c.account || '').toUpperCase()).filter(Boolean)));
-      const preflight = preFlightCheckAccounts(accts, targetCampaigns.length * sourceAdSets.length * 4);
+      const preflight = preFlightCheckAccounts(accts, targetCampaigns.length * sourceAdSets.length * 4, { allowBusyQueue: true });
       if (!preflight.ok) return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
 
       const job = registerJob({ owner: session.username, task: 'Top Ad Sets Push', accounts: accts });
@@ -2510,7 +2504,7 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { ok: false, error: 'All Analyzer Relaunch items are already complete.' });
       }
       const accts = Array.from(new Set(remaining.map(i => i.account).filter(Boolean)));
-      const preflight = preFlightCheckAccounts(accts, remaining.length * 6);
+      const preflight = preFlightCheckAccounts(accts, remaining.length * 6, { allowBusyQueue: true });
       if (!preflight.ok) return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
 
       const job = registerJob({ owner: session.username, task: 'Resume Analyzer Relaunch', accounts: accts });
@@ -2535,7 +2529,7 @@ const server = http.createServer(async (req, res) => {
       const items = (Array.isArray(body.items) ? body.items : []).filter(i => i.action && i.action !== 'Keep');
       if (!items.length) return sendJson(res, 400, { ok: false, error: 'No Relaunch / New Root / Stop actions selected.' });
       const accts = Array.from(new Set(items.map(i => i.account)));
-      const preflight = preFlightCheckAccounts(accts, items.length * 6);
+      const preflight = preFlightCheckAccounts(accts, items.length * 6, { allowBusyQueue: true });
       if (!preflight.ok) return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
 
       const job = registerJob({ owner: session.username, task: 'Analyzer Apply', accounts: accts });
@@ -2569,7 +2563,7 @@ const server = http.createServer(async (req, res) => {
       const items = Array.isArray(body.items) ? body.items : [];
       if (!items.length) return sendJson(res, 400, { ok: false, error: 'No ad sets selected to push creatives.' });
       const accts = Array.from(new Set(items.map(i => i.account)));
-      const preflight = preFlightCheckAccounts(accts, items.length * 8);
+      const preflight = preFlightCheckAccounts(accts, items.length * 8, { allowBusyQueue: true });
       if (!preflight.ok) return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
 
       const job = registerJob({ owner: session.username, task: 'Ad Pusher', accounts: accts });
@@ -2718,7 +2712,7 @@ const server = http.createServer(async (req, res) => {
       const items = Array.isArray(body.items) ? body.items : [];
       if (!items.length) return sendJson(res, 400, { ok: false, error: 'Select at least one ad set to turn OFF.' });
       const accts = Array.from(new Set(items.map(i => String(i.account || '').toUpperCase()).filter(Boolean)));
-      const preflight = preFlightCheckAccounts(accts, items.length * 2);
+      const preflight = preFlightCheckAccounts(accts, items.length * 2, { allowBusyQueue: true });
       if (!preflight.ok) return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
       const job = registerJob({ owner: session.username, task: 'Geo Cleanup', accounts: accts });
       try {
