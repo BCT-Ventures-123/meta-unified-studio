@@ -127,8 +127,8 @@
     <header class="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200 shadow-sm">
       <div class="max-w-[1520px] mx-auto px-4 sm:px-6 py-2.5 space-y-2.5">
 
-        <!-- ROW 1: BRAND + 4 MODE PILLS + USER & SETTINGS -->
-        <div class="flex flex-wrap items-center justify-between gap-3">
+        <!-- ROW 1: BRAND + UPPER-RIGHT CONTROLS (BALANCE, DARK, LOGS, SETTINGS, USER, STOP) -->
+        <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex items-center gap-3">
             <div class="w-9 h-9 rounded-xl bg-[#1877F2] text-white flex items-center justify-center shadow-sm shrink-0">
               <i data-lucide="zap" class="w-5 h-5"></i>
@@ -141,69 +141,8 @@
             </div>
           </div>
 
-          <!-- 4 CLEAR MODE PILLS -->
-          <nav class="mode-nav-scroll flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200 flex-wrap">
-            <button onclick="switchMode('launch')" id="modeBtn-launch" class="mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition">
-              <i data-lucide="rocket" class="w-3.5 h-3.5 text-[#1877F2]"></i>
-              <span>Launch</span>
-            </button>
-            <button onclick="switchMode('panel')" id="modeBtn-panel" class="mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition">
-              <i data-lucide="sliders-horizontal" class="w-3.5 h-3.5 text-indigo-600"></i>
-              <span>Panel Control</span>
-            </button>
-            <button onclick="switchMode('analyzer')" id="modeBtn-analyzer" class="mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition">
-              <i data-lucide="bar-chart-3" class="w-3.5 h-3.5 text-emerald-600"></i>
-              <span>Analyzer &amp; Pusher</span>
-            </button>
-            <button onclick="switchMode('topads')" id="modeBtn-topads" class="mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition">
-              <i data-lucide="trophy" class="w-3.5 h-3.5 text-rose-600"></i>
-              <span>Top Ads</span>
-            </button>
-            <button onclick="switchMode('rules')" id="modeBtn-rules" class="mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition">
-              <i data-lucide="shield-alert" class="w-3.5 h-3.5 text-amber-600"></i>
-              <span>Rules &amp; Auto-Pilot</span>
-              <span id="navRulesAutoDot" class="hidden w-2 h-2 rounded-full bg-emerald-500"></span>
-              <span id="navRulesBadge" class="hidden px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">0</span>
-            </button>
-            <button onclick="switchMode('tools')" id="modeBtn-tools" class="mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition">
-              <i data-lucide="wrench" class="w-3.5 h-3.5 text-slate-700"></i>
-              <span>Cleanup &amp; Tools</span>
-            </button>
-            <button onclick="switchMode('pin')" id="modeBtn-pin" class="mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition">
-              <i data-lucide="map-pin" class="w-3.5 h-3.5 text-slate-700"></i>
-              <span>Pin Campaigns <span class="text-[9px] font-bold text-amber-700">BETA</span></span>
-            </button>
-            <button onclick="switchMode('logs')" id="modeBtn-logs" class="mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition">
-              <i data-lucide="scroll-text" class="w-3.5 h-3.5 text-slate-700"></i>
-              <span>Logs</span>
-            </button>
-          </nav>
-
-          <!-- RIGHT CONTROLS: BALANCE + THEME + ACTIVITY LOGS + SETTINGS + USER/ADMIN LOCK -->
-          <div class="flex items-center gap-1.5 sm:gap-2 flex-wrap">
-            <div class="relative inline-block" id="walletCornerWrap">
-              <button type="button" onclick="toggleBalancePopover(event)" id="btnBalanceCorner" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 transition" title="Check Meta Ad Account Balance (Manual check only — never auto-fetches on page refresh)">
-                <i data-lucide="wallet" class="w-3.5 h-3.5"></i>
-                <span class="hidden sm:inline">Balance</span>
-              </button>
-              <div id="balancePopover" onclick="event.stopPropagation()" class="hidden fixed sm:absolute right-2 sm:right-0 top-14 sm:top-full sm:mt-2 w-[92vw] sm:w-[430px] max-h-[82vh] overflow-y-auto thin-scroll rounded-2xl border border-slate-200 bg-white shadow-2xl p-3.5 text-xs z-50 space-y-2.5">
-                <div class="flex items-center justify-between gap-2 border-b border-slate-200 pb-2">
-                  <div>
-                    <h4 class="text-xs font-bold text-slate-900 flex items-center gap-1.5">
-                      <i data-lucide="wallet" class="w-3.5 h-3.5 text-emerald-600"></i>
-                      <span>Meta Account Balances</span>
-                    </h4>
-                    <p id="balanceLastChecked" class="text-[10px] text-slate-500">Manual check only (does not auto-fetch on refresh)</p>
-                  </div>
-                  <div class="flex items-center gap-1">
-                    <button type="button" id="btnFetchAllBalances" onclick="fetchAccountBalances('ALL')" class="px-2.5 py-1 rounded-lg bg-[#1877F2] hover:bg-[#166FE5] text-white font-bold text-[11px] transition">↻ Check All</button>
-                    <button type="button" onclick="closeBalancePopover()" class="px-1.5 py-1 rounded-lg hover:bg-slate-100 text-slate-500 font-bold" title="Close">✕</button>
-                  </div>
-                </div>
-                <div id="balanceSummaryBar" class="hidden rounded-xl bg-slate-50 border border-slate-200 px-2.5 py-1.5 text-[11px] flex items-center justify-between"></div>
-                <div id="balanceAccountsList" class="space-y-1.5"></div>
-              </div>
-            </div>
+          <!-- TRUE UPPER-RIGHT CONTROLS: THEME + LOGS + SETTINGS + USER + STOP + BALANCE -->
+          <div class="flex items-center gap-1.5 sm:gap-2 flex-wrap ml-auto">
             <button onclick="toggleThemeMode()" id="btnThemeToggle" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 transition" title="Toggle Dark / Light Mode">
               <span id="themeToggleIcon">🌙</span>
               <span class="hidden sm:inline" id="themeToggleText">Dark</span>
@@ -227,8 +166,69 @@
             <button onclick="logoutUser()" class="p-1.5 rounded-xl text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition" title="Sign out">
               <i data-lucide="log-out" class="w-4 h-4"></i>
             </button>
+            <div class="relative inline-block" id="walletCornerWrap">
+              <button type="button" onclick="toggleBalancePopover(event)" id="btnBalanceCorner" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 transition" title="Check Meta Ad Account Balance (Manual check only — never auto-fetches on page refresh)">
+                <i data-lucide="wallet" class="w-3.5 h-3.5"></i>
+                <span class="hidden sm:inline">Balance</span>
+              </button>
+              <div id="balancePopover" onclick="event.stopPropagation()" class="hidden fixed right-3 sm:right-6 top-14 w-[94vw] sm:w-[440px] max-h-[82vh] overflow-y-auto thin-scroll rounded-2xl border border-slate-200 bg-white shadow-2xl p-3.5 text-xs z-50 space-y-2.5">
+                <div class="flex items-center justify-between gap-2 border-b border-slate-200 pb-2">
+                  <div>
+                    <h4 class="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                      <i data-lucide="wallet" class="w-3.5 h-3.5 text-emerald-600"></i>
+                      <span>Meta Account Balances</span>
+                    </h4>
+                    <p id="balanceLastChecked" class="text-[10px] text-slate-500">Manual check only (does not auto-fetch on refresh)</p>
+                  </div>
+                  <div class="flex items-center gap-1">
+                    <button type="button" id="btnFetchAllBalances" onclick="fetchAccountBalances('ALL')" class="px-2.5 py-1 rounded-lg bg-[#1877F2] hover:bg-[#166FE5] text-white font-bold text-[11px] transition">↻ Check All</button>
+                    <button type="button" onclick="closeBalancePopover()" class="px-1.5 py-1 rounded-lg hover:bg-slate-100 text-slate-500 font-bold" title="Close">✕</button>
+                  </div>
+                </div>
+                <div id="balanceSummaryBar" class="hidden rounded-xl bg-slate-50 border border-slate-200 px-2.5 py-1.5 text-[11px] flex items-center justify-between"></div>
+                <div id="balanceAccountsList" class="space-y-1.5"></div>
+              </div>
+            </div>
           </div>
         </div>
+
+        <!-- ROW 2: NAVIGATION TABS -->
+        <nav class="mode-nav-scroll flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200 flex-wrap w-fit max-w-full">
+          <button onclick="switchMode('launch')" id="modeBtn-launch" class="mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition">
+            <i data-lucide="rocket" class="w-3.5 h-3.5 text-[#1877F2]"></i>
+            <span>Launch</span>
+          </button>
+          <button onclick="switchMode('panel')" id="modeBtn-panel" class="mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition">
+            <i data-lucide="sliders-horizontal" class="w-3.5 h-3.5 text-indigo-600"></i>
+            <span>Panel Control</span>
+          </button>
+          <button onclick="switchMode('analyzer')" id="modeBtn-analyzer" class="mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition">
+            <i data-lucide="bar-chart-3" class="w-3.5 h-3.5 text-emerald-600"></i>
+            <span>Analyzer &amp; Pusher</span>
+          </button>
+          <button onclick="switchMode('topads')" id="modeBtn-topads" class="mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition">
+            <i data-lucide="trophy" class="w-3.5 h-3.5 text-rose-600"></i>
+            <span>Top Ads</span>
+          </button>
+          <button onclick="switchMode('rules')" id="modeBtn-rules" class="mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition">
+            <i data-lucide="shield-alert" class="w-3.5 h-3.5 text-amber-600"></i>
+            <span>Rules &amp; Auto-Pilot</span>
+            <span id="navRulesAutoDot" class="hidden w-2 h-2 rounded-full bg-emerald-500"></span>
+            <span id="navRulesBadge" class="hidden px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">0</span>
+          </button>
+          <button onclick="switchMode('tools')" id="modeBtn-tools" class="mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition">
+            <i data-lucide="wrench" class="w-3.5 h-3.5 text-slate-700"></i>
+            <span>Cleanup &amp; Tools</span>
+          </button>
+          <button onclick="switchMode('pin')" id="modeBtn-pin" class="mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition">
+            <i data-lucide="map-pin" class="w-3.5 h-3.5 text-slate-700"></i>
+            <span>Pin Campaigns <span class="text-[9px] font-bold text-amber-700">BETA</span></span>
+          </button>
+          <button onclick="switchMode('logs')" id="modeBtn-logs" class="mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition">
+            <i data-lucide="scroll-text" class="w-3.5 h-3.5 text-slate-700"></i>
+            <span>Logs</span>
+          </button>
+        </nav>
 
         <!-- ROW 2: SHARED PER-ACCOUNT LIVE API COUNTER & VISIBLE TEAM LOCKS -->
         <div class="flex items-center gap-2 overflow-x-auto thin-scroll pb-0.5" id="accountMeterStrip">
