@@ -52,7 +52,10 @@ const STATE = {
   analyzerSearch: '',
   analyzerSearchExclude: '',
   analyzerSort: '',
+  analyzerSelectedUids: new Set(),
   analyzerCheckpoint: null,
+  driveRoots: { AT: '', MT: '' },
+  topAdsAutoScan: { enabled: true, hour: 6, minute: 30, maxCpt: 250, days: 7 },
   bestAdSetsCtx: null,
   analyzerRows: [],
   pusherRows: [],
@@ -142,8 +145,31 @@ function toggleThemeMode() {
   applyThemeMode(next);
 }
 
+function applyMobileView(on) {
+  const isMobile = !!on;
+  document.body.classList.toggle('mobile-view', isMobile);
+  const btn = document.getElementById('btnMobileViewToggle');
+  const txt = document.getElementById('mobileViewToggleText');
+  if (btn) {
+    btn.className = isMobile
+      ? 'inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-indigo-600 text-white shadow-sm transition'
+      : 'inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 transition';
+  }
+  if (txt) txt.textContent = isMobile ? 'Desktop' : 'Mobile';
+}
+
+function toggleMobileView() {
+  const next = !document.body.classList.contains('mobile-view');
+  try { localStorage.setItem('studio_mobile_view', next ? '1' : '0'); } catch {}
+  applyMobileView(next);
+}
+
 try {
   applyThemeMode(localStorage.getItem('studio_theme') || 'light');
+  const savedMob = localStorage.getItem('studio_mobile_view');
+  if (savedMob === '1' || (savedMob === null && window.innerWidth <= 640)) {
+    applyMobileView(true);
+  }
 } catch {}
 
 let loadingTimerInterval = null;
@@ -658,8 +684,23 @@ function connectSSE() {
     if (!d.jobId) return;
     STATE.queues = STATE.queues || {};
     STATE.queues[d.jobId] = { ...d, seenAt: Date.now() };
-    if (d.finished) setTimeout(() => { if (STATE.queues[d.jobId] && STATE.queues[d.jobId].finished) { delete STATE.queues[d.jobId]; renderQueuePanel(); } }, 30000);
+    if (d.finished) setTimeout(() => { if (STATE.queues[d.jobId] && STATE.queues[d.jobId].finished) { delete STATE.queues[d.jobId]; renderQueuePanel(); updateQueueBadge(); } }, 30000);
     renderQueuePanel();
+    updateQueueBadge();
+    if (!document.getElementById('modalQueueList')?.classList.contains('hidden')) {
+      renderQueueListModalBody();
+    }
+  });
+
+  es.addEventListener('top_ads_cache_updated', async () => {
+    try {
+      const d = await api('/api/top-ads/cache');
+      if (d && d.scannedAt) {
+        STATE.topAdsData = d;
+        populateTopAdsFilters();
+        renderTopAdsCurrentLever();
+      }
+    } catch {}
   });
 
   es.addEventListener('top_ads_progress', e => {
@@ -782,7 +823,9 @@ function renderAccountMeterStrip() {
       barColor = 'bg-rose-500';
       const mins = Math.floor((st.cooldownSecLeft || 0) / 60);
       const secs = String((st.cooldownSecLeft || 0) % 60).padStart(2, '0');
-      statusTxt = `⛔ ${mins}:${secs}`;
+      statusTxt = st.waitingReset
+        ? `⏳ ${st.effectivePct}% → ≤${st.resumeAtPct || 50}% (${mins}:${secs})`
+        : `⛔ ${mins}:${secs}`;
     } else if (lk) {
       ring = 'border-blue-300 bg-blue-50 text-blue-900';
       barColor = st.effectivePct >= 70 ? 'bg-amber-500' : 'bg-[#1877F2]';
@@ -887,10 +930,18 @@ function applyBootstrapData(data) {
   STATE.igPresets.forEach(ig => { STATE.igMap[ig.name] = ig; });
   STATE.stateAllowedLangs = data.stateAllowedLangs || {};
   STATE.baseGroups = Array.isArray(data.baseGroups) ? data.baseGroups : [];
+  STATE.driveRoots = data.driveRoots || { AT: '', MT: '' };
+  STATE.topAdsAutoScan = data.topAdsAutoScan || { enabled: true, hour: 6, minute: 30, maxCpt: 250, days: 7 };
+  if (Array.isArray(data.queues) && data.queues.length) {
+    STATE.queues = STATE.queues || {};
+    data.queues.forEach(q => { if (q && q.jobId) STATE.queues[q.jobId] = q; });
+  }
   STATE.adCopies = data.adCopies || {};
   STATE.queue = Array.isArray(data.stagedQueue) ? data.stagedQueue : [];
   STATE.launchHistory = data.launchHistory || [];
   populateDropdowns();
+  if (typeof renderQueuePanel === 'function') renderQueuePanel();
+  if (typeof updateQueueBadge === 'function') updateQueueBadge();
 }
 
 function populateDropdowns() {
@@ -4356,7 +4407,8 @@ function renderQueuePanel() {
       ${q.accounts.map(r => {
         const st = QUEUE_STATE_STYLE[r.state] || QUEUE_STATE_STYLE.queued;
         const secs = r.retryAt ? Math.max(0, Math.round((r.retryAt - now) / 1000)) : 0;
-        const extra = r.state === 'parked' && secs ? `back in ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`
+        const extra = r.state === 'parked' && secs
+          ? `API ${r.apiPct != null ? r.apiPct + '% ' : ''}→ ≤${q.resumeAtPct || 50}% (recheck ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')})`
           : r.state === 'waiting' ? esc(r.note || '') : (r.note ? esc(r.note) : '');
         const pct = r.total ? Math.round(100 * r.done / r.total) : 0;
         return `<div class="py-0.5">
@@ -4541,8 +4593,59 @@ function setAnalyzerAllSuggested() {
   renderAnalyzerTable();
 }
 
+function updateAnaBulkUi(rows) {
+  const bar = document.getElementById('anaBulkBar');
+  const badge = document.getElementById('anaSelCountBadge');
+  const allChk = document.getElementById('anaSelectAllChk');
+  const list = Array.isArray(rows) ? rows : getFilteredAnalyzerRows();
+  if (bar) {
+    bar.classList.toggle('hidden', !STATE.analyzerRows.length);
+    bar.classList.toggle('flex', !!STATE.analyzerRows.length);
+  }
+  const selVisible = list.filter(r => STATE.analyzerSelectedUids.has(r.uid)).length;
+  if (badge) badge.textContent = `${selVisible} selected (${list.length} visible)`;
+  if (allChk) {
+    allChk.checked = list.length > 0 && selVisible === list.length;
+    allChk.indeterminate = selVisible > 0 && selVisible < list.length;
+  }
+}
+
+function toggleAnaRowCheck(uid, checked) {
+  if (checked) STATE.analyzerSelectedUids.add(uid);
+  else STATE.analyzerSelectedUids.delete(uid);
+  updateAnaBulkUi();
+}
+
+function toggleSelectAllAnalyzerRows(checked) {
+  const rows = getFilteredAnalyzerRows();
+  rows.forEach(r => {
+    if (checked) STATE.analyzerSelectedUids.add(r.uid);
+    else STATE.analyzerSelectedUids.delete(r.uid);
+  });
+  renderAnalyzerTable();
+}
+
+function bulkSetAnalyzerAction(action) {
+  const rows = getFilteredAnalyzerRows();
+  const checkedRows = rows.filter(r => STATE.analyzerSelectedUids.has(r.uid));
+  const targets = checkedRows.length ? checkedRows : rows;
+  if (!targets.length) return showToast('No visible rows to update.', 'warn');
+  targets.forEach(r => {
+    r.action = action;
+    if (action === 'New Root') {
+      const offers = STATE.offersByProduct[r.product] || [];
+      if (!r.newOffer || (offers.length && !offers.includes(r.newOffer))) r.newOffer = offers[0] || '';
+      if (r.newOffer) ensureLanguagesForOffer(r.product, r.newOffer);
+    }
+  });
+  renderAnalyzerTable();
+  const scopeLabel = checkedRows.length ? `${targets.length} selected row(s)` : `all ${targets.length} visible row(s)`;
+  showToast(`Set ${scopeLabel} → "${action}". Click Apply Actions to run.`, 'success');
+}
+
 function setAnalyzerAllKeep() {
   getFilteredAnalyzerRows().forEach(r => { r.action = 'Keep'; });
+  STATE.analyzerSelectedUids.clear();
   renderAnalyzerTable();
 }
 
@@ -4555,11 +4658,13 @@ function renderAnalyzerTable() {
       ? `Showing ${rows.length} of ${STATE.analyzerRows.length}`
       : '';
   }
+  updateAnaBulkUi(rows);
   if (!rows.length) {
-    body.innerHTML = '<tr><td colspan="10" class="p-8 text-center text-slate-400">No ad sets match current filter/search.</td></tr>';
+    body.innerHTML = '<tr><td colspan="11" class="p-8 text-center text-slate-400">No ad sets match current filter/search.</td></tr>';
     return;
   }
   body.innerHTML = rows.map(r => {
+    const isRowChecked = STATE.analyzerSelectedUids.has(r.uid);
     const badgeCls = r.suggest === 'Relaunch' ? 'bg-blue-100 text-blue-800'
       : r.suggest === 'Stop or New Root' ? 'bg-rose-100 text-rose-800'
       : 'bg-emerald-100 text-emerald-800';
@@ -4582,7 +4687,8 @@ function renderAnalyzerTable() {
       anaLangOpts = anaLangs.map(l => `<option value="${esc(l)}" ${l === r.newLang ? 'selected' : ''}>${esc(l)}</option>`).join('');
     }
     return `
-      <tr class="hover:bg-slate-50/70 align-top">
+      <tr class="hover:bg-slate-50/70 align-top ${isRowChecked ? 'bg-indigo-50/40' : ''}">
+        <td class="p-3"><input type="checkbox" ${isRowChecked ? 'checked' : ''} onchange="toggleAnaRowCheck('${esc(r.uid)}', this.checked)" class="rounded border-slate-300" /></td>
         <td class="p-3">
           <div class="font-bold text-slate-900">${esc(r.account)}</div>
           <span class="inline-block mt-1 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-bold">${esc(r.state || 'Unmapped')}</span>
@@ -6382,11 +6488,17 @@ async function saveNewIgPreset() {
 
 async function loadTeamAndLimitsSettings() {
   const lim = (STATE.teamStatus && STATE.teamStatus.limits) || {};
-  document.getElementById('apiCapHourly').value = lim.hourlyCallCap ?? 250;
-  document.getElementById('apiSoftWarnPct').value = lim.softWarnPct ?? 70;
-  document.getElementById('apiHardStopPct').value = lim.hardStopPct ?? 85;
-  document.getElementById('apiCooldownMin').value = lim.cooldownMinutes ?? 5;
+  document.getElementById('apiCapHourly').value = lim.hourlyCallCap ?? 4000;
+  document.getElementById('apiSoftWarnPct').value = lim.softWarnPct ?? 80;
+  document.getElementById('apiHardStopPct').value = lim.hardStopPct ?? 92;
+  const resEl = document.getElementById('apiResumeAtPct');
+  if (resEl) resEl.value = lim.resumeAtPct ?? 50;
+  document.getElementById('apiCooldownMin').value = lim.cooldownMinutes ?? 2;
   document.getElementById('apiCooldownMode').value = lim.cooldownMode || 'auto_resume';
+  const dAt = document.getElementById('driveUrlAT');
+  const dMt = document.getElementById('driveUrlMT');
+  if (dAt) dAt.value = (STATE.driveRoots && STATE.driveRoots.AT) || '';
+  if (dMt) dMt.value = (STATE.driveRoots && STATE.driveRoots.MT) || '';
 
   if (STATE.user && STATE.user.adminUnlocked) {
     try {
@@ -6410,15 +6522,40 @@ async function saveApiLimitsConfig() {
         hourlyCallCap: Number(document.getElementById('apiCapHourly').value),
         softWarnPct: Number(document.getElementById('apiSoftWarnPct').value),
         hardStopPct: Number(document.getElementById('apiHardStopPct').value),
+        resumeAtPct: Number(document.getElementById('apiResumeAtPct')?.value || 50),
         cooldownMinutes: Number(document.getElementById('apiCooldownMin').value),
         cooldownMode: document.getElementById('apiCooldownMode').value
       })
     });
     STATE.teamStatus.limits = res.limits;
     renderAccountMeterStrip();
-    showToast('API Call Counter limits saved!', 'success');
-    appendLog('API Call Counter limits updated.', 'success');
+    showToast(`API limits saved (Auto-resume at ≤ ${res.limits.resumeAtPct || 50}%)!`, 'success');
+    appendLog(`API limits updated (Resume ≤ ${res.limits.resumeAtPct || 50}%).`, 'success');
   } catch (e) { showErrorBanner(e.message); }
+}
+
+async function saveDriveRootsSettings() {
+  const atVal = document.getElementById('driveUrlAT')?.value.trim() || '';
+  const mtVal = document.getElementById('driveUrlMT')?.value.trim() || '';
+  await withBusyAction('save_drive', 'Saving Drive Links & Rescanning Folders...', 'Fetching latest Root folders from the updated Google Drive links...', null, async () => {
+    try {
+      const res = await api('/api/settings/drive', {
+        method: 'PUT',
+        body: JSON.stringify({ AT: atVal, MT: mtVal })
+      });
+      STATE.driveRoots = res.driveRoots || { AT: atVal, MT: mtVal };
+      if (res.offersByProduct) STATE.offersByProduct = res.offersByProduct;
+      STATE.langsByOfferCache = {};
+      if (typeof renderBuilderAdSets === 'function') renderBuilderAdSets();
+      if (typeof renderAslAdSets === 'function') renderAslAdSets();
+      if (typeof renderBgAdSetsEditor === 'function') renderBgAdSetsEditor();
+      const dAt = document.getElementById('driveUrlAT');
+      const dMt = document.getElementById('driveUrlMT');
+      if (dAt) dAt.value = STATE.driveRoots.AT || '';
+      if (dMt) dMt.value = STATE.driveRoots.MT || '';
+      showToast(`Saved Drive folders (AT: ${(STATE.offersByProduct.AT || []).length} roots, MT: ${(STATE.offersByProduct.MT || []).length} roots)!`, 'success');
+    } catch (e) { showErrorBanner(e.message); }
+  });
 }
 
 async function saveTeamUser() {
@@ -7745,9 +7882,11 @@ async function initTopAdsDefaults() {
   const toEl = document.getElementById('topAdsDateTo');
   if (fromEl && !fromEl.value) setTopAdsQuickDays(7);
   setTopAdsSubTab(STATE.topAdsSubTab || 'ads', { skipRender: true });
+  syncTopAdsAutoScanUi(STATE.topAdsAutoScan);
   if (!STATE.topAdsData) {
     try {
       const d = await api('/api/top-ads/cache');
+      if (d && d.autoScanConfig) syncTopAdsAutoScanUi(d.autoScanConfig);
       if (d && d.scannedAt) {
         STATE.topAdsData = d;
         if (d.window) {
@@ -7759,6 +7898,43 @@ async function initTopAdsDefaults() {
     } catch {}
   }
   renderTopAdsCurrentLever();
+}
+
+function syncTopAdsAutoScanUi(cfg) {
+  if (!cfg) return;
+  STATE.topAdsAutoScan = cfg;
+  const en = document.getElementById('topAdsAutoEnabled');
+  const tm = document.getElementById('topAdsAutoTime');
+  if (en) en.checked = cfg.enabled !== false;
+  if (tm) {
+    const val = `${String(cfg.hour ?? 6).padStart(2, '0')}:${String(cfg.minute ?? 30).padStart(2, '0')}`;
+    if (!Array.from(tm.options).some(o => o.value === val)) {
+      const opt = document.createElement('option');
+      opt.value = val;
+      opt.textContent = val + ' IST';
+      tm.appendChild(opt);
+    }
+    tm.value = val;
+  }
+}
+
+async function saveTopAdsAutoScanConfig() {
+  const enabled = !!document.getElementById('topAdsAutoEnabled')?.checked;
+  const tm = document.getElementById('topAdsAutoTime')?.value || '06:30';
+  const [hStr, mStr] = tm.split(':');
+  try {
+    const res = await api('/api/top-ads/auto-scan', {
+      method: 'PUT',
+      body: JSON.stringify({
+        enabled,
+        hour: parseInt(hStr, 10) || 6,
+        minute: parseInt(mStr, 10) || 0,
+        maxCpt: parseFloat(document.getElementById('topAdsMaxCpt')?.value) || 250
+      })
+    });
+    if (res && res.autoScanConfig) syncTopAdsAutoScanUi(res.autoScanConfig);
+    showToast(enabled ? `Daily Top Ads Auto-Fetch scheduled at ${tm} IST` : 'Daily Top Ads Auto-Fetch turned OFF (manual cache stays saved)', 'info');
+  } catch (e) { showErrorBanner(e.message); }
 }
 
 function setTopAdsQuickDays(days) {
@@ -8534,19 +8710,33 @@ async function openTopAdSetsDeployModal(leverKind) {
   document.getElementById('topAdSetsBid').value = '';
   const perSetEl = document.getElementById('topAdSetsAdsPerSet');
   if (perSetEl) perSetEl.value = '';
+  const idInput = document.getElementById('topAdSetsCampIdsInput');
+  if (idInput) idInput.value = '';
   STATE.topAdSetsDeployCtx.perSet = {};
   renderTopAdSetsPerSet();
   document.getElementById('modalTopAdSetsDeploy').classList.remove('hidden');
-  document.getElementById('topAdSetsDeployCampList').innerHTML = '<div class="p-6 text-center text-slate-500">Loading active campaigns & ad set counts...</div>';
+  await reloadTopAdSetsDeployCampaigns(leverKind);
+}
+
+async function reloadTopAdSetsDeployCampaigns(initialLeverKind = null) {
+  const ctx = STATE.topAdSetsDeployCtx;
+  if (!ctx) return;
+  const includePaused = !!document.getElementById('topAdSetsIncludePaused')?.checked;
+  const listEl = document.getElementById('topAdSetsDeployCampList');
+  if (listEl) listEl.innerHTML = '<div class="p-6 text-center text-slate-500">Loading campaigns across all 8 accounts...</div>';
+  const noticeEl = document.getElementById('topAdSetsDeployNotice');
+  if (noticeEl) { noticeEl.classList.add('hidden'); noticeEl.innerHTML = ''; }
   try {
-    const campRes = await api('/api/campaigns/existing', { method: 'POST', body: JSON.stringify({ accounts: ['ALL'], includePaused: false }) });
+    const campRes = await api('/api/campaigns/existing', { method: 'POST', body: JSON.stringify({ accounts: ['ALL'], includePaused, includeTargeting: false }) });
     if (STATE.topAdSetsDeployCtx) {
       STATE.topAdSetsDeployCtx.campaigns = campRes.campaigns || [];
-      if (leverKind === 'state') {
+      STATE.topAdSetsDeployCtx.loadErrors = campRes.errors || [];
+      STATE.topAdSetsDeployCtx.rateLimitedAccounts = campRes.rateLimitedAccounts || [];
+      if (initialLeverKind === 'state') {
         const tgtState = document.getElementById('topAdsTgtState')?.value || 'ALL_OTHER';
         const srcState = document.getElementById('topAdsSrcState')?.value || '';
         STATE.topAdSetsDeployCtx.campaigns.forEach(c => {
-          const langOk = sourceAdSets.some(sa => isLangAllowedForStateUi(sa.lang, c.state));
+          const langOk = STATE.topAdSetsDeployCtx.sourceAdSets.some(sa => isLangAllowedForStateUi(sa.lang, c.state));
           if (!langOk) return;
           if (tgtState === 'ALL_OTHER') {
             if (srcState && c.state !== srcState) STATE.topAdSetsDeployCtx.selectedCampIds.add(c.campaignId);
@@ -8558,22 +8748,75 @@ async function openTopAdSetsDeployModal(leverKind) {
       renderTopAdSetsDeployCampaigns();
     }
   } catch (e) {
-    document.getElementById('topAdSetsDeployCampList').innerHTML = `<div class="p-4 text-rose-600">${esc(e.message)}</div>`;
+    if (listEl) listEl.innerHTML = `<div class="p-4 text-rose-600">${esc(e.message)}</div>`;
   }
+}
+
+function getFilteredTopAdSetsDeployCampaigns() {
+  const ctx = STATE.topAdSetsDeployCtx;
+  if (!ctx || !ctx.campaigns) return [];
+  const q = document.getElementById('topAdSetsTgtSearch')?.value || '';
+  const idQ = document.getElementById('topAdSetsCampIdsInput')?.value || '';
+  const pastedIds = idQ.split(/[\s,;|\n]+/).map(s => s.trim()).filter(Boolean);
+  let list = ctx.campaigns.filter(c => {
+    if (!AcctMulti.has('topAdSetsTgtAcctFilter', c.account)) return false;
+    if (q && !matchesMultiSearch(q, [c.account, c.state, c.campaignName, c.campaignId])) return false;
+    if (pastedIds.length && !pastedIds.some(pid => String(c.campaignId) === pid || String(c.campaignId).includes(pid))) return false;
+    return true;
+  });
+  if (pastedIds.length) {
+    list.sort((a, b) => {
+      const ia = pastedIds.findIndex(pid => String(a.campaignId) === pid || String(a.campaignId).includes(pid));
+      const ib = pastedIds.findIndex(pid => String(b.campaignId) === pid || String(b.campaignId).includes(pid));
+      return (ia < 0 ? 9999 : ia) - (ib < 0 ? 9999 : ib);
+    });
+  }
+  return list;
+}
+
+function selectTopAdSetsByPastedIds() {
+  const ctx = STATE.topAdSetsDeployCtx;
+  if (!ctx) return;
+  const idQ = document.getElementById('topAdSetsCampIdsInput')?.value || '';
+  const pastedIds = idQ.split(/[\s,;|\n]+/).map(s => s.trim()).filter(Boolean);
+  if (!pastedIds.length) return showToast('Paste at least one Campaign ID first.', 'warn');
+  const maxCap = Math.max(1, Math.min(20, parseInt(document.getElementById('topAdSetsMaxPerCamp')?.value || '10', 10) || 10));
+  let matched = 0;
+  let blocked = 0;
+  (ctx.campaigns || []).forEach(c => {
+    if (!pastedIds.some(pid => String(c.campaignId) === pid || String(c.campaignId).includes(pid))) return;
+    const campProd = uiCampaignProduct(c.campaignName);
+    const matchingCount = ctx.sourceAdSets.filter(sa => (uiOwnProduct(sa.adsetName) || String(sa.product || '').toUpperCase() || uiCampaignProduct(sa.campaignName)) === campProd && isLangAllowedForStateUi(sa.lang, c.state)).length;
+    if (matchingCount > 0) {
+      ctx.selectedCampIds.add(c.campaignId);
+      matched++;
+    } else {
+      blocked++;
+    }
+  });
+  renderTopAdSetsDeployCampaigns();
+  showToast(`Checked ${matched} matching Campaign ID(s)${blocked ? ` (${blocked} blocked by Language/Product rule)` : ''}.`, matched ? 'success' : 'warn');
 }
 
 function renderTopAdSetsDeployCampaigns() {
   const ctx = STATE.topAdSetsDeployCtx;
   if (!ctx || !ctx.campaigns) return;
-  const acct = document.getElementById('topAdSetsTgtAcctFilter')?.value || 'ALL';
-  const q = document.getElementById('topAdSetsTgtSearch')?.value || '';
+  const noticeEl = document.getElementById('topAdSetsDeployNotice');
+  if (noticeEl) {
+    const notes = [];
+    (ctx.rateLimitedAccounts || []).forEach(r => notes.push(`⏸ <b>${esc(r.account)}</b> rate-limited (${Math.ceil((r.cooldownSecLeft || 0) / 60) || 1}m cooldown)`));
+    (ctx.loadErrors || []).forEach(err => notes.push(`⚠️ ${esc(err)}`));
+    if (notes.length) {
+      noticeEl.innerHTML = notes.join(' · ');
+      noticeEl.classList.remove('hidden');
+    } else {
+      noticeEl.classList.add('hidden');
+      noticeEl.innerHTML = '';
+    }
+  }
   const maxCap = Math.max(1, Math.min(20, parseInt(document.getElementById('topAdSetsMaxPerCamp')?.value || '10', 10) || 10));
   const ignoreLock = false; // state ↔ language rule is always on
-  const list = ctx.campaigns.filter(c => {
-    if (!AcctMulti.has('topAdSetsTgtAcctFilter', c.account)) return false;
-    if (q && !matchesMultiSearch(q, [c.account, c.state, c.campaignName, c.campaignId])) return false;
-    return true;
-  });
+  const list = getFilteredTopAdSetsDeployCampaigns();
   document.getElementById('topAdSetsDeployCampList').innerHTML = list.map(c => {
     const activeCnt = Number(c.activeAdsetCount !== undefined ? c.activeAdsetCount : (c.adsetCount || 0));
     const slotsLeft = Math.max(0, maxCap - activeCnt);
@@ -8582,7 +8825,7 @@ function renderTopAdSetsDeployCampaigns() {
     const langBlocked = matchingCount === 0;
     const capTxt = langBlocked
       ? `Blocked (Lang Rule)`
-      : (slotsLeft <= 0 ? `${activeCnt}/${maxCap} active (At Cap)` : `${activeCnt}/${maxCap} · ${matchingCount}/${ctx.sourceAdSets.length} match`);
+      : (slotsLeft <= 0 ? `${activeCnt}/${maxCap} active (Full — won't push)` : `${activeCnt}/${maxCap} · ${matchingCount}/${ctx.sourceAdSets.length} match`);
     const capCls = langBlocked ? 'text-amber-700 font-bold' : (slotsLeft <= 0 ? 'text-rose-600 font-bold' : 'text-emerald-700 font-bold');
     const isChecked = !langBlocked && ctx.selectedCampIds.has(c.campaignId);
     return `
@@ -8592,10 +8835,11 @@ function renderTopAdSetsDeployCampaigns() {
           <strong class="shrink-0">${esc(c.account)}</strong>
           <span class="text-indigo-700 font-semibold shrink-0">${esc(c.state)}</span>
           <span class="truncate">${esc(c.campaignName)}</span>
+          <span class="text-[10px] font-mono text-slate-400 shrink-0">${esc(c.campaignId)}</span>
         </span>
         <span class="text-[10px] shrink-0 ${capCls}">${esc(capTxt)}</span>
       </label>`;
-  }).join('') || '<p class="p-4 text-center text-slate-400">No active campaigns match filters.</p>';
+  }).join('') || '<p class="p-4 text-center text-slate-400">No campaigns match filters or pasted IDs.</p>';
 }
 
 function toggleTopAdSetsDeployAllVisible() {
@@ -8890,7 +9134,7 @@ async function openTopAdsDeployModal(sourceAds, defaultMode = 'existing_adset', 
   document.getElementById('modalTopAdsDeployTarget').classList.remove('hidden');
   renderTopDeployTargetOptions();
   if (!STATE.topDeployCtx.campaigns && defaultMode === 'new_adset') {
-    const campRes = await api('/api/campaigns/existing', { method: 'POST', body: JSON.stringify({ accounts: ['ALL'], includePaused: false }) }).catch(() => ({ campaigns: [] }));
+    const campRes = await api('/api/campaigns/existing', { method: 'POST', body: JSON.stringify({ accounts: ['ALL'], includePaused: false, includeTargeting: false }) }).catch(() => ({ campaigns: [] }));
     if (STATE.topDeployCtx) {
       STATE.topDeployCtx.campaigns = campRes.campaigns || [];
       renderTopDeployTargetOptions();
@@ -9046,7 +9290,7 @@ async function renderTopDeployTargetOptions() {
   } else {
     if (!ctx.campaigns) {
       wrap.innerHTML = '<div class="p-4 text-center text-slate-500">Loading campaigns...</div>';
-      const campRes = await api('/api/campaigns/existing', { method: 'POST', body: JSON.stringify({ accounts: ['ALL'], includePaused: false }) }).catch(() => ({ campaigns: [] }));
+      const campRes = await api('/api/campaigns/existing', { method: 'POST', body: JSON.stringify({ accounts: ['ALL'], includePaused: false, includeTargeting: false }) }).catch(() => ({ campaigns: [] }));
       ctx.campaigns = campRes.campaigns || [];
     }
     const camps = (ctx.campaigns || []).filter(c => c.sampleAdsetId && inAcct(c.account)
@@ -9789,3 +10033,153 @@ document.addEventListener('DOMContentLoaded', () => {
   const langInp = document.getElementById('locLanguagesInput');
   if (langInp) langInp.addEventListener('input', renderLocLangChips);
 });
+
+// ══════════════════════════════════════════════════════════════════════════════
+// LIVE QUEUE LIST & OVERNIGHT AUTO-CONTINUE MONITOR
+// ══════════════════════════════════════════════════════════════════════════════
+function updateQueueBadge() {
+  const badge = document.getElementById('navQueueBadge');
+  if (!badge) return;
+  const activeQs = Object.values(STATE.queues || {}).filter(q => q && !q.finished).length;
+  const cpTop = Array.isArray(STATE.topAdsCheckpoints) ? STATE.topAdsCheckpoints.length : 0;
+  const cpAna = (STATE.analyzerCheckpoint && !STATE.analyzerCheckpoint.completed) ? 1 : 0;
+  const total = activeQs + cpTop + cpAna;
+  badge.textContent = String(total);
+  badge.classList.toggle('hidden', total === 0);
+}
+
+async function openQueueListModal() {
+  document.getElementById('modalQueueList')?.classList.remove('hidden');
+  await refreshQueueListModal();
+}
+
+async function refreshQueueListModal() {
+  const body = document.getElementById('queueListModalBody');
+  if (body) body.innerHTML = '<p class="text-slate-500 p-4 text-center">Loading live queue &amp; overnight checkpoints...</p>';
+  try {
+    const d = await api('/api/queue-list');
+    STATE._lastQueueListData = d;
+    if (Array.isArray(d.queues)) {
+      STATE.queues = STATE.queues || {};
+      d.queues.forEach(q => { if (q && q.jobId) STATE.queues[q.jobId] = q; });
+    }
+    STATE.topAdsCheckpoints = d.topAdsCheckpoints || [];
+    STATE.analyzerCheckpoint = d.relaunchCheckpoint || null;
+    updateQueueBadge();
+    renderQueueListModalBody();
+  } catch (e) {
+    if (body) body.innerHTML = `<p class="text-rose-600 p-4">${esc(e.message)}</p>`;
+  }
+}
+
+function renderQueueListModalBody() {
+  const body = document.getElementById('queueListModalBody');
+  if (!body) return;
+  const d = STATE._lastQueueListData || {};
+  const lim = (d.limits || (STATE.teamStatus && STATE.teamStatus.limits) || {});
+  const targetPct = lim.resumeAtPct ?? 50;
+  const pctLbl = document.getElementById('queueListTargetPctLabel');
+  if (pctLbl) pctLbl.textContent = `≤ ${targetPct}% (configurable in Settings)`;
+
+  const qs = Object.values(STATE.queues || {});
+  const acctSnaps = (d.teamStatus && d.teamStatus.accounts) || (STATE.teamStatus && STATE.teamStatus.accounts) || {};
+  const coolingAccts = Object.values(acctSnaps).filter(a => a && (a.inCooldown || a.waitingReset));
+  const anaCp = d.relaunchCheckpoint || STATE.analyzerCheckpoint;
+  const topCps = d.topAdsCheckpoints || STATE.topAdsCheckpoints || [];
+  const staged = d.stagedPending || [];
+
+  const blocks = [];
+
+  if (coolingAccts.length) {
+    blocks.push(`
+      <div class="rounded-xl border border-amber-300 bg-amber-50/70 p-3 space-y-2">
+        <div class="font-bold text-amber-900">⏳ Accounts Waiting for API Reset down to ≤ ${targetPct}%</div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          ${coolingAccts.map(a => `
+            <div class="rounded-lg bg-white border border-amber-200 px-3 py-2 flex items-center justify-between gap-2">
+              <div>
+                <p class="font-bold text-slate-900">${esc(a.name)} — Now <span class="text-rose-700">${a.effectivePct}%</span> (Target ≤ ${targetPct}%)</p>
+                <p class="text-[10px] text-slate-500">${esc(a.lastReason || 'Rate limit reset check active every 30s')}</p>
+              </div>
+              <button type="button" onclick="resetAcctCooldown('${esc(a.name)}'); setTimeout(refreshQueueListModal, 400);" class="px-2 py-1 rounded bg-amber-100 hover:bg-amber-200 text-amber-900 font-bold text-[10px]">Force Ready</button>
+            </div>`).join('')}
+        </div>
+      </div>`);
+  }
+
+  if (qs.length) {
+    blocks.push(`
+      <div class="space-y-2">
+        <h4 class="font-bold text-slate-800">⚡ Active &amp; Recent Multi-Account Queues (${qs.length})</h4>
+        ${qs.map(q => `
+          <div class="rounded-xl border border-slate-200 p-3 space-y-2 bg-slate-50/60">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-bold text-slate-900">${esc(q.task)}${q.holder ? ` · ${esc(q.holder)}` : ''}</span>
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${q.finished ? 'bg-emerald-100 text-emerald-800' : 'bg-blue-100 text-blue-800'}">${q.finished ? 'Finished' : 'Running / Auto-Waiting'}</span>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+              ${(q.accounts || []).map(r => {
+                const pct = r.total ? Math.round((100 * r.done) / r.total) : 0;
+                return `<div class="rounded-lg bg-white border border-slate-200 px-2.5 py-1.5 space-y-1">
+                  <div class="flex items-center justify-between text-[11px]">
+                    <span class="font-bold">${esc(r.name)} · ${esc(r.state)}</span>
+                    <span class="text-slate-600">${r.done}/${r.total} (API ${r.apiPct ?? (acctSnaps[r.name]?.effectivePct ?? 0)}%)</span>
+                  </div>
+                  ${r.note ? `<p class="text-[10px] text-slate-500 truncate">${esc(r.note)}</p>` : ''}
+                  <div class="h-1.5 rounded bg-slate-100 overflow-hidden"><div class="h-1.5 ${r.state === 'parked' ? 'bg-amber-400' : 'bg-emerald-500'}" style="width:${pct}%"></div></div>
+                </div>`;
+              }).join('')}
+            </div>
+          </div>`).join('')}
+      </div>`);
+  }
+
+  const cpRows = [];
+  if (anaCp && !anaCp.completed && Array.isArray(anaCp.items) && anaCp.items.length) {
+    const doneCnt = Array.isArray(anaCp.completedUids) ? anaCp.completedUids.length : 0;
+    const tot = anaCp.items.length;
+    cpRows.push(`
+      <div class="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <p class="font-bold text-indigo-950">Analyzer Relaunch Queue (${doneCnt}/${tot} done · ${tot - doneCnt} remaining)</p>
+          <p class="text-[10px] text-indigo-800">${anaCp.manualStopped ? 'Manually stopped — click Resume Now to continue.' : `Auto-Resumes automatically when account API drops ≤ ${targetPct}%`}</p>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <button type="button" onclick="resumeAnalyzerCheckpoint(); closeModal('modalQueueList');" class="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold">Resume Now</button>
+          <button type="button" onclick="dismissAnalyzerCheckpoint().then(refreshQueueListModal)" class="px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-slate-700 font-semibold">Dismiss</button>
+        </div>
+      </div>`);
+  }
+  topCps.forEach(cp => {
+    cpRows.push(`
+      <div class="rounded-xl border border-rose-200 bg-rose-50/40 p-3 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <p class="font-bold text-slate-900">${esc(cp.label)} (${cp.done}/${cp.total} done)</p>
+          <p class="text-[10px] text-slate-600">${cp.stopped ? 'Stopped manually — click Resume Now to continue.' : `Auto-Resumes automatically when account API drops ≤ ${targetPct}%`}</p>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <button type="button" onclick="resumeTopAdsCheckpoint('${esc(cp.id)}'); closeModal('modalQueueList');" class="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold">Resume Now</button>
+          <button type="button" onclick="dismissTopAdsCheckpoint('${esc(cp.id)}').then(refreshQueueListModal)" class="px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-slate-700 font-semibold">Dismiss</button>
+        </div>
+      </div>`);
+  });
+  staged.forEach(q => {
+    cpRows.push(`
+      <div class="rounded-xl border border-slate-200 bg-white p-2.5 flex items-center justify-between gap-2">
+        <div>
+          <p class="font-bold text-slate-900">${esc(q.accountName)} · ${esc(q.campName)}</p>
+          <p class="text-[10px] text-slate-500">Launch Queue: ${esc(q.statusText || q.status)} (${q.completedAdsets}/${q.totalAdsets} sets)</p>
+        </div>
+        <span class="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold text-[10px]">${esc(q.status)}</span>
+      </div>`);
+  });
+
+  if (cpRows.length) {
+    blocks.push(`<div class="space-y-2"><h4 class="font-bold text-slate-800">🔄 Saved Queues &amp; Auto-Resume Checkpoints (${cpRows.length})</h4>${cpRows.join('')}</div>`);
+  }
+
+  if (!blocks.length) {
+    blocks.push('<div class="p-8 text-center text-slate-400 rounded-xl border border-dashed border-slate-200">No active queues, cooling-down channels, or pending checkpoints right now.</div>');
+  }
+  body.innerHTML = blocks.join('');
+}

@@ -40,6 +40,8 @@ const {
   UPLOADS_DIR
 } = require('./lib/store');
 const {
+  parseDriveFolderId,
+  getEffectiveDriveRoot,
   getRootsForProduct,
   getLanguagesForOffer,
   listFilesInDriveFolder,
@@ -107,6 +109,9 @@ const {
   setGatewayBroadcaster,
   getApiLimitsConfig,
   updateApiLimitsConfig,
+  getAccountApiSnapshot,
+  probeAccountMetaUsage,
+  getQueuesSnapshot,
   resetAccountCooldown,
   getTeamStatusPayload,
   preFlightCheckAccounts,
@@ -114,6 +119,7 @@ const {
   updateAccountLock,
   releaseAccountLock,
   forceUnlockAccount,
+  getActiveLock,
   registerJob,
   cancelJob,
   cancelJobsForOwner,
@@ -178,6 +184,9 @@ const {
 } = require('./lib/analyzer_pusher');
 const {
   getLastTopAdsScan,
+  getTopAdsAutoScanConfig,
+  updateTopAdsAutoScanConfig,
+  checkAndRunMorningTopAdsAutoScan,
   scanTopAds,
   queryCachedTopAds,
   lookupAdSetsByIds,
@@ -505,6 +514,13 @@ async function buildBootstrapPayload(session) {
     partnerships: ['Auto', 'ON', 'OFF'],
     stateAllowedLangs: getEffectiveStateLangMap(),
     baseGroups: st.baseGroups || [],
+    driveRoots: {
+      AT: getEffectiveDriveRoot('AT'),
+      MT: getEffectiveDriveRoot('MT')
+    },
+    topAdsAutoScan: getTopAdsAutoScanConfig(),
+    topAdsLastScannedAt: (getLastTopAdsScan() && getLastTopAdsScan().scannedAt) || 0,
+    queues: getQueuesSnapshot(),
     stagedQueue: st.stagedQueue || [],
     launchHistory: (st.launchHistory || []).slice(-25).reverse(),
     teamActivity: (st.teamActivity || []).slice(0, 40)
@@ -1729,8 +1745,55 @@ const server = http.createServer(async (req, res) => {
       if (!requireAdmin()) return;
       const body = await readJsonBody(req);
       const limits = updateApiLimitsConfig(body);
-      appendTeamActivity({ user: session.displayName, module: 'API Limits', account: 'ALL', summary: `Cap ${limits.hourlyCallCap}/hr · Stop ${limits.hardStopPct}% (${limits.cooldownMode})` });
+      appendTeamActivity({ user: session.displayName, module: 'API Limits', account: 'ALL', summary: `Cap ${limits.hourlyCallCap}/hr · Stop ${limits.hardStopPct}% · Resume ≤${limits.resumeAtPct}% (${limits.cooldownMode})` });
       return sendJson(res, 200, { ok: true, limits });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/queue-list') {
+      const st = loadStore();
+      const relaunchCp = loadRelaunchCheckpoint();
+      const topAdsCps = listTopAdsCheckpoints();
+      const stagedPending = (st.stagedQueue || []).filter(q => q && ['draft', 'warning', 'error', 'stopped', 'launching'].includes(q.status) && !q.manualStopped)
+        .map(q => ({
+          uid: q.uid,
+          accountName: q.accountName,
+          campName: q.campName,
+          status: q.status,
+          statusText: q.statusText || '',
+          completedAdsets: (q.launchCheckpoint && Array.isArray(q.launchCheckpoint.completedAdsets)) ? q.launchCheckpoint.completedAdsets.length : 0,
+          totalAdsets: (q.launchCheckpoint && q.launchCheckpoint.totalAdsets) || (Array.isArray(q.adsets) ? q.adsets.length : 0)
+        }));
+      return sendJson(res, 200, {
+        ok: true,
+        limits: getApiLimitsConfig(),
+        teamStatus: getTeamStatusPayload(),
+        queues: getQueuesSnapshot(),
+        relaunchCheckpoint: relaunchCp,
+        topAdsCheckpoints: topAdsCps,
+        stagedPending
+      });
+    }
+
+    if (req.method === 'PUT' && pathname === '/api/settings/drive') {
+      if (!requireAdmin()) return;
+      const body = await readJsonBody(req);
+      const st = loadStore();
+      st.driveRoots = {
+        AT: body.AT !== undefined ? parseDriveFolderId(body.AT) : getEffectiveDriveRoot('AT'),
+        MT: body.MT !== undefined ? parseDriveFolderId(body.MT) : getEffectiveDriveRoot('MT')
+      };
+      saveStore(st);
+      clearFolderCache();
+      const [atOffers, mtOffers] = await Promise.all([
+        getRootsForProduct('AT', true).catch(() => []),
+        getRootsForProduct('MT', true).catch(() => [])
+      ]);
+      appendTeamActivity({ user: session.displayName, module: 'Drive Config', account: 'ALL', summary: `Updated Drive Folders (AT: ${atOffers.length} roots, MT: ${mtOffers.length} roots)` });
+      return sendJson(res, 200, {
+        ok: true,
+        driveRoots: st.driveRoots,
+        offersByProduct: { AT: atOffers, MT: mtOffers }
+      });
     }
 
     if (req.method === 'POST' && pathname === '/api/api-limits/reset') {
@@ -2814,7 +2877,8 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const data = await fetchExistingCampaigns({
         accounts: body.accounts || ['ALL'],
-        includePaused: !!body.includePaused
+        includePaused: !!body.includePaused,
+        includeTargeting: body.includeTargeting !== false
       });
       return sendJson(res, 200, data);
     }
@@ -2853,7 +2917,17 @@ const server = http.createServer(async (req, res) => {
     // ── TOP ADS ROUTES ──
     if (req.method === 'GET' && pathname === '/api/top-ads/cache') {
       const last = getLastTopAdsScan();
-      return sendJson(res, 200, { ...last, ok: true });
+      return sendJson(res, 200, { ...last, autoScanConfig: getTopAdsAutoScanConfig(), ok: true });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/top-ads/auto-scan') {
+      return sendJson(res, 200, { ok: true, autoScanConfig: getTopAdsAutoScanConfig() });
+    }
+
+    if (req.method === 'PUT' && pathname === '/api/top-ads/auto-scan') {
+      const body = await readJsonBody(req);
+      const cfg = updateTopAdsAutoScanConfig(body || {});
+      return sendJson(res, 200, { ok: true, autoScanConfig: cfg });
     }
 
     if (req.method === 'GET' && pathname === '/api/top-ads/list') {
@@ -3546,8 +3620,8 @@ const server = http.createServer(async (req, res) => {
         STUDIO_AUTH_DISABLED: String(process.env.STUDIO_AUTH_DISABLED || '0'),
         DEFAULT_SPONSOR_PAGE: process.env.DEFAULT_SPONSOR_PAGE || '704124499656040',
         DEFAULT_DEST_URL: process.env.DEFAULT_DEST_URL || DEFAULT_LINK,
-        DRIVE_ROOT_AT: process.env.DRIVE_ROOT_AT || '',
-        DRIVE_ROOT_MT: process.env.DRIVE_ROOT_MT || '',
+        DRIVE_ROOT_AT: getEffectiveDriveRoot('AT') || process.env.DRIVE_ROOT_AT || '',
+        DRIVE_ROOT_MT: getEffectiveDriveRoot('MT') || process.env.DRIVE_ROOT_MT || '',
         META_API_VERSION: String(process.env.META_API_VERSION || 'v22.0'),
         META_ACCOUNTS_JSON: JSON.stringify(st.accounts || {}),
         KNOWN_ACCOUNT_PIXELS_JSON: JSON.stringify(st.pixelsByAccount || {}),
@@ -3637,6 +3711,86 @@ server.listen(PORT, HOST, () => {
   if (noSched) console.log('   Schedulers OFF (STUDIO_NO_SCHEDULERS=1)');
   if (!noSched) startRulesScheduler(broadcast);
   if (!noSched) require('./lib/drive_index').startDriveIndexScheduler();
+  if (!noSched) {
+    let overnightTickBusy = false;
+    setInterval(async () => {
+      if (overnightTickBusy) return;
+      overnightTickBusy = true;
+      try {
+        await checkAndRunMorningTopAdsAutoScan(broadcast).catch(() => {});
+
+        const lim = getApiLimitsConfig();
+        if (lim.cooldownMode === 'hard_stop') return;
+        const targetPct = lim.resumeAtPct || 50;
+
+        // 1) Auto-continue interrupted/overnight Analyzer Relaunch checkpoints when accounts are free & <= resumeAtPct
+        const rcp = loadRelaunchCheckpoint();
+        if (rcp && !rcp.completed && !rcp.manualStopped && Array.isArray(rcp.items) && rcp.items.length) {
+          const doneSet = new Set(Array.isArray(rcp.completedUids) ? rcp.completedUids.map(String) : []);
+          const rem = rcp.items.filter(i => i && i.action && i.action !== 'Keep' && !doneSet.has(String(i.uid)));
+          if (rem.length) {
+            const accts = Array.from(new Set(rem.map(i => String(i.account || '').toUpperCase()).filter(Boolean)));
+            const allFree = accts.every(a => !getActiveLock(a));
+            if (allFree) {
+              for (const a of accts) await probeAccountMetaUsage(a).catch(() => {});
+              const readyAccts = accts.filter(a => getAccountApiSnapshot(a).effectivePct <= targetPct && !getActiveLock(a));
+              if (readyAccts.length > 0) {
+                const job = registerJob({ owner: 'auto-resume', task: 'Auto-Resume Analyzer', accounts: accts });
+                broadcast('log', { jobId: job.jobId, type: 'info', msg: `🔄 Auto-Resume Timer: Continuing ${rem.length} pending Analyzer action(s) (API ≤ ${targetPct}%)...` });
+                applyAnalyzerActions({
+                  resume: true,
+                  userName: 'Auto-Resume Timer',
+                  jobId: job.jobId,
+                  onProgress: (msg, meta) => {
+                    broadcast('log', { jobId: job.jobId, type: 'info', msg });
+                    broadcast('analyzer_progress', { jobId: job.jobId, msg, ...(meta || {}) });
+                  }
+                })
+                  .then(resData => broadcast('analyzer_done', { ...resData, jobId: job.jobId, autoResumed: true }))
+                  .catch(err => broadcast('analyzer_done', { ok: false, jobId: job.jobId, error: err.message }))
+                  .finally(() => finishJob(job.jobId));
+              }
+            }
+          }
+        }
+
+        // 2) Auto-continue interrupted/overnight Top Ads & Top Ad Sets checkpoints
+        const topCps = listTopAdsCheckpoints();
+        for (const cpSummary of topCps) {
+          if (cpSummary.running) continue;
+          const cp = getTopAdsCheckpoint(cpSummary.id);
+          if (!cp || cp.running || cp.stopped) continue;
+          const p = cp.params || {};
+          const isSets = cp.kind === 'top_adsets';
+          const list = isSets ? (p.targetCampaigns || []) : (p.targets || []);
+          const accts = Array.from(new Set(list.map(t => String(t.account || '').toUpperCase()).filter(Boolean)));
+          if (!accts.length || accts.some(a => getActiveLock(a))) continue;
+          for (const a of accts) await probeAccountMetaUsage(a).catch(() => {});
+          if (!accts.some(a => getAccountApiSnapshot(a).effectivePct <= targetPct)) continue;
+          const job = registerJob({ owner: 'auto-resume', task: isSets ? 'Auto-Resume Top Ad Sets' : 'Auto-Resume Top Ads', accounts: accts });
+          broadcast('log', { jobId: job.jobId, type: 'info', msg: `🔄 Auto-Resume Timer: Continuing "${cp.label}" (${cpSummary.total - cpSummary.done} left)...` });
+          const common = {
+            userName: 'Auto-Resume Timer',
+            jobId: job.jobId,
+            resumeId: cp.id,
+            onProgress: msg => {
+              broadcast('log', { jobId: job.jobId, type: 'info', msg });
+              broadcast('top_ads_progress', { jobId: job.jobId, msg });
+            }
+          };
+          (isSets ? launchTopAdSetsIntoCampaigns({ ...p, ...common }) : launchTopAdsIntoTargets({ ...p, ...common }))
+            .then(resData => broadcast('top_ads_done', { ...resData, jobId: job.jobId, autoResumed: true }))
+            .catch(err => broadcast('top_ads_done', { ok: false, jobId: job.jobId, error: err.message }))
+            .finally(() => finishJob(job.jobId));
+          break; // Start one checkpoint group per 60s tick to avoid races
+        }
+      } catch (e) {
+        console.warn('[AutoResumeTick]', e.message);
+      } finally {
+        overnightTickBusy = false;
+      }
+    }, 60000).unref();
+  }
   if (!noSched) pinCampaigns.startPinScheduler({
     broadcast,
     launcher: (items, launchStatus, sess) => {

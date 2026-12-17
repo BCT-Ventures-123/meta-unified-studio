@@ -78,6 +78,42 @@
     html.dark .bg-amber-50, html.dark .bg-amber-100 { background-color: rgba(120, 53, 15, 0.42) !important; border-color: rgba(217, 119, 6, 0.45) !important; }
     html.dark .text-amber-900, html.dark .text-amber-800, html.dark .text-amber-700 { color: #FCD34D !important; }
     html.dark .bg-violet-50\/60 { background-color: rgba(76, 29, 149, 0.3) !important; }
+    /* Mobile View Optimization Mode (explicit 📱 Mobile toggle OR <768px phones) */
+    body.mobile-view {
+      max-width: 480px;
+      margin: 0 auto;
+      box-shadow: 0 0 0 1px rgba(148,163,184,0.28), 0 20px 50px rgba(15,23,42,0.18);
+      min-height: 100vh;
+    }
+    body.mobile-view #appShell > main { padding: 10px !important; }
+    body.mobile-view header > div { padding: 8px 10px !important; }
+    body.mobile-view .mode-nav-scroll {
+      flex-wrap: nowrap !important;
+      overflow-x: auto !important;
+      width: 100% !important;
+      -webkit-overflow-scrolling: touch;
+    }
+    body.mobile-view .mode-btn { white-space: nowrap !important; flex-shrink: 0 !important; padding: 8px 11px !important; font-size: 12px !important; }
+    body.mobile-view [class*="grid-cols-"] { grid-template-columns: minmax(0, 1fr) !important; }
+    body.mobile-view .mobile-keep-2col { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+    body.mobile-view input:not([type="checkbox"]):not([type="radio"]),
+    body.mobile-view select,
+    body.mobile-view textarea,
+    body.mobile-view button { min-height: 38px; font-size: 13px !important; }
+    body.mobile-view .fixed.inset-0 > div {
+      max-width: 96vw !important;
+      width: 96vw !important;
+      max-height: 92vh !important;
+      padding: 14px !important;
+      border-radius: 16px !important;
+    }
+    body.mobile-view table { font-size: 12px !important; }
+    body.mobile-view #queuePanel { right: 8px !important; left: 8px !important; width: auto !important; bottom: 8px !important; }
+    @media (max-width: 767px) {
+      .mode-nav-scroll { flex-wrap: nowrap !important; overflow-x: auto !important; width: 100% !important; -webkit-overflow-scrolling: touch; }
+      .mode-btn { white-space: nowrap !important; flex-shrink: 0 !important; }
+      #queuePanel { right: 8px !important; left: 8px !important; width: auto !important; bottom: 8px !important; }
+    }
   </style>
 </head>
 <body class="min-h-screen flex flex-col">
@@ -141,11 +177,20 @@
             </div>
           </div>
 
-          <!-- TRUE UPPER-RIGHT CONTROLS: THEME + LOGS + SETTINGS + USER + STOP + BALANCE -->
+          <!-- TRUE UPPER-RIGHT CONTROLS: MOBILE + THEME + QUEUE + LOGS + SETTINGS + USER + STOP + BALANCE -->
           <div class="flex items-center gap-1.5 sm:gap-2 flex-wrap ml-auto">
+            <button onclick="toggleMobileView()" id="btnMobileViewToggle" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 transition" title="Toggle Phone-Optimized Mobile View">
+              <span>📱</span>
+              <span class="hidden sm:inline" id="mobileViewToggleText">Mobile</span>
+            </button>
             <button onclick="toggleThemeMode()" id="btnThemeToggle" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 transition" title="Toggle Dark / Light Mode">
               <span id="themeToggleIcon">🌙</span>
               <span class="hidden sm:inline" id="themeToggleText">Dark</span>
+            </button>
+            <button onclick="openQueueListModal()" id="btnQueueListCorner" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 transition" title="View Live Queue, API Reset 50% Waiters &amp; Overnight Auto-Resume Checkpoints">
+              <i data-lucide="list-ordered" class="w-3.5 h-3.5"></i>
+              <span class="hidden sm:inline">Queue</span>
+              <span id="navQueueBadge" class="hidden px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-indigo-600 text-white">0</span>
             </button>
             <button onclick="toggleActivityDrawer()" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 transition">
               <i data-lucide="terminal" class="w-3.5 h-3.5"></i>
@@ -1140,6 +1185,21 @@
             </div>
           </div>
 
+          <div id="anaBulkBar" class="hidden flex-wrap items-center justify-between gap-2 bg-slate-50 rounded-xl border border-slate-200 px-3.5 py-2 text-xs">
+            <div class="flex flex-wrap items-center gap-2">
+              <span id="anaSelCountBadge" class="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 font-bold text-[11px]">0 selected (0 visible)</span>
+              <button type="button" onclick="toggleSelectAllAnalyzerRows(true)" class="px-2 py-1 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 font-semibold">Select All Visible</button>
+              <button type="button" onclick="toggleSelectAllAnalyzerRows(false)" class="px-2 py-1 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 font-semibold">Clear</button>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="text-[11px] font-semibold text-slate-500">Bulk Action (Selected or All Visible):</span>
+              <button type="button" onclick="bulkSetAnalyzerAction('Stop')" class="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold">🛑 Stop / Mute All</button>
+              <button type="button" onclick="bulkSetAnalyzerAction('Relaunch')" class="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold">↻ Relaunch All</button>
+              <button type="button" onclick="bulkSetAnalyzerAction('New Root')" class="px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-700 text-white font-semibold">🌱 New Root All</button>
+              <button type="button" onclick="bulkSetAnalyzerAction('Keep')" class="px-2.5 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-800 font-semibold">Keep</button>
+            </div>
+          </div>
+
           <div id="anaContinueRelaunchBanner" class="hidden rounded-2xl border border-amber-300 bg-amber-50 p-3.5 text-xs shadow-sm flex flex-wrap items-center justify-between gap-2"></div>
           <div id="anaParallelLanes" class="hidden grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs"></div>
           <div id="anaApplyStatusBanner" class="hidden rounded-2xl border p-4 text-xs shadow-sm space-y-2"></div>
@@ -1149,6 +1209,7 @@
             <table class="w-full text-left text-xs">
               <thead class="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase text-[11px]">
                 <tr>
+                  <th class="p-3 w-8"><input type="checkbox" id="anaSelectAllChk" onchange="toggleSelectAllAnalyzerRows(this.checked)" title="Select / deselect all visible ad sets" class="rounded border-slate-300" /></th>
                   <th class="p-3">Account / State</th>
                   <th class="p-3">Ad Set &amp; Campaign</th>
                   <th class="p-3 whitespace-nowrap">Created</th>
@@ -1162,7 +1223,7 @@
                 </tr>
               </thead>
               <tbody id="anaTableBody" class="divide-y divide-slate-100">
-                <tr><td colspan="10" class="p-8 text-center text-slate-400">Click <strong>Analyze Ad Sets</strong> to inspect active ad sets running ≥ N days.</td></tr>
+                <tr><td colspan="11" class="p-8 text-center text-slate-400">Click <strong>Analyze Ad Sets</strong> to inspect active ad sets running ≥ N days.</td></tr>
               </tbody>
             </table>
           </div>
@@ -1299,7 +1360,19 @@
                 <button type="button" onclick="setTopAdsLever('state')" id="topLeverBtn-state" class="px-3 py-1.5 rounded-lg text-slate-600">2. Cross-State Unused</button>
                 <button type="button" onclick="setTopAdsLever('global')" id="topLeverBtn-global" class="px-3 py-1.5 rounded-lg text-slate-600">3. All-Over Root/Lang</button>
               </div>
-              <button type="button" onclick="runTopAdsScan()" id="btnTopAdsScan" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-rose-600 text-white hover:bg-rose-700 shadow-sm" title="Fetch fresh live Top Ads from Meta and save 7-day cache">
+              <div class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px]">
+                <label class="inline-flex items-center gap-1 font-bold text-emerald-900 cursor-pointer">
+                  <input type="checkbox" id="topAdsAutoEnabled" checked onchange="saveTopAdsAutoScanConfig()" class="rounded border-emerald-400" />
+                  <span>☀️ Daily Auto</span>
+                </label>
+                <select id="topAdsAutoTime" onchange="saveTopAdsAutoScanConfig()" class="rounded-lg border border-emerald-200 bg-white px-1.5 py-0.5 font-semibold text-emerald-900">
+                  <option value="06:00">6:00 AM</option>
+                  <option value="06:30" selected>6:30 AM</option>
+                  <option value="07:00">7:00 AM</option>
+                  <option value="07:30">7:30 AM</option>
+                </select>
+              </div>
+              <button type="button" onclick="runTopAdsScan()" id="btnTopAdsScan" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-rose-600 text-white hover:bg-rose-700 shadow-sm" title="Fetch fresh live Top Ads from Meta and keep saved permanently until next refresh">
                 <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
                 <span>Refresh Top Ads</span>
               </button>
@@ -2276,10 +2349,10 @@
               </div>
               <button onclick="saveApiLimitsConfig()" class="px-3.5 py-1.5 rounded-xl bg-[#1877F2] text-white text-xs font-semibold admin-lockable">Save Limits</button>
             </div>
-            <div class="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
+            <div class="grid grid-cols-2 sm:grid-cols-6 gap-3 text-xs">
               <div>
                 <label class="block font-semibold text-slate-700 mb-1">Max Calls / Hr</label>
-                <input id="apiCapHourly" type="number" min="20" max="5000" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-semibold admin-lockable" />
+                <input id="apiCapHourly" type="number" min="20" max="20000" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-semibold admin-lockable" />
               </div>
               <div>
                 <label class="block font-semibold text-slate-700 mb-1">Warn &amp; Slow (%)</label>
@@ -2290,15 +2363,40 @@
                 <input id="apiHardStopPct" type="number" min="30" max="99" class="w-full rounded-xl border border-rose-300 bg-white px-3 py-1.5 font-semibold admin-lockable" />
               </div>
               <div>
-                <label class="block font-semibold text-slate-700 mb-1">Cooldown (min)</label>
+                <label class="block font-semibold text-emerald-700 mb-1" title="Wait after a rate-limit until account API drops down to or below this % before auto-resuming">Resume At ≤ (%)</label>
+                <input id="apiResumeAtPct" type="number" min="10" max="85" class="w-full rounded-xl border border-emerald-300 bg-white px-3 py-1.5 font-bold text-emerald-800 admin-lockable" />
+              </div>
+              <div>
+                <label class="block font-semibold text-slate-700 mb-1">Check Every (min)</label>
                 <input id="apiCooldownMin" type="number" min="1" max="30" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-semibold admin-lockable" />
               </div>
               <div>
                 <label class="block font-semibold text-slate-700 mb-1">On Trigger</label>
                 <select id="apiCooldownMode" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 font-semibold admin-lockable">
-                  <option value="auto_resume">Auto-Pause &amp; Resume</option>
+                  <option value="auto_resume">Wait Reset ≤ Resume% &amp; Auto-Continue</option>
                   <option value="hard_stop">Hard Stop Immediately</option>
                 </select>
+              </div>
+            </div>
+          </div>
+
+          <!-- EDITABLE GOOGLE DRIVE FOLDERS -->
+          <div class="rounded-2xl border border-blue-200 bg-blue-50/40 p-4 space-y-3 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 class="text-sm font-bold text-slate-900">Google Drive Creative Folders (Editable Links / IDs)</h4>
+                <p class="text-[11px] text-slate-600">Replace your AT or MT Drive folder URL / ID anytime — all creative scans, Top Ads, Relaunch, and Launch fetch from here immediately.</p>
+              </div>
+              <button type="button" onclick="saveDriveRootsSettings()" class="px-3.5 py-1.5 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white font-semibold admin-lockable">Save &amp; Rescan Drive</button>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div>
+                <label class="block font-semibold text-slate-700 mb-1">AT (Arjuna Tea) Drive Folder URL or ID</label>
+                <input id="driveUrlAT" type="text" placeholder="https://drive.google.com/drive/folders/..." class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-xs admin-lockable" />
+              </div>
+              <div>
+                <label class="block font-semibold text-slate-700 mb-1">MT (Milk Tea) Drive Folder URL or ID</label>
+                <input id="driveUrlMT" type="text" placeholder="https://drive.google.com/drive/folders/..." class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-xs admin-lockable" />
               </div>
             </div>
           </div>
@@ -2738,11 +2836,28 @@
       <div class="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-indigo-50/60 border border-indigo-200 text-[11px]">
         <span id="topAdSetsLangPolicySummary" class="text-indigo-900 font-semibold">Always on: AT ↔ AT, MT ↔ MT (by campaign name) · each state = own language + Hindi + English · South (AP/TS, KA, TN, KL) = own language + English, no Hindi · no language written = Hindi</span>
       </div>
-      <div class="flex flex-wrap sm:flex-nowrap items-center gap-2">
-        <select id="topAdSetsTgtAcctFilter" onchange="renderTopAdSetsDeployCampaigns()" class="shrink-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold"></select>
-        <input id="topAdSetsTgtSearch" type="text" oninput="renderTopAdSetsDeployCampaigns()" placeholder="Multi-search campaigns (e.g. APTS, MH)..." class="flex-1 min-w-[180px] rounded-lg border border-slate-300 px-2.5 py-1.5" />
-        <button type="button" onclick="toggleTopAdSetsDeployAllVisible()" class="shrink-0 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Select All</button>
+      <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-2">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="font-bold text-slate-800">Target Campaigns (All 8 Accounts)</span>
+          <div class="flex items-center gap-2">
+            <label class="inline-flex items-center gap-1 font-semibold text-slate-700 cursor-pointer">
+              <input type="checkbox" id="topAdSetsIncludePaused" onchange="reloadTopAdSetsDeployCampaigns()" class="rounded border-slate-300" />
+              <span>Include Paused</span>
+            </label>
+            <button type="button" onclick="reloadTopAdSetsDeployCampaigns()" class="px-2 py-1 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 font-semibold">↻ Reload All 8</button>
+          </div>
+        </div>
+        <div class="flex flex-wrap sm:flex-nowrap items-center gap-2">
+          <select id="topAdSetsTgtAcctFilter" onchange="renderTopAdSetsDeployCampaigns()" class="shrink-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold"></select>
+          <input id="topAdSetsTgtSearch" type="text" oninput="renderTopAdSetsDeployCampaigns()" placeholder="Filter by State, Name, Account..." class="flex-1 min-w-[160px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5" />
+          <button type="button" onclick="toggleTopAdSetsDeployAllVisible()" class="shrink-0 px-3 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 font-semibold">Select All</button>
+        </div>
+        <div class="flex flex-wrap sm:flex-nowrap items-center gap-2">
+          <input id="topAdSetsCampIdsInput" type="text" oninput="renderTopAdSetsDeployCampaigns()" placeholder="Or paste exact Target Campaign ID(s) — comma or space separated (shows in your exact order)..." class="flex-1 min-w-[200px] rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 font-mono text-[11px]" />
+          <button type="button" onclick="selectTopAdSetsByPastedIds()" class="shrink-0 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold">Check Pasted IDs</button>
+        </div>
       </div>
+      <div id="topAdSetsDeployNotice" class="hidden rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800"></div>
       <div id="topAdSetsDeployCampList" class="space-y-1 max-h-64 overflow-y-auto thin-scroll border border-slate-200 rounded-xl p-2 bg-slate-50"></div>
       <div class="flex justify-end gap-2 pt-1">
         <button onclick="closeModal('modalTopAdSetsDeploy')" class="px-4 py-2 rounded-xl font-semibold bg-slate-100">Cancel</button>
@@ -2833,6 +2948,23 @@
           <button type="button" onclick="applyBestAdSetsModalToBuilder()" class="px-4 py-2 rounded-xl font-bold bg-[#1877F2] text-white hover:bg-[#166FE5]">Load Selected into Builder</button>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- Live Queue & Overnight Auto-Continue Monitor Modal -->
+  <div id="modalQueueList" class="hidden fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4">
+    <div class="w-full max-w-4xl bg-white rounded-2xl shadow-2xl border border-slate-200 p-5 space-y-3 text-xs max-h-[90vh] flex flex-col">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+        <div>
+          <h3 class="text-sm sm:text-base font-bold text-slate-900">📋 Live Queue List &amp; API 50% Reset Monitor</h3>
+          <p class="text-[11px] text-slate-500">Live running channels, rate-limited accounts waiting to reset down to your target % (<span id="queueListTargetPctLabel">≤ 50%</span>), and automatic overnight checkpoints.</p>
+        </div>
+        <div class="flex items-center gap-2">
+          <button type="button" onclick="refreshQueueListModal()" class="px-3 py-1.5 rounded-xl bg-indigo-50 text-indigo-700 font-semibold hover:bg-indigo-100">↻ Refresh</button>
+          <button type="button" onclick="closeModal('modalQueueList')" class="px-3 py-1.5 rounded-xl bg-slate-900 text-white font-semibold">Close</button>
+        </div>
+      </div>
+      <div id="queueListModalBody" class="flex-1 overflow-y-auto thin-scroll space-y-3"></div>
     </div>
   </div>
 
