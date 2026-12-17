@@ -166,6 +166,10 @@ const {
   fetchPanelAds,
   lookupPanelById,
   pushPanelUpdates,
+  fetchEntityTargeting,
+  updatePanelTargeting,
+  previewSheetActions,
+  executeSheetActions,
   duplicatePanelEntity,
   duplicateCampaignsBatch,
   scanAdsetsGeoExpansion,
@@ -176,6 +180,8 @@ const {
 const {
   analyzeAdSets,
   applyAnalyzerActions,
+  scanZeroSpendAds,
+  applyZeroSpendAds,
   scanAdPusher,
   pushTopUpAds,
   runAutoPusherCycle,
@@ -2801,6 +2807,96 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
+    if (req.method === 'POST' && pathname === '/api/panel/sheet-preview') {
+      const body = await readJsonBody(req);
+      const data = await previewSheetActions({
+        sheetUrl: body.sheetUrl || '',
+        pastedText: body.pastedText || ''
+      });
+      return sendJson(res, 200, data);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/panel/sheet-apply') {
+      const body = await readJsonBody(req);
+      const rows = Array.isArray(body.rows) ? body.rows : [];
+      if (!rows.length) return sendJson(res, 400, { ok: false, error: 'Run Preview first and keep at least one valid row.' });
+      const accts = Array.from(new Set(rows.map(r => String(r.account || '').toUpperCase()).filter(Boolean)));
+      const preflight = preFlightCheckAccounts(accts, rows.length * 4, { allowBusyQueue: true });
+      if (!preflight.ok) return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
+      const job = registerJob({ owner: session.username, task: 'Panel Sheet Bulk Apply', accounts: accts });
+      try {
+        const data = await executeSheetActions({
+          rows,
+          userName: session.displayName,
+          jobId: job.jobId
+        });
+        return sendJson(res, 200, data);
+      } finally {
+        finishJob(job.jobId);
+      }
+    }
+
+    if (req.method === 'POST' && pathname === '/api/panel/targeting/get') {
+      const body = await readJsonBody(req);
+      const data = await fetchEntityTargeting({
+        account: body.account,
+        level: body.level || 'adsets',
+        id: body.id,
+        adsetId: body.adsetId || ''
+      });
+      return sendJson(res, 200, data);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/panel/targeting/update') {
+      const body = await readJsonBody(req);
+      const items = Array.isArray(body.items) ? body.items : [];
+      if (!items.length) return sendJson(res, 400, { ok: false, error: 'Select at least one row to update targeting.' });
+      const accts = Array.from(new Set(items.map(i => String(i.account || '').toUpperCase()).filter(Boolean)));
+      const preflight = preFlightCheckAccounts(accts, items.length * 4, { allowBusyQueue: true });
+      if (!preflight.ok) return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
+      const job = registerJob({ owner: session.username, task: 'Panel Targeting Edit', accounts: accts });
+      try {
+        const data = await updatePanelTargeting({
+          items,
+          patch: body.patch || {},
+          userName: session.displayName,
+          jobId: job.jobId
+        });
+        return sendJson(res, 200, data);
+      } finally {
+        finishJob(job.jobId);
+      }
+    }
+
+    if (req.method === 'POST' && pathname === '/api/panel/sheet-preview') {
+      const body = await readJsonBody(req);
+      const data = await previewSheetActions({
+        sheetUrl: body.sheetUrl || '',
+        pastedText: body.pastedText || ''
+      });
+      return sendJson(res, 200, data);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/panel/sheet-apply') {
+      const body = await readJsonBody(req);
+      const rows = Array.isArray(body.rows) ? body.rows : [];
+      if (!rows.length) return sendJson(res, 400, { ok: false, error: 'Run Preview first and keep at least one valid row.' });
+      const accts = Array.from(new Set(rows.map(r => String(r.account || '').toUpperCase()).filter(Boolean)));
+      const preflight = preFlightCheckAccounts(accts, rows.length * 4, { allowBusyQueue: true });
+      if (!preflight.ok) return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
+      const job = registerJob({ owner: session.username, task: 'Panel Sheet Bulk Apply', accounts: accts });
+      try {
+        const data = await executeSheetActions({
+          rows,
+          userName: session.displayName,
+          jobId: job.jobId
+        });
+        return sendJson(res, 200, data);
+      } finally {
+        finishJob(job.jobId);
+      }
+    }
+
     if (req.method === 'POST' && pathname === '/api/panel/duplicate') {
       const body = await readJsonBody(req);
       const dupType = body.type === 'campaign' ? 'campaign' : (body.type === 'ad' ? 'ad' : 'adset');
@@ -2818,6 +2914,35 @@ const server = http.createServer(async (req, res) => {
           customName: body.customName || '',
           budgetOverrideRs: body.budgetOverrideRs || null,
           statusOption: body.statusOption || 'PAUSED',
+          userName: session.displayName,
+          jobId: job.jobId
+        });
+        return sendJson(res, 200, data);
+      } finally {
+        finishJob(job.jobId);
+      }
+    }
+
+    if (req.method === 'POST' && pathname === '/api/panel/sheet-preview') {
+      const body = await readJsonBody(req);
+      const data = await previewSheetActions({
+        sheetUrl: body.sheetUrl || '',
+        pastedText: body.pastedText || ''
+      });
+      return sendJson(res, 200, data);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/panel/sheet-apply') {
+      const body = await readJsonBody(req);
+      const rows = Array.isArray(body.rows) ? body.rows : [];
+      if (!rows.length) return sendJson(res, 400, { ok: false, error: 'Run Preview first and keep at least one valid row.' });
+      const accts = Array.from(new Set(rows.map(r => String(r.account || '').toUpperCase()).filter(Boolean)));
+      const preflight = preFlightCheckAccounts(accts, rows.length * 4, { allowBusyQueue: true });
+      if (!preflight.ok) return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
+      const job = registerJob({ owner: session.username, task: 'Panel Sheet Bulk Apply', accounts: accts });
+      try {
+        const data = await executeSheetActions({
+          rows,
           userName: session.displayName,
           jobId: job.jobId
         });
@@ -3123,6 +3248,47 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === 'POST' && pathname === '/api/analyzer/zero-spend-ads') {
+      const body = await readJsonBody(req);
+      const data = await scanZeroSpendAds({
+        accounts: body.accounts || ['ALL'],
+        days: body.days || 2,
+        maxSpend: body.maxSpend !== undefined ? body.maxSpend : 5,
+        maxCpt: body.maxCpt || 250
+      });
+      return sendJson(res, 200, data);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/analyzer/zero-spend-ads/apply') {
+      const body = await readJsonBody(req);
+      const items = Array.isArray(body.items) ? body.items : [];
+      if (!items.length) return sendJson(res, 400, { ok: false, error: 'Select at least one non-spending ad first.' });
+      const accts = Array.from(new Set(items.map(i => String(i.account || '').toUpperCase()).filter(Boolean)));
+      const preflight = preFlightCheckAccounts(accts, items.length * 4, { allowBusyQueue: true });
+      if (!preflight.ok) return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
+
+      const mode = body.mode === 'pause_only' ? 'pause_only' : 'pause_and_replace';
+      const job = registerJob({ owner: session.username, task: mode === 'pause_and_replace' ? 'Non-Spend Pause & Replace' : 'Non-Spend Pause', accounts: accts });
+      sendJson(res, 202, { ok: true, started: true, jobId: job.jobId });
+      applyZeroSpendAds({
+        items,
+        mode,
+        maxCpt: body.maxCpt || 250,
+        backupMaxCpt: body.backupMaxCpt || 350,
+        partnershipMode: body.partnershipMode || 'config',
+        userName: session.displayName,
+        jobId: job.jobId,
+        onProgress: msg => {
+          broadcast('log', { jobId: job.jobId, owner: session.username, type: 'info', msg });
+          broadcast('zero_spend_progress', { jobId: job.jobId, owner: session.username, msg });
+        }
+      })
+        .then(resData => broadcast('zero_spend_done', { ...resData, jobId: job.jobId, owner: session.username }))
+        .catch(err => broadcast('zero_spend_done', { ok: false, jobId: job.jobId, owner: session.username, error: err.message }))
+        .finally(() => finishJob(job.jobId));
+      return;
+    }
+
     if (req.method === 'POST' && pathname === '/api/analyzer/apply') {
       const body = await readJsonBody(req);
       const items = (Array.isArray(body.items) ? body.items : []).filter(i => i.action && i.action !== 'Keep');
@@ -3144,6 +3310,47 @@ const server = http.createServer(async (req, res) => {
       })
         .then(resData => broadcast('analyzer_done', { ...resData, jobId: job.jobId, owner: session.username }))
         .catch(err => broadcast('analyzer_done', { ok: false, jobId: job.jobId, owner: session.username, error: err.message }))
+        .finally(() => finishJob(job.jobId));
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/analyzer/zero-spend-ads') {
+      const body = await readJsonBody(req);
+      const data = await scanZeroSpendAds({
+        accounts: body.accounts || ['ALL'],
+        days: body.days || 2,
+        maxSpend: body.maxSpend !== undefined ? body.maxSpend : 5,
+        maxCpt: body.maxCpt || 250
+      });
+      return sendJson(res, 200, data);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/analyzer/zero-spend-ads/apply') {
+      const body = await readJsonBody(req);
+      const items = Array.isArray(body.items) ? body.items : [];
+      if (!items.length) return sendJson(res, 400, { ok: false, error: 'Select at least one non-spending ad first.' });
+      const accts = Array.from(new Set(items.map(i => String(i.account || '').toUpperCase()).filter(Boolean)));
+      const preflight = preFlightCheckAccounts(accts, items.length * 4, { allowBusyQueue: true });
+      if (!preflight.ok) return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
+
+      const mode = body.mode === 'pause_only' ? 'pause_only' : 'pause_and_replace';
+      const job = registerJob({ owner: session.username, task: mode === 'pause_and_replace' ? 'Non-Spend Pause & Replace' : 'Non-Spend Pause', accounts: accts });
+      sendJson(res, 202, { ok: true, started: true, jobId: job.jobId });
+      applyZeroSpendAds({
+        items,
+        mode,
+        maxCpt: body.maxCpt || 250,
+        backupMaxCpt: body.backupMaxCpt || 350,
+        partnershipMode: body.partnershipMode || 'config',
+        userName: session.displayName,
+        jobId: job.jobId,
+        onProgress: msg => {
+          broadcast('log', { jobId: job.jobId, owner: session.username, type: 'info', msg });
+          broadcast('zero_spend_progress', { jobId: job.jobId, owner: session.username, msg });
+        }
+      })
+        .then(resData => broadcast('zero_spend_done', { ...resData, jobId: job.jobId, owner: session.username }))
+        .catch(err => broadcast('zero_spend_done', { ok: false, jobId: job.jobId, owner: session.username, error: err.message }))
         .finally(() => finishJob(job.jobId));
       return;
     }
@@ -3316,6 +3523,35 @@ const server = http.createServer(async (req, res) => {
       const job = registerJob({ owner: session.username, task: 'Geo Cleanup', accounts: accts });
       try {
         const data = await disableAdsetsGeoExpansion({ items, userName: session.displayName, jobId: job.jobId });
+        return sendJson(res, 200, data);
+      } finally {
+        finishJob(job.jobId);
+      }
+    }
+
+    if (req.method === 'POST' && pathname === '/api/panel/sheet-preview') {
+      const body = await readJsonBody(req);
+      const data = await previewSheetActions({
+        sheetUrl: body.sheetUrl || '',
+        pastedText: body.pastedText || ''
+      });
+      return sendJson(res, 200, data);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/panel/sheet-apply') {
+      const body = await readJsonBody(req);
+      const rows = Array.isArray(body.rows) ? body.rows : [];
+      if (!rows.length) return sendJson(res, 400, { ok: false, error: 'Run Preview first and keep at least one valid row.' });
+      const accts = Array.from(new Set(rows.map(r => String(r.account || '').toUpperCase()).filter(Boolean)));
+      const preflight = preFlightCheckAccounts(accts, rows.length * 4, { allowBusyQueue: true });
+      if (!preflight.ok) return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
+      const job = registerJob({ owner: session.username, task: 'Panel Sheet Bulk Apply', accounts: accts });
+      try {
+        const data = await executeSheetActions({
+          rows,
+          userName: session.displayName,
+          jobId: job.jobId
+        });
         return sendJson(res, 200, data);
       } finally {
         finishJob(job.jobId);

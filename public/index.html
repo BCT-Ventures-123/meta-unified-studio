@@ -960,6 +960,13 @@
             </div>
 
             <div class="inline-flex items-center gap-1">
+              <span class="font-bold text-slate-500">State:</span>
+              <select id="panelStateFilter" onchange="renderPanelTable()" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 outline-none">
+                <option value="ALL">All States</option>
+              </select>
+            </div>
+
+            <div class="inline-flex items-center gap-1">
               <span class="font-bold text-slate-500">Status:</span>
               <select id="panelStatusFilter" onchange="renderPanelTable()" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 outline-none">
                 <option value="ALL">All Loaded</option>
@@ -1027,8 +1034,17 @@
                   <option value="set">Set ₹</option>
                 </select>
                 <input id="panelCustomBidVal" type="number" min="0" step="any" placeholder="e.g. 3" onkeydown="if(event.key==='Enter')applyPanelBidBudgetTogether()" class="w-16 bg-white border border-slate-200 rounded px-1.5 py-0.5 text-[11px] font-semibold outline-none" />
-                <button onclick="applyPanelBidBudgetTogether()" title="Applies the Budget and/or Bid change to all ticked rows. New values show in the table (old → new). Nothing is sent to Meta until you click Push Edits." class="px-2 py-0.5 rounded bg-indigo-600 text-white font-semibold hover:bg-indigo-700">Apply to Ticked</button>
-                <button onclick="resetPanelBidBudgetEdits()" title="Undo staged budget/bid changes on ticked rows" class="px-2 py-0.5 rounded bg-white border border-slate-300 text-slate-600 font-semibold hover:bg-slate-100">Undo</button>
+                <span class="text-[11px] font-bold text-violet-800 ml-1">ROAS</span>
+                <select id="panelCustomRoasOp" class="bg-white border border-violet-200 rounded px-1 py-0.5 text-[11px] font-semibold text-violet-800 outline-none">
+                  <option value="inc_flat">+x</option>
+                  <option value="dec_flat">−x</option>
+                  <option value="inc_pct">+%</option>
+                  <option value="dec_pct">−%</option>
+                  <option value="set">Set x</option>
+                </select>
+                <input id="panelCustomRoasVal" type="number" min="0" step="0.1" placeholder="e.g. 0.2" onkeydown="if(event.key==='Enter')applyPanelBidBudgetTogether()" class="w-16 bg-white border border-violet-200 rounded px-1.5 py-0.5 text-[11px] font-semibold outline-none" />
+                <button onclick="applyPanelBidBudgetTogether()" title="Applies Budget, Bid and/or ROAS changes to all ticked rows. New values show in the table (old → new). Nothing is sent to Meta until you click Push Edits." class="px-2 py-0.5 rounded bg-indigo-600 text-white font-semibold hover:bg-indigo-700">Apply to Ticked</button>
+                <button onclick="resetPanelBidBudgetEdits()" title="Undo staged budget/bid/ROAS changes on ticked rows" class="px-2 py-0.5 rounded bg-white border border-slate-300 text-slate-600 font-semibold hover:bg-slate-100">Undo</button>
               </div>
               <span class="text-slate-300">|</span>
             </div>
@@ -1036,10 +1052,15 @@
               <button onclick="applyPanelQuickAdjust('bid', 'flat', 2)" class="px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 font-semibold hover:bg-blue-100">+₹2 Bid</button>
               <button onclick="applyPanelQuickAdjust('bid', 'flat', 5)" class="px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 font-semibold hover:bg-blue-100">+₹5 Bid</button>
               <button onclick="applyPanelQuickAdjust('bid', 'flat', -2)" class="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-700 font-semibold hover:bg-amber-100">-₹2 Bid</button>
+              <button onclick="applyPanelQuickAdjust('roas', 'flat', 0.1)" class="px-2.5 py-1 rounded-lg bg-violet-50 text-violet-800 font-semibold hover:bg-violet-100">+0.1x ROAS</button>
+              <button onclick="applyPanelQuickAdjust('roas', 'flat', 0.2)" class="px-2.5 py-1 rounded-lg bg-violet-50 text-violet-800 font-semibold hover:bg-violet-100">+0.2x ROAS</button>
+              <button onclick="applyPanelQuickAdjust('roas', 'flat', -0.1)" class="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 font-semibold hover:bg-amber-100">-0.1x ROAS</button>
               <span class="text-slate-300">|</span>
             </div>
             <button onclick="applyPanelQuickStatus('ACTIVE')" class="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 font-semibold hover:bg-slate-200">Set ACTIVE</button>
             <button onclick="applyPanelQuickStatus('PAUSED')" class="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 font-semibold hover:bg-rose-100">Set PAUSED</button>
+            <button onclick="openPanelTargetingModalForTicked()" class="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 font-bold hover:bg-indigo-100" title="Edit Location (Include & Exclude), Age, Gender, or IG Group across ticked Campaigns, Ad Sets, or Ads">🎯 Edit Targeting (Ticked)</button>
+            <button onclick="openPanelSheetModal()" class="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold hover:bg-emerald-100" title="Run Bulk Pause, Budget, Bid/ROAS, IG, Location, Age, Gender updates from a Google Sheet or pasted table">📄 Sheet Bulk Actions</button>
             <span id="panelMetaSummary" class="ml-auto text-xs font-medium text-slate-500">Click "Load Live" to fetch campaigns</span>
           </div>
         </div>
@@ -1097,9 +1118,10 @@
            ══════════════════════════════════════════════════════════════════════ -->
       <section id="view-analyzer" class="hidden space-y-4">
         <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
-          <div class="inline-flex rounded-xl bg-slate-100 p-1 border border-slate-200 text-xs font-semibold">
+          <div class="inline-flex rounded-xl bg-slate-100 p-1 border border-slate-200 text-xs font-semibold flex-wrap">
             <button onclick="setAnalyzerTab('analyze')" id="anaSubBtn-analyze" class="px-3.5 py-1.5 rounded-lg bg-white text-emerald-700 shadow-sm">Adset Analyzer</button>
             <button onclick="setAnalyzerTab('pusher')" id="anaSubBtn-pusher" class="px-3.5 py-1.5 rounded-lg text-slate-600">Ad Pusher (Top-Up)</button>
+            <button onclick="setAnalyzerTab('nospend')" id="anaSubBtn-nospend" class="px-3.5 py-1.5 rounded-lg text-slate-600">Non-Spending Ads</button>
             <button onclick="setAnalyzerTab('logs')" id="anaSubBtn-logs" class="px-3.5 py-1.5 rounded-lg text-slate-600 inline-flex items-center gap-1.5">
               <span>Analyzer Logs</span>
               <span id="anaLogsFailBadge" class="hidden px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-600 text-white">0</span>
@@ -1145,6 +1167,27 @@
               <button onclick="applyPusherSelected()" id="btnPusherApply" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-violet-600 text-white hover:bg-violet-700 transition shadow-sm">
                 <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
                 <span>Push Top-Up Ads</span>
+              </button>
+            </div>
+
+            <div id="anaControlsNoSpend" class="hidden flex flex-wrap items-center gap-2">
+              <label class="inline-flex items-center gap-1 text-xs text-slate-600">
+                <span>No Spend Days</span>
+                <input id="noSpendDays" type="number" value="2" min="1" max="14" class="w-14 rounded-lg border border-slate-300 px-2 py-1 text-xs font-semibold" />
+              </label>
+              <label class="inline-flex items-center gap-1 text-xs text-slate-600">
+                <span>Max Spend ₹</span>
+                <input id="noSpendMaxRs" type="number" value="5" min="0" step="1" class="w-16 rounded-lg border border-slate-300 px-2 py-1 text-xs font-semibold" />
+              </label>
+              <button onclick="runNoSpendScan()" id="btnNoSpendScan" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 transition">
+                <i data-lucide="search" class="w-3.5 h-3.5"></i>
+                <span>Scan Non-Spending Ads</span>
+              </button>
+              <button onclick="applyNoSpendSelected('pause_only')" id="btnNoSpendPause" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-rose-600 text-white hover:bg-rose-700 transition shadow-sm">
+                <span>🛑 Pause Selected</span>
+              </button>
+              <button onclick="applyNoSpendSelected('pause_and_replace')" id="btnNoSpendReplace" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700 transition shadow-sm">
+                <span>🔁 Pause &amp; Replace (Top Ads)</span>
               </button>
             </div>
           </div>
@@ -1296,6 +1339,47 @@
           </div>
         </div>
 
+        <!-- SUBTAB B2: NON-SPENDING ADS (2-3 DAYS PAUSE & TOP-AD REPLACE) -->
+        <div id="anaPanel-nospend" class="hidden space-y-3">
+          <div class="bg-white rounded-xl border border-slate-200 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="font-bold text-slate-800">Active Ads With Near-Zero Spend (2–3+ Days Old)</span>
+              <span id="noSpendSummaryPill" class="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 font-semibold">Not scanned yet</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <select id="noSpendStateFilter" onchange="renderNoSpendTable()" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold outline-none">
+                <option value="ALL">All States</option>
+              </select>
+              <input id="noSpendSearch" type="text" oninput="renderNoSpendTable()" placeholder="Include Root, Lang, Campaign, Ad Set..." class="w-56 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs outline-none focus:border-indigo-500" />
+              <input id="noSpendExclude" type="text" oninput="renderNoSpendTable()" placeholder="Exclude..." class="w-36 rounded-lg border border-rose-200 bg-rose-50/40 px-2.5 py-1 text-xs outline-none focus:border-rose-500" />
+              <button type="button" onclick="toggleSelectAllNoSpend(true)" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Select All Visible</button>
+              <button type="button" onclick="toggleSelectAllNoSpend(false)" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Clear</button>
+            </div>
+          </div>
+
+          <div id="noSpendApplyStatusBanner" class="hidden rounded-2xl border p-4 text-xs shadow-sm space-y-2"></div>
+
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-x-auto thin-scroll">
+            <table class="w-full text-left text-xs">
+              <thead class="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase text-[11px]">
+                <tr>
+                  <th class="p-3 w-8"><input type="checkbox" id="noSpendSelectAllChk" onchange="toggleSelectAllNoSpend(this.checked)" class="rounded border-slate-300" /></th>
+                  <th class="p-3">Account / State</th>
+                  <th class="p-3">Ad &amp; Ad Set / Campaign</th>
+                  <th class="p-3">Age</th>
+                  <th class="p-3">Window Spend</th>
+                  <th class="p-3">Root / Lang</th>
+                  <th class="p-3">Top Ads Replacement Preview</th>
+                  <th class="p-3">Result</th>
+                </tr>
+              </thead>
+              <tbody id="noSpendTableBody" class="divide-y divide-slate-100">
+                <tr><td colspan="8" class="p-8 text-center text-slate-400">Set <strong>No Spend Days</strong> (e.g. 2 or 3) and click <strong>Scan Non-Spending Ads</strong> to find stagnant ads you can pause &amp; replace with same-Root/Lang Top Ads.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
         <!-- SUBTAB C: ANALYZER & PUSHER LOGS (SEPARATE FROM PAUSING PANEL) -->
         <div id="anaPanel-logs" class="hidden bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-3">
@@ -1379,10 +1463,16 @@
             </div>
           </div>
 
-          <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 text-xs items-end">
+          <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-9 gap-2 text-xs items-end">
             <div>
               <label class="block text-[11px] font-semibold text-slate-600 mb-0.5">Account</label>
               <select id="topAdsAccountFilter" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-semibold"></select>
+            </div>
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 mb-0.5">State (Multi)</label>
+              <select id="topAdsMainStateFilter" onchange="renderTopAdsCurrentLever()" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-semibold">
+                <option value="ALL">All States</option>
+              </select>
             </div>
             <div>
               <label class="block text-[11px] font-semibold text-slate-600 mb-0.5">Max CPT (₹)</label>
@@ -2838,8 +2928,15 @@
       </div>
       <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-2">
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <span class="font-bold text-slate-800">Target Campaigns (All 8 Accounts)</span>
-          <div class="flex items-center gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="font-bold text-slate-800">Target Campaigns (All 8 Accounts)</span>
+            <span id="topAdSetsActionableSummary" class="text-[11px] font-semibold text-indigo-700"></span>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <label class="inline-flex items-center gap-1 font-semibold text-emerald-800 cursor-pointer" title="Exclude Full campaigns & campaigns that already contain every selected Root/Lang ad set">
+              <input type="checkbox" id="topAdSetsOnlyActionable" checked onchange="renderTopAdSetsDeployCampaigns()" class="rounded border-emerald-400" />
+              <span>Only Needing New Sets</span>
+            </label>
             <label class="inline-flex items-center gap-1 font-semibold text-slate-700 cursor-pointer">
               <input type="checkbox" id="topAdSetsIncludePaused" onchange="reloadTopAdSetsDeployCampaigns()" class="rounded border-slate-300" />
               <span>Include Paused</span>
@@ -2849,6 +2946,7 @@
         </div>
         <div class="flex flex-wrap sm:flex-nowrap items-center gap-2">
           <select id="topAdSetsTgtAcctFilter" onchange="renderTopAdSetsDeployCampaigns()" class="shrink-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold"></select>
+          <select id="topAdSetsTgtStateFilter" onchange="renderTopAdSetsDeployCampaigns()" class="shrink-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold"><option value="ALL">All States</option></select>
           <input id="topAdSetsTgtSearch" type="text" oninput="renderTopAdSetsDeployCampaigns()" placeholder="Filter by State, Name, Account..." class="flex-1 min-w-[160px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5" />
           <button type="button" onclick="toggleTopAdSetsDeployAllVisible()" class="shrink-0 px-3 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 font-semibold">Select All</button>
         </div>
@@ -2968,10 +3066,158 @@
     </div>
   </div>
 
-  <!-- Live account queue (Relaunch / Top Ads / Top Ad Sets): one row per account -->
-  <div id="queuePanel" class="hidden fixed bottom-4 right-4 z-40 w-72 max-h-[70vh] overflow-y-auto thin-scroll space-y-2"></div>
+  <!-- Panel Cascading Audience & Targeting Editor Modal -->
+  <div id="modalPanelTargeting" class="hidden fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4">
+    <div class="w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-slate-200 p-5 space-y-3 text-xs max-h-[90vh] flex flex-col">
+      <div class="flex items-start justify-between gap-2 border-b border-slate-200 pb-3">
+        <div>
+          <h3 id="ptModalTitle" class="text-sm sm:text-base font-bold text-slate-900">🎯 Edit Audience, Location &amp; Detailed Targeting (IG)</h3>
+          <p id="ptModalSub" class="text-[11px] text-slate-500">Stepped controls — only sections switched away from "Keep Current" are changed on Meta.</p>
+        </div>
+        <button type="button" onclick="closeModal('modalPanelTargeting')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Close</button>
+      </div>
+
+      <div id="ptCurrentLiveBox" class="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3 text-[11px] space-y-1 text-indigo-950"></div>
+
+      <div class="flex-1 overflow-y-auto thin-scroll space-y-3 pr-1">
+        <!-- STEP 1: LOCATION INCLUDE -->
+        <div class="rounded-xl border border-slate-200 p-3 space-y-2 bg-slate-50/60">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <label class="font-bold text-slate-800">1. Location — Include</label>
+            <select id="ptIncludeMode" onchange="togglePtStepPanels()" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-semibold">
+              <option value="keep">Keep Current Location(s)</option>
+              <option value="add">➕ Add Location(s) to Existing</option>
+              <option value="replace">🔁 Replace All Locations</option>
+            </select>
+          </div>
+          <div id="ptIncludeWrap" class="hidden space-y-2 pt-1">
+            <select id="ptLocInclude" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"></select>
+            <div id="ptGeoPicker"></div>
+          </div>
+        </div>
+
+        <!-- STEP 2: LOCATION EXCLUDE -->
+        <div class="rounded-xl border border-slate-200 p-3 space-y-2 bg-rose-50/30">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <label class="font-bold text-rose-900">2. Location — Exclude</label>
+            <select id="ptExcludeMode" onchange="togglePtStepPanels()" class="rounded-lg border border-rose-200 bg-white px-2.5 py-1 font-semibold">
+              <option value="keep">Keep Current Exclusions</option>
+              <option value="add">➕ Add Excluded Place(s)</option>
+              <option value="replace">🔁 Replace Exclusions</option>
+              <option value="clear">🗑 Clear All Exclusions</option>
+            </select>
+          </div>
+          <div id="ptExcludeWrap" class="hidden space-y-1.5 pt-1">
+            <input id="ptLocExclude" list="excludeLocSuggestions" type="text" placeholder="Pick locations or type cities (e.g. Hyderabad, Pune)" class="w-full rounded-xl border border-rose-200 bg-white px-3 py-2 text-xs" />
+          </div>
+        </div>
+
+        <!-- STEP 3: AUDIENCE (AGE & GENDER) -->
+        <div class="rounded-xl border border-slate-200 p-3 space-y-2 bg-slate-50/60">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <label class="font-bold text-slate-800">3. Audience — Age &amp; Gender</label>
+            <div class="flex items-center gap-2">
+              <select id="ptAgeMode" onchange="togglePtStepPanels()" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold">
+                <option value="keep">Age: Keep Current</option>
+                <option value="edit">✏️ Change Age</option>
+              </select>
+              <select id="ptGenderMode" onchange="togglePtStepPanels()" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold">
+                <option value="keep">Gender: Keep Current</option>
+                <option value="edit">✏️ Change Gender</option>
+              </select>
+            </div>
+          </div>
+          <div id="ptAudienceWrap" class="hidden grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+            <div id="ptAgeInputs" class="hidden sm:col-span-2 grid grid-cols-2 gap-2">
+              <div><label class="block text-[10px] font-bold text-slate-500 uppercase mb-0.5">Min Age</label><input id="ptAgeMin" type="number" min="18" max="65" value="24" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold" /></div>
+              <div><label class="block text-[10px] font-bold text-slate-500 uppercase mb-0.5">Max Age</label><input id="ptAgeMax" type="number" min="18" max="65" value="64" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold" /></div>
+            </div>
+            <div id="ptGenderInputWrap" class="hidden">
+              <label class="block text-[10px] font-bold text-slate-500 uppercase mb-0.5">Gender</label>
+              <select id="ptGender" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold">
+                <option value="ALL">All Genders</option>
+                <option value="MALE">Male Only</option>
+                <option value="FEMALE">Female Only</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <!-- STEP 4: DETAILED TARGETING (IG GROUP) -->
+        <div class="rounded-xl border border-slate-200 p-3 space-y-2 bg-slate-50/60">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <label class="font-bold text-slate-800">4. Detailed Targeting — Interest Group (IG)</label>
+            <select id="ptIgMode" onchange="togglePtStepPanels()" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-semibold">
+              <option value="keep">Keep Current IG</option>
+              <option value="set">🎯 Set IG Preset</option>
+              <option value="broad">🌐 Clear to Broad (No IG)</option>
+            </select>
+          </div>
+          <div id="ptIgWrap" class="hidden pt-1">
+            <select id="ptIgSelect" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold"></select>
+          </div>
+        </div>
+      </div>
+
+      <div class="flex items-center justify-between gap-2 border-t border-slate-200 pt-2.5">
+        <label class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 cursor-pointer">
+          <input type="checkbox" id="ptIncludePausedAdsets" class="rounded border-slate-300" />
+          <span>On Campaigns, also update Paused Ad Sets</span>
+        </label>
+        <div class="flex items-center gap-2">
+          <button type="button" onclick="closeModal('modalPanelTargeting')" class="px-4 py-2 rounded-xl font-semibold bg-slate-100">Cancel</button>
+          <button type="button" id="btnApplyPanelTargeting" onclick="submitPanelTargetingUpdate()" class="px-4 py-2 rounded-xl font-bold bg-indigo-600 text-white hover:bg-indigo-700">Apply Targeting to Meta</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Google Sheet Bulk Actions Modal -->
+  <div id="modalPanelSheet" class="hidden fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4">
+    <div class="w-full max-w-5xl bg-white rounded-2xl shadow-2xl border border-slate-200 p-5 space-y-3 text-xs max-h-[90vh] flex flex-col">
+      <div class="flex flex-wrap items-start justify-between gap-2 border-b border-slate-200 pb-3">
+        <div>
+          <h3 class="text-sm sm:text-base font-bold text-slate-900">📄 Google Sheet Bulk Actions (Status, Budget, Bid/ROAS, Rename, IG, Location, Age, Gender)</h3>
+          <p class="text-[11px] text-slate-500">Put Target ID(s) (Campaign, Ad Set, or Ad ID) in your Google Sheet using the pattern below — leave blank any column you don't want to change.</p>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <button type="button" onclick="copyPanelSheetPattern()" class="px-2.5 py-1.5 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 font-semibold hover:bg-indigo-100">📋 Copy Pattern Headers</button>
+          <button type="button" onclick="downloadPanelSheetTemplate()" class="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold hover:bg-emerald-100">⬇ Sample CSV</button>
+          <button type="button" onclick="closeModal('modalPanelSheet')" class="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Close</button>
+        </div>
+      </div>
+
+      <div class="rounded-xl bg-slate-50 border border-slate-200 p-2.5 text-[11px] space-y-1">
+        <div class="font-bold text-slate-700">Exact Column Pattern: <code class="font-mono text-indigo-700">Account | Target ID | Action | Budget | Bid / ROAS | Rename | IG | Include Location | Exclude Location | Age | Gender</code></div>
+        <div class="text-slate-500">Examples: Action = <code>PAUSED</code> or <code>ACTIVE</code> · Budget = <code>600</code>, <code>+20%</code>, <code>-40%</code> · Bid/ROAS = <code>130</code> or <code>1.5x</code> · Include Location = <code>Maharashtra</code> (or <code>+Gujarat</code> to add) · Exclude = <code>Hyderabad, Pune</code> (or <code>clear</code>) · IG = <code>IG9b</code> or <code>Broad</code> · Age = <code>25-55</code> · Gender = <code>Male</code>/<code>Female</code>/<code>All</code></div>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-4 gap-2">
+        <input id="panelSheetUrl" type="text" placeholder="Paste Google Sheet Link (set Sheet View access: Anyone with link)..." class="md:col-span-3 rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+        <button type="button" id="btnPreviewPanelSheet" onclick="previewPanelSheet()" class="rounded-xl bg-slate-900 text-white font-bold px-3 py-2 hover:bg-slate-800">🔍 Preview Changes</button>
+      </div>
+
+      <textarea id="panelSheetPaste" rows="3" placeholder="OR paste rows directly from Google Sheets / Excel here (Tab or Comma separated)..." class="w-full rounded-xl border border-slate-300 px-3 py-2 text-[11px] font-mono"></textarea>
+
+      <div id="panelSheetPreviewWrap" class="flex-1 overflow-y-auto thin-scroll border border-slate-200 rounded-xl bg-slate-50/50">
+        <p class="p-6 text-center text-slate-400">Paste a Google Sheet URL or rows above and click <strong>Preview Changes</strong> to inspect every row before applying to Meta.</p>
+      </div>
+
+      <div class="flex items-center justify-between gap-2 border-t border-slate-200 pt-2">
+        <span id="panelSheetSummary" class="font-semibold text-slate-600">0 rows parsed</span>
+        <div class="flex items-center gap-2">
+          <button type="button" onclick="closeModal('modalPanelSheet')" class="px-4 py-2 rounded-xl font-semibold bg-slate-100">Cancel</button>
+          <button type="button" id="btnApplyPanelSheet" onclick="applyPanelSheetChanges()" class="px-4 py-2 rounded-xl font-bold bg-emerald-600 text-white hover:bg-emerald-700">⚡ Execute Valid Changes</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Live account queue (Relaunch / Top Ads / Top Ad Sets): collapsible right-edge sidebar -->
+  <div id="queuePanel" class="hidden fixed right-0 top-24 z-40 flex items-start justify-end pointer-events-none"></div>
 
   <script src="/acct-multi.js"></script>
+  <script src="/state-multi.js"></script>
   <script src="/loc-multi.js"></script>
   <script src="/geo-picker.js"></script>
   <script src="/app.js"></script>
