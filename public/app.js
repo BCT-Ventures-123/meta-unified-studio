@@ -8594,7 +8594,9 @@ function calcTopPerfScore(sales, cpt, refCpt = 250) {
   if (s <= 0 || c <= 0 || c >= 99999) return 0;
   const effCpt = Math.max(80, c);
   const target = Math.max(100, Number(refCpt) || 250);
-  return Math.log10(s + 1) * (target / effCpt);
+  // Sales volume dominates within target CPT ("end goal is our sale"); lower CPT boosts comparable-volume winners
+  const cptFactor = Math.max(0.35, 1 + 0.5 * ((target - effCpt) / target));
+  return s * cptFactor;
 }
 
 function compareTopPerf(aSales, aCpt, bSales, bCpt, refCpt = 250) {
@@ -8830,7 +8832,7 @@ function isAdAlreadyInIndexMeta(ad, tgtMeta) {
   if (ad.videoId && (tgtMeta.videoIds || []).includes(ad.videoId)) return true;
   if (ad.imageHash && (tgtMeta.imageHashes || []).includes(ad.imageHash)) return true;
   if (ad.normName && (tgtMeta.names || []).includes(ad.normName)) return true;
-  const sameRL = tgtMeta.product === ad.product && tgtMeta.offer.toLowerCase() === ad.offer.toLowerCase() && tgtMeta.lang.toLowerCase() === ad.lang.toLowerCase();
+  const sameRL = tgtMeta.product === ad.product && uiRootKey(tgtMeta.offer) === uiRootKey(ad.offer) && uiLangOrHindi(tgtMeta.lang).toLowerCase() === uiLangOrHindi(ad.lang).toLowerCase();
   if (sameRL && ad.num > 0 && (tgtMeta.nums || []).includes(ad.num)) return true;
   return false;
 }
@@ -8848,7 +8850,7 @@ function getMatchingExistingAdsetsForAds(adsList, { targetStateFilter = '' } = {
     const own = uiOwnProduct(m.adsetName);
     if (own && own !== campProd) return false;
     if (!wantKeys.has(keyOf(campProd, m.offer, m.lang))) return false;
-    if (!isLangAllowedForStateUi(m.lang, m.state)) return false;
+    if (!isLangAllowedForStateUi(m.lang, m.state, { campaignName: m.campaignName, allStates: m.allStates, existingLangs: m.campaignExistingLangs })) return false;
     if (tgtArr.length && !tgtArr.includes(m.state)) return false;
     return true;
   }).sort((a, b) => a.state.localeCompare(b.state) || a.account.localeCompare(b.account) || a.adsetName.localeCompare(b.adsetName));
@@ -8890,13 +8892,14 @@ function renderTopAdsLeverState(filteredPre) {
   // State-wise best ad sets leaderboard
   const byAs = new Map();
   filtered.forEach(r => {
-    if (!byAs.has(r.adsetId)) byAs.set(r.adsetId, { ...r, count: 0, totalSales: 0, bestCpt: r.cpt });
+    if (!byAs.has(r.adsetId)) byAs.set(r.adsetId, { ...r, count: 0, totalSales: 0, totalSpend: 0, bestCpt: r.cpt });
     const g = byAs.get(r.adsetId);
     g.count++;
-    g.totalSales += r.sales;
+    g.totalSales += Number(r.sales || 0);
+    g.totalSpend += Number(r.spend || 0);
     if (r.cpt < g.bestCpt) g.bestCpt = r.cpt;
   });
-  const lbRows = Array.from(byAs.values()).sort((a, b) => compareTopPerf(a.totalSales, a.bestCpt, b.totalSales, b.bestCpt));
+  const lbRows = Array.from(byAs.values()).sort((a, b) => compareTopPerf(a.totalSales, a.totalSales > 0 ? (a.totalSpend / a.totalSales) : a.bestCpt, b.totalSales, b.totalSales > 0 ? (b.totalSpend / b.totalSales) : b.bestCpt));
   lbEl.innerHTML = lbRows.map(g => `
     <div class="p-2.5 space-y-0.5 hover:bg-slate-50">
       <div class="flex items-center justify-between gap-2">
@@ -8917,7 +8920,7 @@ function renderTopAdsLeverState(filteredPre) {
     seenKey.add(dk);
     const matchingTgts = chosenSingleMeta
       ? [chosenSingleMeta]
-      : tgtAdsets.filter(m => m.product === a.product && m.offer.toLowerCase() === a.offer.toLowerCase() && m.lang.toLowerCase() === a.lang.toLowerCase() && m.state !== a.state);
+      : tgtAdsets.filter(m => m.product === a.product && uiRootKey(m.offer) === uiRootKey(a.offer) && uiLangOrHindi(m.lang).toLowerCase() === uiLangOrHindi(a.lang).toLowerCase() && m.state !== a.state);
     const missingInCount = matchingTgts.filter(m => !isAdAlreadyInIndexMeta(a, m)).length;
     dedupedSrc.push({ ...a, missingInCount, totalTgts: matchingTgts.length });
   }
@@ -9060,11 +9063,11 @@ async function deploySelectedCrossStateToAllMatching() {
 
   let targets = [];
   if (tgtAsId && idxMap[tgtAsId]) {
-    targets = [{ ...idxMap[tgtAsId], preScanned: true }];
+    targets = [{ ...idxMap[tgtAsId] }];
   } else {
     targets = getMatchingExistingAdsetsForAds(sourceAds, { targetStateFilter: tgtStates })
-      .filter(m => sourceAds.some(a => a.product === m.product && a.offer.toLowerCase() === m.offer.toLowerCase() && a.lang.toLowerCase() === m.lang.toLowerCase() && m.state !== a.state && !isAdAlreadyInIndexMeta(a, m)))
-      .map(m => ({ ...m, preScanned: true }));
+      .filter(m => sourceAds.some(a => a.product === m.product && uiRootKey(a.offer) === uiRootKey(m.offer) && uiLangOrHindi(a.lang).toLowerCase() === uiLangOrHindi(m.lang).toLowerCase() && m.state !== a.state && !isAdAlreadyInIndexMeta(a, m)))
+      .map(m => ({ ...m }));
   }
   if (!targets.length) return showErrorBanner('No matching existing ad sets in Target State(s) are missing the selected Top Ad(s).');
 
@@ -9095,7 +9098,12 @@ function renderTopAdsLeverGlobal(filtered) {
     if (!gMap.has(k)) gMap.set(k, { product: r.product, offer: r.offer, lang: r.lang, ads: [] });
     gMap.get(k).ads.push(r);
   }
-  const groups = STATE.topAdsSort ? Array.from(gMap.values()) : Array.from(gMap.values()).sort((a, b) => compareTopPerf(a.ads[0].sales, a.ads[0].cpt, b.ads[0].sales, b.ads[0].cpt));
+  const groups = STATE.topAdsSort ? Array.from(gMap.values()) : Array.from(gMap.values()).sort((a, b) => {
+    const agg = grp => grp.ads.reduce((acc, x) => ({ s: acc.s + Number(x.sales || 0), sp: acc.sp + Number(x.spend || 0) }), { s: 0, sp: 0 });
+    const aa = agg(a);
+    const bb = agg(b);
+    return compareTopPerf(aa.s, aa.s > 0 ? (aa.sp / aa.s) : a.ads[0].cpt, bb.s, bb.s > 0 ? (bb.sp / bb.s) : b.ads[0].cpt);
+  });
   if (!groups.length) {
     wrap.innerHTML = '<div class="bg-white rounded-2xl border border-slate-200 p-8 text-center text-xs text-slate-400">No Top Ads match your filters.</div>';
     updateTopAdsSelectionChrome();
@@ -9156,7 +9164,12 @@ function renderTopAdSetsLeverGlobal(filtered) {
     if (!gMap.has(k)) gMap.set(k, { product: s.product, offer: s.offer, lang: s.lang, sets: [] });
     gMap.get(k).sets.push(s);
   }
-  const groups = STATE.topAdsSort ? Array.from(gMap.values()) : Array.from(gMap.values()).sort((a, b) => compareTopPerf(a.sets[0].totalSales, a.sets[0].avgCpt || a.sets[0].bestCpt, b.sets[0].totalSales, b.sets[0].avgCpt || b.sets[0].bestCpt));
+  const groups = STATE.topAdsSort ? Array.from(gMap.values()) : Array.from(gMap.values()).sort((a, b) => {
+    const agg = grp => grp.sets.reduce((acc, x) => ({ s: acc.s + Number(x.totalSales || 0), sp: acc.sp + Number(x.totalSpend || 0) }), { s: 0, sp: 0 });
+    const aa = agg(a);
+    const bb = agg(b);
+    return compareTopPerf(aa.s, aa.s > 0 ? (aa.sp / aa.s) : (a.sets[0].avgCpt || a.sets[0].bestCpt), bb.s, bb.s > 0 ? (bb.sp / bb.s) : (b.sets[0].avgCpt || b.sets[0].bestCpt));
+  });
   wrap.innerHTML = groups.map(g => {
     const shown = g.sets.slice(0, 12);
     const allChk = shown.length > 0 && shown.every(x => STATE.topAdSetsSelectedIds.has(x.adsetId));
@@ -9212,15 +9225,36 @@ function uiLangOrHindi(lang) {
 function uiAdProduct(a) { return uiOwnProduct(a && a.adName) || String((a && a.product) || '').toUpperCase() || uiCampaignProduct(a && a.campaignName); }
 const uiRootKey = r => String(r || '').toLowerCase().replace(/[^a-z0-9]/g, '').replace(/(videos?|video)$/, '').replace(/s$/, '');
 
-function isLangAllowedForStateUi(lang, state) {
+function isLangAllowedForStateUi(lang, state, extra = {}) {
   const map = (STATE.stateAllowedLangs && Object.keys(STATE.stateAllowedLangs).length) ? STATE.stateAllowedLangs : {};
   const l = uiLangOrHindi(lang).toLowerCase();
+  if (l === 'english') return true;
   const s = String(state || '').trim().toLowerCase();
-  if (!s || s === 'unmapped' || s === 'pan india') return true;
-  if (map[s]) return map[s].includes('*') || map[s].includes(l);
-  const matched = Object.keys(map).filter(k => k !== 'up' && k !== 'mp' && k !== 'ncr' && s.includes(k)).sort((a, b) => b.length - a.length);
-  if (!matched.length) return true;
-  return matched.some(k => map[k].includes('*') || map[k].includes(l));
+  const cName = String((extra && extra.campaignName) || '');
+  const allStates = Array.isArray(extra && extra.allStates) ? extra.allStates : [];
+  const scanned = Array.isArray(extra && extra.existingLangs)
+    ? extra.existingLangs.map(x => uiLangOrHindi(x).toLowerCase()).filter(Boolean)
+    : [];
+  const checkSingle = st => {
+    const stLow = String(st || '').trim().toLowerCase();
+    if (!stLow || stLow === 'unmapped' || stLow === 'pan india') return true;
+    if (map[stLow]) return map[stLow].includes('*') || map[stLow].includes(l);
+    const matched = Object.keys(map).filter(k => k !== 'up' && k !== 'mp' && k !== 'ncr' && stLow.includes(k)).sort((a, b) => b.length - a.length);
+    if (!matched.length) return true;
+    return matched.some(k => map[k].includes('*') || map[k].includes(l));
+  };
+  const isMultiOrUnsure = !s || s === 'unmapped' || s === 'pan india' || s === 'north india' || s === 'south india'
+    || (allStates.length > 0 && allStates.length !== 1)
+    || allStates.some(x => /^(?:north india|south india|pan india|unmapped)$/i.test(String(x || '').trim()))
+    || /\b(?:south|pan\s*india|multi\s*state|all\s*states?)\b/i.test(cName)
+    || (/\bnorth\b/i.test(cName) && !/\bnorth\s+bengal\b/i.test(cName))
+    || (!map[s] && !Object.keys(map).some(k => k !== 'up' && k !== 'mp' && k !== 'ncr' && s.includes(k)));
+  if (isMultiOrUnsure) {
+    if (scanned.length) return scanned.includes(l);
+    if (allStates.length) return allStates.some(checkSingle);
+    return checkSingle(state);
+  }
+  return checkSingle(allStates[0] || state);
 }
 
 async function openTopAdSetsDeployModal(leverKind) {
@@ -9253,12 +9287,16 @@ function topAdSetCampNeedMeta(c, sourceAdSets, maxCap) {
   const activeCnt = Number(c.activeAdsetCount !== undefined ? c.activeAdsetCount : (c.adsetCount || 0));
   const slotsLeft = Math.max(0, maxCap - activeCnt);
   const campProd = uiCampaignProduct(c.campaignName);
-  const existingRL = new Set((c.existingRootLangKeys || []).map(k => String(k || '').toLowerCase()));
-  const matchingSets = (sourceAdSets || []).filter(sa => (uiOwnProduct(sa.adsetName) || String(sa.product || '').toUpperCase() || uiCampaignProduct(sa.campaignName)) === campProd && isLangAllowedForStateUi(sa.lang, c.state));
+  const normRLKey = (prod, off, lng) => `${String(prod || '').toUpperCase()}::${uiRootKey(off)}::${uiLangOrHindi(lng).toLowerCase()}`;
+  const existingRL = new Set((c.existingRootLangKeys || []).map(k => {
+    const p = String(k || '').split('::');
+    return p.length >= 3 ? normRLKey(p[0], p[1], p[2]) : String(k || '').toLowerCase();
+  }));
+  const matchingSets = (sourceAdSets || []).filter(sa => (uiOwnProduct(sa.adsetName) || String(sa.product || '').toUpperCase() || uiCampaignProduct(sa.campaignName)) === campProd && isLangAllowedForStateUi(sa.lang, c.state, { campaignName: c.campaignName, allStates: c.allStates, existingLangs: c.existingLangs }));
   let alreadyHaveCount = 0;
   for (const sa of matchingSets) {
     const sProd = uiOwnProduct(sa.adsetName) || String(sa.product || '').toUpperCase() || uiCampaignProduct(sa.campaignName);
-    const key = `${sProd}::${String(sa.offer || '').toLowerCase()}::${String(sa.lang || '').toLowerCase()}`.toLowerCase();
+    const key = normRLKey(sProd, sa.offer, sa.lang);
     if (sa.offer && sa.lang && existingRL.has(key)) alreadyHaveCount++;
   }
   const newNeededCount = Math.max(0, matchingSets.length - alreadyHaveCount);
@@ -9825,7 +9863,7 @@ async function renderTopDeployTargetOptions() {
         const own = uiOwnProduct(m.adsetName);
         if (own && own !== campProd) return false; // crossed ad set (MT ad set in AT campaign or the other way)
         if (!m.offer || !wantKeys.has(keyOf(campProd, m.offer, m.lang))) return false;
-        if (!isLangAllowedForStateUi(m.lang, m.state)) return false;
+        if (!isLangAllowedForStateUi(m.lang, m.state, { campaignName: m.campaignName, allStates: m.allStates, existingLangs: m.campaignExistingLangs })) return false;
         if (q && !matchesMultiSearch(q, [m.account, m.state, m.adsetName, m.campaignName, m.adsetId, m.offer, m.lang])) return false;
         return true;
       }).sort((a, b) => a.state.localeCompare(b.state) || a.account.localeCompare(b.account) || a.adsetName.localeCompare(b.adsetName));
@@ -9874,7 +9912,7 @@ async function renderTopDeployTargetOptions() {
     }
     const camps = (ctx.campaigns || []).filter(c => c.sampleAdsetId && inAcct(c.account)
       && srcProducts.has(uiCampaignProduct(c.campaignName))
-      && ctx.sourceAds.some(a => uiAdProduct(a) === uiCampaignProduct(c.campaignName) && isLangAllowedForStateUi(a.lang, c.state))
+      && ctx.sourceAds.some(a => uiAdProduct(a) === uiCampaignProduct(c.campaignName) && isLangAllowedForStateUi(a.lang, c.state, { campaignName: c.campaignName, allStates: c.allStates, existingLangs: c.existingLangs }))
       && (!q || matchesMultiSearch(q, [c.account, c.state, c.campaignName, c.campaignId])));
     wrap.innerHTML = camps.map(c => `
       <label class="flex items-center justify-between gap-2 p-1.5 rounded hover:bg-white cursor-pointer">
@@ -9932,7 +9970,7 @@ async function confirmTopAdsDeployExecution() {
     targets = Array.from(ctx.selectedTargetIds).map(id => {
       const m = idxMap[id];
       if (!m) return null;
-      return preIdx[id] ? { ...m, preScanned: true } : m;
+      return { ...m };
     }).filter(Boolean);
   } else {
     targets = (ctx.campaigns || [])
