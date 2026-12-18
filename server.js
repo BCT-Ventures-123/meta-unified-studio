@@ -162,6 +162,7 @@ const {
 } = require('./lib/auth');
 const {
   fetchPanelCampaigns,
+  fetchPanelAccountDetails,
   fetchPanelAdSets,
   fetchPanelAds,
   lookupPanelById,
@@ -175,7 +176,9 @@ const {
   scanAdsetsGeoExpansion,
   disableAdsetsGeoExpansion,
   loadPanelEditLogs,
-  clearPanelEditLogs
+  clearPanelEditLogs,
+  getUserPanelViews,
+  saveUserPanelViews
 } = require('./lib/panel');
 const {
   analyzeAdSets,
@@ -526,6 +529,7 @@ async function buildBootstrapPayload(session) {
     },
     topAdsAutoScan: getTopAdsAutoScanConfig(),
     topAdsLastScannedAt: (getLastTopAdsScan() && getLastTopAdsScan().scannedAt) || 0,
+    panelViews: getUserPanelViews(session.username),
     queues: getQueuesSnapshot(),
     stagedQueue: st.stagedQueue || [],
     launchHistory: (st.launchHistory || []).slice(-25).reverse(),
@@ -2664,9 +2668,21 @@ const server = http.createServer(async (req, res) => {
     }
 
     // ── PANEL CONTROL ROUTES (from paneleditor) ──
+    if (req.method === 'GET' && pathname === '/api/panel/views') {
+      return sendJson(res, 200, { ok: true, ...getUserPanelViews(session.username) });
+    }
+
+    if ((req.method === 'PUT' || req.method === 'POST') && pathname === '/api/panel/views') {
+      const body = await readJsonBody(req);
+      const saved = saveUserPanelViews(session.username, body || {});
+      return sendJson(res, 200, { ok: true, ...saved });
+    }
+
     if (req.method === 'POST' && pathname === '/api/panel/fetch') {
       const body = await readJsonBody(req);
-      const view = body.view === 'campaigns' ? 'campaigns' : (body.view === 'ads' ? 'ads' : 'adsets');
+      const view = body.view === 'campaigns'
+        ? 'campaigns'
+        : (body.view === 'ads' ? 'ads' : (body.view === 'accounts' ? 'accounts' : 'adsets'));
       const dateOpts = {
         datePreset: body.datePreset || 'today',
         since: body.since || '',
@@ -2674,20 +2690,22 @@ const server = http.createServer(async (req, res) => {
       };
       const data = view === 'campaigns'
         ? await fetchPanelCampaigns({ accounts: body.accounts || ['ALL'], includePaused: !!body.includePaused, ...dateOpts })
-        : (view === 'ads'
-          ? await fetchPanelAds({
-              accounts: body.accounts || ['ALL'],
-              includePaused: !!body.includePaused,
-              campaignScope: Array.isArray(body.campaignScope) ? body.campaignScope : [],
-              adsetScope: Array.isArray(body.adsetScope) ? body.adsetScope : [],
-              ...dateOpts
-            })
-          : await fetchPanelAdSets({
-              accounts: body.accounts || ['ALL'],
-              includePaused: !!body.includePaused,
-              scopeItems: Array.isArray(body.scopeItems) ? body.scopeItems : [],
-              ...dateOpts
-            }));
+        : (view === 'accounts'
+          ? await fetchPanelAccountDetails({ accounts: body.accounts || ['ALL'], ...dateOpts })
+          : (view === 'ads'
+            ? await fetchPanelAds({
+                accounts: body.accounts || ['ALL'],
+                includePaused: !!body.includePaused,
+                campaignScope: Array.isArray(body.campaignScope) ? body.campaignScope : [],
+                adsetScope: Array.isArray(body.adsetScope) ? body.adsetScope : [],
+                ...dateOpts
+              })
+            : await fetchPanelAdSets({
+                accounts: body.accounts || ['ALL'],
+                includePaused: !!body.includePaused,
+                scopeItems: Array.isArray(body.scopeItems) ? body.scopeItems : [],
+                ...dateOpts
+              })));
       return sendJson(res, 200, data);
     }
 
@@ -2901,7 +2919,14 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const dupType = body.type === 'campaign' ? 'campaign' : (body.type === 'ad' ? 'ad' : 'adset');
       const tgtAcct = String(body.targetAccount || body.account || '').toUpperCase();
-      const preflight = preFlightCheckAccounts([tgtAcct], dupType === 'campaign' && tgtAcct !== String(body.account || '').toUpperCase() ? 12 : 4);
+      const hasDupOverrides = !!(
+        String(body.igOverride || '').trim() ||
+        String(body.locationOverride || '').trim() ||
+        (body.bidOverrideRs && Number(body.bidOverrideRs) > 0) ||
+        (body.roasOverride && Number(body.roasOverride) > 0) ||
+        (body.budgetOverrideRs && Number(body.budgetOverrideRs) > 0)
+      );
+      const preflight = preFlightCheckAccounts([tgtAcct], dupType === 'campaign' && (tgtAcct !== String(body.account || '').toUpperCase() || hasDupOverrides) ? 12 : 4);
       if (!preflight.ok) return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
       const job = registerJob({ owner: session.username, task: 'Panel Duplicate', accounts: [tgtAcct] });
       try {
@@ -2913,6 +2938,10 @@ const server = http.createServer(async (req, res) => {
           name: body.name || '',
           customName: body.customName || '',
           budgetOverrideRs: body.budgetOverrideRs || null,
+          bidOverrideRs: body.bidOverrideRs || null,
+          roasOverride: body.roasOverride || null,
+          igOverride: body.igOverride || '',
+          locationOverride: body.locationOverride || '',
           statusOption: body.statusOption || 'PAUSED',
           userName: session.displayName,
           jobId: job.jobId
@@ -2970,6 +2999,10 @@ const server = http.createServer(async (req, res) => {
         customName: body.customName || '',
         nameSuffix: body.nameSuffix || '',
         budgetOverrideRs: body.budgetOverrideRs || null,
+        bidOverrideRs: body.bidOverrideRs || null,
+        roasOverride: body.roasOverride || null,
+        igOverride: body.igOverride || '',
+        locationOverride: body.locationOverride || '',
         statusOption: body.statusOption === 'ACTIVE' ? 'ACTIVE' : 'PAUSED',
         userName: session.displayName,
         jobId: job.jobId,

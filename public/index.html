@@ -868,6 +868,11 @@
                   <span>Ads</span>
                   <span id="panelTabBadge-ads" class="hidden px-1.5 py-0.2 rounded-full text-[10px] bg-indigo-100 text-indigo-700"></span>
                 </button>
+                <button onclick="setPanelMode('accounts')" id="panelSubBtn-accounts" class="px-3 py-1.5 rounded-lg text-slate-600 inline-flex items-center gap-1.5">
+                  <i data-lucide="building-2" class="w-3.5 h-3.5"></i>
+                  <span>Account Detail</span>
+                  <span id="panelTabBadge-accounts" class="hidden px-1.5 py-0.2 rounded-full text-[10px] bg-indigo-100 text-indigo-700"></span>
+                </button>
                 <button onclick="setPanelMode('logs')" id="panelSubBtn-logs" class="px-3 py-1.5 rounded-lg text-slate-600 inline-flex items-center gap-1.5">
                   <i data-lucide="clipboard-list" class="w-3.5 h-3.5"></i>
                   <span>Edit Logs</span>
@@ -940,7 +945,7 @@
 
           <!-- FILTERS & COLUMN CONTROLS (Column headers have inline ⇅ sort toggles) -->
           <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 text-[11px]">
-            <input type="hidden" id="panelSortBy" value="account_series" />
+            <input type="hidden" id="panelSortBy" value="state_series" />
 
             <div class="inline-flex items-center gap-1">
               <span class="font-bold text-slate-500">State:</span>
@@ -986,9 +991,14 @@
               <button onclick="applyPanelFilterPill('reset')" class="px-2 py-1 rounded-lg bg-slate-100 text-slate-600 font-semibold hover:bg-slate-200">Clear Filters</button>
             </div>
 
-            <div class="inline-flex items-center gap-1.5 ml-auto">
+            <div class="inline-flex items-center gap-1.5 ml-auto flex-wrap">
               <button type="button" id="btnPanelCollapseAll" onclick="collapseAllPanelTree()" class="hidden px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 font-semibold hover:bg-slate-200" title="Collapse all expanded campaigns &amp; ad sets">▴ Collapse All</button>
-              <button type="button" id="btnPanelColumns" onclick="openPanelColumnsModal()" class="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 font-bold hover:bg-indigo-100" title="Show, hide, and reorder Panel columns">⚙ Columns (<span id="panelColCount">15</span>)</button>
+              <div class="inline-flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-lg px-1.5 py-0.5" title="Your personal saved Panel views (visible only to you)">
+                <span class="text-[10px] font-bold text-slate-500">View:</span>
+                <select id="panelUserViewSelect" onchange="switchPanelUserView(this.value)" class="bg-transparent text-[11px] font-bold text-slate-800 outline-none max-w-[140px]"></select>
+                <button type="button" onclick="createPanelUserViewPrompt()" class="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-indigo-700 text-[10px] font-bold hover:bg-indigo-50" title="Save as a new personal view">+ New</button>
+              </div>
+              <button type="button" id="btnPanelColumns" onclick="openPanelColumnsModal()" class="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 font-bold hover:bg-indigo-100" title="Drag &amp; drop or show/hide Panel columns for your active view">⚙ Columns (<span id="panelColCount">19</span>)</button>
             </div>
           </div>
 
@@ -1054,9 +1064,9 @@
         </div>
 
           <div id="panelDupStatusBanner" class="hidden"></div>
-          <div id="panelTableWrap" class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-x-auto thin-scroll">
-          <table class="w-full text-left text-xs">
-            <thead class="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase text-[11px]">
+          <div id="panelTableWrap" class="bg-white rounded-2xl border border-slate-200 shadow-sm max-h-[72vh] overflow-auto thin-scroll relative">
+          <table class="w-full text-left text-xs border-collapse">
+            <thead class="sticky top-0 z-20 bg-slate-50 border-b border-slate-200 text-slate-600 uppercase text-[11px] shadow-sm">
               <tr id="panelTableHead"></tr>
             </thead>
             <tbody id="panelTableBody" class="divide-y divide-slate-100">
@@ -2841,6 +2851,31 @@
             <input id="panelDupBudget" type="number" min="100" step="50" placeholder="Keep Same" class="w-full rounded-xl border border-slate-300 px-2.5 py-2 font-semibold" />
           </div>
         </div>
+        <div class="grid grid-cols-2 gap-2">
+          <div>
+            <label class="block font-semibold text-slate-700 mb-1">Bid Cap Override (₹, optional)</label>
+            <input id="panelDupBid" type="number" min="1" step="1" placeholder="Keep Same" class="w-full rounded-xl border border-slate-300 px-2.5 py-2 font-semibold" />
+          </div>
+          <div>
+            <label class="block font-semibold text-slate-700 mb-1">ROAS Floor Override (x, optional)</label>
+            <input id="panelDupRoas" type="number" min="0.1" step="0.05" placeholder="Keep Same (e.g. 1.2)" class="w-full rounded-xl border border-slate-300 px-2.5 py-2 font-semibold" />
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+          <div>
+            <label class="block font-semibold text-slate-700 mb-1">IG Group Override</label>
+            <select id="panelDupIg" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 font-semibold">
+              <option value="">Keep Same IG</option>
+            </select>
+          </div>
+          <div>
+            <label class="block font-semibold text-slate-700 mb-1">Location / State Override</label>
+            <select id="panelDupLocation" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 font-semibold">
+              <option value="">Keep Same Location</option>
+            </select>
+          </div>
+        </div>
+        <p class="text-[11px] text-slate-500">Leave any override on <strong>Keep Same</strong> to clone the source campaign's setting verbatim (works on both Same Account and Cross-Account duplicates).</p>
       </div>
       <div class="flex justify-end gap-2 pt-2">
         <button onclick="closeModal('modalPanelDuplicate')" class="px-4 py-2 rounded-xl font-semibold bg-slate-100">Cancel</button>
@@ -3207,15 +3242,22 @@
     <div class="w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-slate-200 p-5 space-y-3 text-xs max-h-[88vh] flex flex-col">
       <div class="flex items-start justify-between gap-2 border-b border-slate-200 pb-3">
         <div>
-          <h3 class="text-sm sm:text-base font-bold text-slate-900">⚙ Customize &amp; Reorder Panel Columns</h3>
-          <p class="text-[11px] text-slate-500">Show/hide metrics and move columns forward (↑ Left) or backward (↓ Right). Saved automatically.</p>
+          <h3 class="text-sm sm:text-base font-bold text-slate-900">⚙ Customize &amp; Reorder Your Panel Views</h3>
+          <p class="text-[11px] text-slate-500">Drag <strong>⋮⋮</strong> rows to reorder, or toggle columns. Views are saved only to your user profile (<span id="panelColViewOwnerBadge" class="font-bold text-indigo-700"></span>) — editing one view never changes anyone else's.</p>
         </div>
         <button type="button" onclick="closeModal('modalPanelColumns')" class="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Close</button>
       </div>
+      <div class="flex flex-wrap items-center gap-2 bg-indigo-50/60 border border-indigo-200 rounded-xl px-3 py-2">
+        <span class="font-bold text-indigo-900">My Saved View:</span>
+        <select id="panelColModalViewSelect" onchange="switchPanelUserView(this.value)" class="rounded-lg border border-indigo-300 bg-white px-2.5 py-1 font-bold text-slate-800 outline-none"></select>
+        <button type="button" onclick="createPanelUserViewPrompt()" class="px-2.5 py-1 rounded-lg bg-indigo-600 text-white font-bold hover:bg-indigo-700">+ New View</button>
+        <button type="button" onclick="renameActivePanelUserViewPrompt()" id="btnRenamePanelView" class="px-2 py-1 rounded-lg bg-white border border-slate-300 text-slate-700 font-semibold hover:bg-slate-100">Rename</button>
+        <button type="button" onclick="deleteActivePanelUserView()" id="btnDeletePanelView" class="px-2 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 font-semibold hover:bg-rose-100">Delete</button>
+      </div>
       <div class="flex flex-wrap items-center gap-1.5">
         <span class="font-bold text-slate-500 mr-1">Quick Presets:</span>
-        <button type="button" onclick="applyPanelColPreset('default')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Default (All 15)</button>
-        <button type="button" onclick="applyPanelColPreset('cpt_roas')" class="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-800 hover:bg-indigo-100 font-semibold">CPT + Real Orders + ROAS First</button>
+        <button type="button" onclick="applyPanelColPreset('default')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Default (All Metrics)</button>
+        <button type="button" onclick="applyPanelColPreset('cpt_roas')" class="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-800 hover:bg-indigo-100 font-semibold">Real &amp; Panel CPT + ROAS First</button>
         <button type="button" onclick="applyPanelColPreset('cvr_ctr')" class="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 hover:bg-emerald-100 font-semibold">CVR + CTR + CPC First</button>
         <button type="button" onclick="toggleAllPanelColumns(true)" class="ml-auto px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Show All</button>
       </div>

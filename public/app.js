@@ -43,7 +43,8 @@ const STATE = {
   panelDupCampaigns: [],
   activePanelDupJobId: null,
   panelDupRow: null,
-  panelCache: { campaigns: [], adsets: [], ads: [] },
+  panelCache: { campaigns: [], adsets: [], ads: [], accounts: [] },
+  panelSummaryRow: null,
   panelFilterCampaigns: [],
   panelFilterAdSets: [],
   panelExpandedCamps: new Set(),
@@ -52,6 +53,8 @@ const STATE = {
   panelAdsetAds: {},
   panelLoadingExpand: new Set(),
   panelColumns: null,
+  panelUserViews: { activeViewId: 'default', views: [] },
+  panelDraggedColId: null,
   // Analyzer & Pusher
   analyzerTab: 'analyze',
   analyzerFilter: 'ALL',
@@ -977,6 +980,10 @@ function applyBootstrapData(data) {
   STATE.baseGroups = Array.isArray(data.baseGroups) ? data.baseGroups : [];
   STATE.driveRoots = data.driveRoots || { AT: '', MT: '' };
   STATE.topAdsAutoScan = data.topAdsAutoScan || { enabled: true, hour: 6, minute: 30, maxCpt: 250, days: 7 };
+  STATE.panelUserViews = (data.panelViews && typeof data.panelViews === 'object')
+    ? { activeViewId: String(data.panelViews.activeViewId || 'default'), views: Array.isArray(data.panelViews.views) ? data.panelViews.views : [] }
+    : { activeViewId: 'default', views: [] };
+  STATE.panelColumns = null;
   if (Array.isArray(data.queues) && data.queues.length) {
     STATE.queues = STATE.queues || {};
     data.queues.forEach(q => { if (q && q.jobId) STATE.queues[q.jobId] = q; });
@@ -985,6 +992,7 @@ function applyBootstrapData(data) {
   STATE.queue = Array.isArray(data.stagedQueue) ? data.stagedQueue : [];
   STATE.launchHistory = data.launchHistory || [];
   populateDropdowns();
+  if (typeof renderPanelUserViewsControls === 'function') renderPanelUserViewsControls();
   if (typeof renderQueuePanel === 'function') renderQueuePanel();
   if (typeof updateQueueBadge === 'function') updateQueueBadge();
 }
@@ -2905,12 +2913,16 @@ function mapClientPanelRow(r, mode) {
     ctr: Number(r.ctr || 0),
     cvr: Number(r.cvr || 0),
     linkCvr: Number(r.linkCvr || 0),
+    panelCvr: Number(r.panelCvr || 0),
     realSales: Number(r.realSales || 0),
     metaPurchases: Number(r.metaPurchases || 0),
-    roas: Number(r.roas || 0),
+    roas: Number(r.panelRoas != null ? r.panelRoas : (r.roas || 0)),
+    panelRoas: Number(r.panelRoas != null ? r.panelRoas : (r.roas || 0)),
+    realRoas: Number(r.realRoas || 0),
     purchRatio: (r.purchRatio != null && r.purchRatio !== '') ? Number(r.purchRatio) : null,
     purchRatioInfinite: !!r.purchRatioInfinite,
     cpt: r.cpt != null ? Number(r.cpt) : null,
+    panelCpt: r.panelCpt != null ? Number(r.panelCpt) : null,
     selected: false,
     newName: r.name || '',
     newStatus: r.status,
@@ -2925,7 +2937,6 @@ function mapClientPanelRow(r, mode) {
   };
 }
 
-const PANEL_COLS_STORAGE_KEY = 'meta_studio_panel_cols_v1';
 const PANEL_ALL_COLUMNS = [
   { id: 'curBudget', label: 'Cur Budget', sortKey: 'curBudget', desc: 'Current daily budget (CBO / ABO sets)' },
   { id: 'newBudget', label: 'New Budget', sortKey: null, desc: 'Editable budget input (CBO / ABO / Ad Set)' },
@@ -2936,25 +2947,22 @@ const PANEL_ALL_COLUMNS = [
   { id: 'ctr', label: 'CTR', sortKey: 'ctr', desc: 'Click-through rate (%)' },
   { id: 'cpc', label: 'CPC', sortKey: 'cpc', desc: 'Cost per click (₹)' },
   { id: 'linkClicks', label: 'Link Clicks', sortKey: 'linkClicks', desc: 'Unique/inline link clicks' },
-  { id: 'cvr', label: 'CVR', sortKey: 'cvr', desc: 'Conversion rate % (Real Orders / Link Clicks)' },
-  { id: 'cpt', label: 'CPT', sortKey: 'cpt', desc: 'Cost per Real Order / Real Purchase (₹)' },
+  { id: 'cvr', label: 'Real CVR', sortKey: 'cvr', desc: 'Conversion rate % (Real Orders / Link Clicks)' },
+  { id: 'panelCvr', label: 'Panel CVR', sortKey: 'panelCvr', desc: 'Conversion rate % (Meta Purchases / Link Clicks)' },
+  { id: 'cpt', label: 'Real CPT', sortKey: 'cpt', desc: 'Cost per Real Order / Real Purchase (₹)' },
+  { id: 'panelCpt', label: 'Panel CPT', sortKey: 'panelCpt', desc: 'Cost per Meta Purchase (₹)' },
   { id: 'purchases', label: 'Purchases', sortKey: 'purchases', desc: 'Standard Meta Purchases count' },
   { id: 'realSales', label: 'Real Orders', sortKey: 'sales', desc: 'Account Real Purchase / Real Order custom conversion' },
-  { id: 'roas', label: 'ROAS', sortKey: 'roas', desc: 'Meta Purchase Return on Ad Spend (x)' },
+  { id: 'realRoas', label: 'Real ROAS', sortKey: 'realRoas', desc: 'Real Purchase / Real Order ROAS (x)' },
+  { id: 'roas', label: 'Panel ROAS', sortKey: 'roas', desc: 'Meta Purchase Return on Ad Spend (x)' },
   { id: 'purchRatio', label: 'Purch / Real', sortKey: 'purchRatio', desc: 'Ratio: Meta Purchases ÷ Real Orders' }
 ];
 const PANEL_COL_DEF_MAP = Object.fromEntries(PANEL_ALL_COLUMNS.map(c => [c.id, c]));
 
-function getPanelColumnsConfig() {
-  if (Array.isArray(STATE.panelColumns) && STATE.panelColumns.length) return STATE.panelColumns;
-  let saved = [];
-  try {
-    const raw = JSON.parse(localStorage.getItem(PANEL_COLS_STORAGE_KEY) || '[]');
-    if (Array.isArray(raw)) saved = raw;
-  } catch {}
+function normalizePanelColumnList(saved) {
   const out = [];
   const seen = new Set();
-  for (const item of saved) {
+  for (const item of (Array.isArray(saved) ? saved : [])) {
     const id = item && item.id;
     if (id && PANEL_COL_DEF_MAP[id] && !seen.has(id)) {
       seen.add(id);
@@ -2964,19 +2972,162 @@ function getPanelColumnsConfig() {
   for (const def of PANEL_ALL_COLUMNS) {
     if (!seen.has(def.id)) out.push({ id: def.id, visible: true });
   }
-  STATE.panelColumns = out;
   return out;
 }
 
+function getPanelUserViewLocalKey() {
+  const u = (STATE.user && STATE.user.username) ? String(STATE.user.username).trim().toLowerCase() : 'anon';
+  return `meta_studio_panel_cols_user_${u}_v2`;
+}
+
+function getActivePanelUserView() {
+  const uv = STATE.panelUserViews || { activeViewId: 'default', views: [] };
+  if (uv.activeViewId && uv.activeViewId !== 'default') {
+    return (uv.views || []).find(v => v.id === uv.activeViewId) || null;
+  }
+  return null;
+}
+
+function getPanelColumnsConfig() {
+  if (Array.isArray(STATE.panelColumns) && STATE.panelColumns.length) return STATE.panelColumns;
+  const activeView = getActivePanelUserView();
+  if (activeView && Array.isArray(activeView.columns)) {
+    STATE.panelColumns = normalizePanelColumnList(activeView.columns);
+    return STATE.panelColumns;
+  }
+  const uv = STATE.panelUserViews || {};
+  const defaultEntry = (uv.views || []).find(v => v.id === '__default__');
+  if (defaultEntry && Array.isArray(defaultEntry.columns) && defaultEntry.columns.length) {
+    STATE.panelColumns = normalizePanelColumnList(defaultEntry.columns);
+    return STATE.panelColumns;
+  }
+  let saved = [];
+  try {
+    const raw = JSON.parse(localStorage.getItem(getPanelUserViewLocalKey()) || '[]');
+    if (Array.isArray(raw)) saved = raw;
+  } catch {}
+  STATE.panelColumns = normalizePanelColumnList(saved);
+  return STATE.panelColumns;
+}
+
+function persistPanelUserViewsToServer() {
+  const uv = STATE.panelUserViews || { activeViewId: 'default', views: [] };
+  api('/api/panel/views', {
+    method: 'PUT',
+    body: JSON.stringify(uv)
+  }).catch(() => {});
+}
+
 function savePanelColumnsConfig(list) {
-  STATE.panelColumns = list;
-  try { localStorage.setItem(PANEL_COLS_STORAGE_KEY, JSON.stringify(list)); } catch {}
+  const clean = normalizePanelColumnList(list);
+  STATE.panelColumns = clean;
+  if (!STATE.panelUserViews) STATE.panelUserViews = { activeViewId: 'default', views: [] };
+  const uv = STATE.panelUserViews;
+  const activeId = uv.activeViewId || 'default';
+  if (activeId !== 'default') {
+    const idx = (uv.views || []).findIndex(v => v.id === activeId);
+    if (idx >= 0) {
+      uv.views[idx] = { ...uv.views[idx], columns: clean.map(c => ({ id: c.id, visible: c.visible !== false })) };
+    }
+  } else {
+    const defIdx = (uv.views || []).findIndex(v => v.id === '__default__');
+    const defObj = { id: '__default__', name: 'Default View', columns: clean.map(c => ({ id: c.id, visible: c.visible !== false })) };
+    if (defIdx >= 0) uv.views[defIdx] = defObj;
+    else uv.views.unshift(defObj);
+    try { localStorage.setItem(getPanelUserViewLocalKey(), JSON.stringify(clean)); } catch {}
+  }
+  persistPanelUserViewsToServer();
   const cntEl = document.getElementById('panelColCount');
-  if (cntEl) cntEl.textContent = String(list.filter(x => x.visible).length);
+  if (cntEl) cntEl.textContent = String(clean.filter(x => x.visible).length);
+}
+
+function renderPanelUserViewsControls() {
+  const uv = STATE.panelUserViews || { activeViewId: 'default', views: [] };
+  const customViews = (uv.views || []).filter(v => v && v.id && v.id !== '__default__');
+  const activeId = customViews.some(v => v.id === uv.activeViewId) ? uv.activeViewId : 'default';
+  uv.activeViewId = activeId;
+  const optsHtml = `<option value="default" ${activeId === 'default' ? 'selected' : ''}>My Default View</option>`
+    + customViews.map(v => `<option value="${esc(v.id)}" ${activeId === v.id ? 'selected' : ''}>${esc(v.name)}</option>`).join('');
+  ['panelUserViewSelect', 'panelColModalViewSelect'].forEach(selId => {
+    const el = document.getElementById(selId);
+    if (el) el.innerHTML = optsHtml;
+  });
+  const ownerBadge = document.getElementById('panelColViewOwnerBadge');
+  if (ownerBadge) ownerBadge.textContent = (STATE.user && (STATE.user.displayName || STATE.user.username)) || 'Me';
+  const isCustom = activeId !== 'default';
+  const renBtn = document.getElementById('btnRenamePanelView');
+  const delBtn = document.getElementById('btnDeletePanelView');
+  if (renBtn) renBtn.disabled = !isCustom;
+  if (delBtn) delBtn.disabled = !isCustom;
+  const cntEl = document.getElementById('panelColCount');
+  if (cntEl) cntEl.textContent = String(getVisiblePanelColumns().length);
+}
+
+function switchPanelUserView(viewId) {
+  if (!STATE.panelUserViews) STATE.panelUserViews = { activeViewId: 'default', views: [] };
+  STATE.panelUserViews.activeViewId = String(viewId || 'default');
+  STATE.panelColumns = null;
+  getPanelColumnsConfig();
+  persistPanelUserViewsToServer();
+  renderPanelUserViewsControls();
+  if (!document.getElementById('modalPanelColumns')?.classList.contains('hidden')) {
+    renderPanelColumnsEditor();
+  }
+  renderPanelTable();
+}
+
+function createPanelUserViewPrompt() {
+  const name = prompt('Name your new personal Panel View (visible only to you):', '');
+  if (!name || !name.trim()) return;
+  if (!STATE.panelUserViews) STATE.panelUserViews = { activeViewId: 'default', views: [] };
+  const curCols = getPanelColumnsConfig().map(c => ({ id: c.id, visible: c.visible !== false }));
+  const newView = {
+    id: `view_${Date.now().toString(36)}`,
+    name: name.trim(),
+    columns: curCols
+  };
+  STATE.panelUserViews.views.push(newView);
+  STATE.panelUserViews.activeViewId = newView.id;
+  STATE.panelColumns = curCols;
+  persistPanelUserViewsToServer();
+  renderPanelUserViewsControls();
+  renderPanelColumnsEditor();
+  renderPanelTable();
+  showToast(`Created personal view "${newView.name}"`, 'success');
+}
+
+function renameActivePanelUserViewPrompt() {
+  const v = getActivePanelUserView();
+  if (!v) return showToast('Select a custom view to rename (Default View stays named Default).', 'info');
+  const next = prompt('Rename your personal view:', v.name || '');
+  if (!next || !next.trim()) return;
+  v.name = next.trim();
+  persistPanelUserViewsToServer();
+  renderPanelUserViewsControls();
+  showToast(`Renamed view to "${v.name}"`, 'success');
+}
+
+function deleteActivePanelUserView() {
+  const v = getActivePanelUserView();
+  if (!v) return;
+  if (!confirm(`Delete personal view "${v.name}"?`)) return;
+  STATE.panelUserViews.views = (STATE.panelUserViews.views || []).filter(x => x.id !== v.id);
+  STATE.panelUserViews.activeViewId = 'default';
+  STATE.panelColumns = null;
+  getPanelColumnsConfig();
+  persistPanelUserViewsToServer();
+  renderPanelUserViewsControls();
+  renderPanelColumnsEditor();
+  renderPanelTable();
+  showToast(`Deleted view "${v.name}"`, 'info');
 }
 
 function getVisiblePanelColumns() {
-  return getPanelColumnsConfig().filter(c => c.visible && PANEL_COL_DEF_MAP[c.id]).map(c => PANEL_COL_DEF_MAP[c.id]);
+  const cols = getPanelColumnsConfig().filter(c => c.visible && PANEL_COL_DEF_MAP[c.id]).map(c => PANEL_COL_DEF_MAP[c.id]);
+  if (STATE.panelMode === 'accounts') {
+    return cols.filter(c => !['curBudget', 'newBudget', 'curBid', 'newBid'].includes(c.id));
+  }
+  return cols;
 }
 
 function getAllExpandedTreeRows() {
@@ -3078,7 +3229,8 @@ function formatAboNewPreview(r) {
 function updatePanelChrome() {
   const mode = STATE.panelMode;
   const isLogs = mode === 'logs';
-  ['campaigns', 'adsets', 'ads', 'logs'].forEach(m => {
+  const isAccounts = mode === 'accounts';
+  ['campaigns', 'adsets', 'ads', 'accounts', 'logs'].forEach(m => {
     const btn = document.getElementById(`panelSubBtn-${m}`);
     if (btn) {
       btn.className = m === mode
@@ -3100,11 +3252,14 @@ function updatePanelChrome() {
   document.getElementById('panelTableWrap')?.classList.toggle('hidden', isLogs);
   document.getElementById('panelLogsView')?.classList.toggle('hidden', !isLogs);
 
-  const isAds = mode === 'ads' || isLogs;
+  const isReadOnlyTab = isLogs || isAccounts;
+  const isAds = mode === 'ads' || isReadOnlyTab;
   const budgetGrp = document.getElementById('panelQuickBudgetGroup');
   const bidGrp = document.getElementById('panelQuickBidGroup');
   if (budgetGrp) budgetGrp.classList.toggle('hidden', isAds);
   if (bidGrp) bidGrp.classList.toggle('hidden', isAds);
+  const pushBtn = document.getElementById('btnPanelPush');
+  if (pushBtn) pushBtn.classList.toggle('hidden', isReadOnlyTab);
 
   const allTicked = getTickedPanelRowsAll();
   const tickedCount = allTicked.length;
@@ -3154,7 +3309,10 @@ function updatePanelChrome() {
     let leftHtml = '';
     if (mode === 'campaigns') {
       leftHtml = `<span class="font-bold text-slate-800">Campaigns Tree</span>
-        ${tickedCount > 0 ? `<span class="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-semibold">${tickedCount} ticked across Campaign / Ad Sets / Ads</span>` : '<span class="text-slate-400">Click ▸ on any Campaign to open Ad Sets underneath · click ▸ on any Ad Set to view Live Ads</span>'}`;
+        ${tickedCount > 0 ? `<span class="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-semibold">${tickedCount} ticked across Campaign / Ad Sets / Ads</span>` : '<span class="text-slate-400">Sorted by State → Account Series · click ▸ on any Campaign to open Ad Sets underneath · click ▸ on Ad Set to view Live Ads</span>'}`;
+    } else if (mode === 'accounts') {
+      leftHtml = `<span class="font-bold text-slate-800">Account Detail Overview</span>
+        <span class="text-slate-400">Account-level totals &amp; averages across Real vs Panel metrics (Read-only)</span>`;
     } else if (mode === 'adsets') {
       const filterDesc = campChips.length === 1
         ? `${campChips[0].name}`
@@ -3237,12 +3395,12 @@ function updatePanelDateSortBtn() {
   // Header ⇅ pills now reflect sort state directly inside renderPanelTable
 }
 
-// Click header ⇅: 1st click = High→Low (↓), 2nd click = Low→High (↑), 3rd click = Reset to Account Series
+// Click header ⇅: 1st click = High→Low (↓), 2nd click = Low→High (↑), 3rd click = Reset to State -> Account Series
 function togglePanelMetricSort(metric) {
-  const cur = document.getElementById('panelSortBy')?.value || 'account_series';
+  const cur = document.getElementById('panelSortBy')?.value || 'state_series';
   let next = `${metric}_desc`;
   if (cur === `${metric}_desc`) next = `${metric}_asc`;
-  else if (cur === `${metric}_asc`) next = 'account_series';
+  else if (cur === `${metric}_asc`) next = 'state_series';
   setPanelSort(next);
 }
 
@@ -3383,11 +3541,13 @@ async function setPanelMode(mode, opts = {}) {
   }
 
   const targetScope = getPanelScopeKey(mode);
-  if (mode !== 'campaigns' && STATE.panelCacheScope[mode] && STATE.panelCacheScope[mode] !== targetScope) {
+  if (mode === 'accounts' && (!STATE.panelCache.accounts || !STATE.panelCache.accounts.length || STATE.panelCacheScope.accounts !== targetScope)) {
+    shouldAutoFetch = true;
+  } else if (mode !== 'campaigns' && mode !== 'accounts' && STATE.panelCacheScope[mode] && STATE.panelCacheScope[mode] !== targetScope) {
     STATE.panelCache[mode] = [];
     shouldAutoFetch = true;
   }
-  if (!shouldAutoFetch && mode !== 'campaigns' && (!STATE.panelCache[mode] || !STATE.panelCache[mode].length) && targetScope === 'ALL' && (STATE.panelCache.campaigns || []).length > 0) {
+  if (!shouldAutoFetch && mode !== 'campaigns' && mode !== 'accounts' && (!STATE.panelCache[mode] || !STATE.panelCache[mode].length) && targetScope === 'ALL' && (STATE.panelCache.campaigns || []).length > 0) {
     shouldAutoFetch = true;
   }
 
@@ -3455,7 +3615,7 @@ async function loadPanelData(mergeExisting = false) {
   const acct = acctList.includes('ALL') ? 'ALL' : acctList.join(' + ');
   const includePaused = document.getElementById('panelIncludePaused').checked;
   const mode = STATE.panelMode;
-  const label = mode === 'campaigns' ? 'Campaigns' : (mode === 'ads' ? 'Ads' : 'Ad Sets');
+  const label = mode === 'campaigns' ? 'Campaigns' : (mode === 'accounts' ? 'Account Details' : (mode === 'ads' ? 'Ads' : 'Ad Sets'));
   const scopeCamps = STATE.panelFilterCampaigns || [];
   const scopeAdsets = STATE.panelFilterAdSets || [];
   const subLabel = mode === 'adsets' && scopeCamps.length
@@ -3491,6 +3651,9 @@ async function loadPanelData(mergeExisting = false) {
         STATE.panelRows = [...STATE.panelRows.filter(x => !acctList.includes(x.account)), ...freshRows];
       } else {
         STATE.panelRows = freshRows;
+        if (mode === 'accounts') {
+          STATE.panelSummaryRow = res.summary ? mapClientPanelRow(res.summary, 'accounts') : null;
+        }
         if (mode === 'campaigns') {
           STATE.panelCampAdsets = {};
           STATE.panelAdsetAds = {};
@@ -3587,9 +3750,12 @@ function copyPanelId(id, evt) {
 
 function uiResolveState(rawName) {
   if (typeof rawName !== 'string' || !rawName.trim()) return 'Unmapped';
+  if (/\bdelhi\b[\s\-_()]*\b(?:up|uttar\s*pradesh)\b/i.test(rawName) || /\b(?:up|uttar\s*pradesh)\b[\s\-_()]*\bdelhi\b/i.test(rawName)) return 'Delhi UP';
+  if (/\bdelhi\b[\s\-_()]*\b(?:hr|haryana)\b/i.test(rawName) || /\b(?:hr|haryana)\b[\s\-_()]*\bdelhi\b/i.test(rawName)) return 'Delhi HR';
+  if (/\bdelhi\b[\s\-_()]*\bmain\b/i.test(rawName) || /\bnew\s+delhi\b/i.test(rawName)) return 'Delhi Main';
   const low = ' ' + rawName.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() + ' ';
   const full = [
-    ['andhra pradesh', 'Andhra Pradesh'], ['telangana', 'Telangana'], ['kerala', 'Kerala'], ['delhi', 'Delhi'],
+    ['andhra pradesh', 'Andhra Pradesh'], ['telangana', 'Telangana'], ['kerala', 'Kerala'], ['delhi', 'Delhi Main'],
     ['gujarat', 'Gujarat'], ['rajasthan', 'Rajasthan'], ['uttar pradesh', 'Uttar Pradesh'], ['madhya pradesh', 'Madhya Pradesh'],
     ['karnataka', 'Karnataka'], ['tamil nadu', 'Tamil Nadu'], ['tamilnadu', 'Tamil Nadu'], ['west bengal', 'West Bengal'],
     ['north bengal', 'West Bengal'], ['bihar', 'Bihar'], ['haryana', 'Haryana'], ['punjab', 'Punjab'],
@@ -3598,8 +3764,10 @@ function uiResolveState(rawName) {
     ['goa', 'Goa'], ['jammu & kashmir', 'Jammu & Kashmir']
   ];
   for (const [k, v] of full) if (low.includes(' ' + k + ' ')) return v;
+  const cities = { mumbai: 'Maharashtra', pune: 'Maharashtra', nagpur: 'Maharashtra', thane: 'Maharashtra', nashik: 'Maharashtra', kolkata: 'West Bengal', howrah: 'West Bengal', siliguri: 'West Bengal', hyderabad: 'Telangana', bangalore: 'Karnataka', bengaluru: 'Karnataka', chennai: 'Tamil Nadu', ahmedabad: 'Gujarat', surat: 'Gujarat', jaipur: 'Rajasthan', lucknow: 'Uttar Pradesh', kanpur: 'Uttar Pradesh', noida: 'Uttar Pradesh', patna: 'Bihar', gurgaon: 'Haryana', gurugram: 'Haryana' };
+  for (const [ck, cv] of Object.entries(cities)) if (low.includes(' ' + ck + ' ')) return cv;
   if (/\b(apts|apt)\b/i.test(rawName)) return 'Andhra Pradesh & Telangana';
-  const codes = { MH: 'Maharashtra', TG: 'Telangana', TS: 'Telangana', KL: 'Kerala', DL: 'Delhi', GJ: 'Gujarat', RJ: 'Rajasthan', UP: 'Uttar Pradesh', MP: 'Madhya Pradesh', KA: 'Karnataka', KN: 'Karnataka', TN: 'Tamil Nadu', AP: 'Andhra Pradesh', WB: 'West Bengal', BR: 'Bihar', HR: 'Haryana', PB: 'Punjab', OD: 'Odisha', JH: 'Jharkhand', CG: 'Chhattisgarh' };
+  const codes = { MH: 'Maharashtra', TG: 'Telangana', TS: 'Telangana', KL: 'Kerala', DL: 'Delhi Main', GJ: 'Gujarat', RJ: 'Rajasthan', UP: 'Uttar Pradesh', MP: 'Madhya Pradesh', KA: 'Karnataka', KN: 'Karnataka', TN: 'Tamil Nadu', AP: 'Andhra Pradesh', WB: 'West Bengal', BR: 'Bihar', HR: 'Haryana', PB: 'Punjab', OD: 'Odisha', JH: 'Jharkhand', CG: 'Chhattisgarh' };
   const tokens = rawName.split(/[^A-Za-z]+/).filter(Boolean);
   for (const tk of tokens) { if (codes[tk.toUpperCase()] && (tk.length >= 2)) { if (['UP', 'MH', 'KL', 'RJ', 'DL', 'WB', 'TN', 'AP', 'TS', 'TG', 'KA', 'KN', 'GJ', 'MP', 'BR', 'HR', 'PB', 'OD', 'JH', 'CG'].includes(tk.toUpperCase())) return codes[tk.toUpperCase()]; } }
   if (/\bsouth\b/i.test(rawName)) return 'South India';
@@ -3690,7 +3858,7 @@ function getFilteredPanelRows() {
   if (excRaw) {
     baseRows = baseRows.filter(r => !matchesMultiSearch(excRaw, getHay(r)));
   }
-  const sortBy = document.getElementById('panelSortBy')?.value || 'account_series';
+  const sortBy = document.getElementById('panelSortBy')?.value || 'state_series';
   if (raw) {
     const tokens = getSearchTokens(raw);
     baseRows = baseRows.filter(r => matchesMultiSearch(raw, getHay(r)));
@@ -3705,7 +3873,7 @@ function getFilteredPanelRows() {
   return baseRows;
 }
 
-function sortPanelRowsArray(arr, sortBy = 'account_series') {
+function sortPanelRowsArray(arr, sortBy = 'state_series') {
   const acctSeriesRank = name => {
     const s = String(name || '').trim().toUpperCase();
     const m = s.match(/^(MA|FA)(\d+)$/);
@@ -3718,6 +3886,19 @@ function sortPanelRowsArray(arr, sortBy = 'account_series') {
     if (ra.grp !== rb.grp) return ra.grp - rb.grp;
     if (ra.num !== rb.num) return ra.num - rb.num;
     return ra.raw.localeCompare(rb.raw);
+  };
+  const cmpStateGroup = (aSt, bSt) => {
+    const rankSpecial = st => {
+      const s = String(st || '').trim();
+      if (!s || /^unmapped$/i.test(s)) return 3;
+      if (/^pan\s*india$/i.test(s)) return 2;
+      if (/^(?:north|south)\s*india$/i.test(s)) return 1;
+      return 0;
+    };
+    const ra = rankSpecial(aSt);
+    const rb = rankSpecial(bSt);
+    if (ra !== rb) return ra - rb;
+    return String(aSt || '').localeCompare(String(bSt || ''));
   };
   const rowCreatedMs = r => (Number(r.createdTimeMs) || parseMetaDateMs(r.createdTime));
   const rowBudgetVal = r => {
@@ -3737,17 +3918,25 @@ function sortPanelRowsArray(arr, sortBy = 'account_series') {
     if (key === 'cpc') return Number(r.cpc || 0);
     if (key === 'linkClicks') return Number(r.linkClicks || 0);
     if (key === 'cvr') return Number(r.cvr || 0);
+    if (key === 'panelCvr') return Number(r.panelCvr || 0);
     if (key === 'purchases') return Number(r.metaPurchases || 0);
     if (key === 'sales') return Number(r.realSales || 0);
-    if (key === 'roas') return Number(r.roas || 0);
+    if (key === 'roas') return Number(r.panelRoas != null ? r.panelRoas : (r.roas || 0));
+    if (key === 'realRoas') return Number(r.realRoas || 0);
     if (key === 'cpt') return (r.cpt != null && Number(r.cpt) > 0) ? Number(r.cpt) : (dir === 'asc' ? 999999999 : -1);
+    if (key === 'panelCpt') return (r.panelCpt != null && Number(r.panelCpt) > 0) ? Number(r.panelCpt) : (dir === 'asc' ? 999999999 : -1);
     if (key === 'purchRatio') {
-      if (r.purchRatioInfinite) return dir === 'asc' ? 999999999 : 999999999;
+      if (r.purchRatioInfinite) return 999999999;
       return r.purchRatio != null ? Number(r.purchRatio) : (dir === 'asc' ? 999999999 : -1);
     }
     return 0;
   };
   arr.sort((a, b) => {
+    if (sortBy === 'state_series') {
+      const sa = a.state || uiResolveState(a.campaignName || a.name || '');
+      const sb = b.state || uiResolveState(b.campaignName || b.name || '');
+      return cmpStateGroup(sa, sb) || cmpAcctSeries(a.account, b.account) || (Number(b.spendToday || 0) - Number(a.spendToday || 0));
+    }
     if (sortBy === 'account_series' || sortBy === 'account_asc') {
       return cmpAcctSeries(a.account, b.account) || (Number(b.spendToday || 0) - Number(a.spendToday || 0));
     }
@@ -3772,8 +3961,9 @@ function sortPanelRowsArray(arr, sortBy = 'account_series') {
   return arr;
 }
 
-// Column Customizer Modal Helpers
+// Column Customizer Modal Helpers (Per-user isolated views + Drag & Drop)
 function openPanelColumnsModal() {
+  renderPanelUserViewsControls();
   renderPanelColumnsEditor();
   document.getElementById('modalPanelColumns')?.classList.remove('hidden');
 }
@@ -3786,21 +3976,67 @@ function renderPanelColumnsEditor() {
     const def = PANEL_COL_DEF_MAP[c.id];
     if (!def) return '';
     return `
-      <div class="px-3 py-2 flex items-center justify-between gap-2 bg-white hover:bg-slate-50">
-        <label class="flex items-center gap-2.5 min-w-0 cursor-pointer flex-1">
-          <input type="checkbox" ${c.visible ? 'checked' : ''} onchange="togglePanelColumnVisible('${esc(c.id)}', this.checked)" class="rounded border-slate-300" />
-          <div class="min-w-0">
-            <span class="font-bold text-slate-900">${esc(def.label)}</span>
-            <span class="text-[11px] text-slate-500 ml-2">${esc(def.desc)}</span>
-          </div>
-        </label>
+      <div draggable="true" data-col-id="${esc(c.id)}" ondragstart="onPanelColDragStart(event, '${esc(c.id)}')" ondragover="onPanelColDragOver(event)" ondragleave="onPanelColDragLeave(event)" ondrop="onPanelColDrop(event, '${esc(c.id)}')" ondragend="onPanelColDragEnd(event)" class="panel-col-drag-row px-3 py-2 flex items-center justify-between gap-2 bg-white hover:bg-slate-50 cursor-grab active:cursor-grabbing transition">
+        <div class="flex items-center gap-2 min-w-0 flex-1">
+          <span class="text-slate-400 hover:text-indigo-600 font-bold text-sm select-none px-1" title="Drag to reorder">⋮⋮</span>
+          <label class="flex items-center gap-2.5 min-w-0 cursor-pointer flex-1">
+            <input type="checkbox" ${c.visible ? 'checked' : ''} onchange="togglePanelColumnVisible('${esc(c.id)}', this.checked)" class="rounded border-slate-300" />
+            <div class="min-w-0">
+              <span class="font-bold text-slate-900">${esc(def.label)}</span>
+              <span class="text-[11px] text-slate-500 ml-2">${esc(def.desc)}</span>
+            </div>
+          </label>
+        </div>
         <div class="flex items-center gap-1 shrink-0">
           <span class="text-[10px] font-mono text-slate-400 mr-1">#${idx + 1}</span>
-          <button type="button" onclick="movePanelColumn('${esc(c.id)}', -1)" ${idx === 0 ? 'disabled' : ''} class="px-2 py-1 rounded-lg border border-slate-300 bg-white hover:bg-indigo-50 text-[11px] font-bold disabled:opacity-35" title="Move Forward (Left)">←</button>
-          <button type="button" onclick="movePanelColumn('${esc(c.id)}', 1)" ${idx === cols.length - 1 ? 'disabled' : ''} class="px-2 py-1 rounded-lg border border-slate-300 bg-white hover:bg-indigo-50 text-[11px] font-bold disabled:opacity-35" title="Move Backward (Right)">→</button>
+          <button type="button" onclick="movePanelColumn('${esc(c.id)}', -1)" ${idx === 0 ? 'disabled' : ''} class="px-2 py-1 rounded-lg border border-slate-300 bg-white hover:bg-indigo-50 text-[11px] font-bold disabled:opacity-35" title="Move Forward (Left)">↑</button>
+          <button type="button" onclick="movePanelColumn('${esc(c.id)}', 1)" ${idx === cols.length - 1 ? 'disabled' : ''} class="px-2 py-1 rounded-lg border border-slate-300 bg-white hover:bg-indigo-50 text-[11px] font-bold disabled:opacity-35" title="Move Backward (Right)">↓</button>
         </div>
       </div>`;
   }).join('');
+}
+
+function onPanelColDragStart(ev, colId) {
+  STATE.panelDraggedColId = colId;
+  if (ev.dataTransfer) {
+    ev.dataTransfer.effectAllowed = 'move';
+    ev.dataTransfer.setData('text/plain', colId);
+  }
+  if (ev.currentTarget) ev.currentTarget.classList.add('opacity-50', 'bg-indigo-50');
+}
+
+function onPanelColDragOver(ev) {
+  ev.preventDefault();
+  if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
+  if (ev.currentTarget) ev.currentTarget.classList.add('border-t-2', 'border-t-indigo-500');
+}
+
+function onPanelColDragLeave(ev) {
+  if (ev.currentTarget) ev.currentTarget.classList.remove('border-t-2', 'border-t-indigo-500');
+}
+
+function onPanelColDrop(ev, targetColId) {
+  ev.preventDefault();
+  if (ev.currentTarget) ev.currentTarget.classList.remove('border-t-2', 'border-t-indigo-500');
+  const srcId = STATE.panelDraggedColId || (ev.dataTransfer ? ev.dataTransfer.getData('text/plain') : '');
+  STATE.panelDraggedColId = null;
+  if (!srcId || srcId === targetColId) return;
+  const cols = getPanelColumnsConfig().slice();
+  const fromIdx = cols.findIndex(c => c.id === srcId);
+  const toIdx = cols.findIndex(c => c.id === targetColId);
+  if (fromIdx < 0 || toIdx < 0) return;
+  const [moved] = cols.splice(fromIdx, 1);
+  cols.splice(toIdx, 0, moved);
+  savePanelColumnsConfig(cols);
+  renderPanelColumnsEditor();
+  renderPanelTable();
+}
+
+function onPanelColDragEnd(ev) {
+  STATE.panelDraggedColId = null;
+  document.querySelectorAll('.panel-col-drag-row').forEach(el => {
+    el.classList.remove('opacity-50', 'bg-indigo-50', 'border-t-2', 'border-t-indigo-500');
+  });
 }
 
 function togglePanelColumnVisible(colId, checked) {
@@ -3831,8 +4067,8 @@ function toggleAllPanelColumns(visible) {
 function applyPanelColPreset(preset) {
   const orderMap = {
     default: PANEL_ALL_COLUMNS.map(c => c.id),
-    cpt_roas: ['cpt', 'realSales', 'purchases', 'purchRatio', 'roas', 'spend', 'curBudget', 'newBudget', 'curBid', 'newBid', 'cpm', 'ctr', 'cpc', 'linkClicks', 'cvr'],
-    cvr_ctr: ['cvr', 'ctr', 'cpc', 'cpm', 'linkClicks', 'spend', 'cpt', 'realSales', 'purchases', 'purchRatio', 'roas', 'curBudget', 'newBudget', 'curBid', 'newBid']
+    cpt_roas: ['cpt', 'panelCpt', 'realSales', 'purchases', 'purchRatio', 'realRoas', 'roas', 'spend', 'curBudget', 'newBudget', 'curBid', 'newBid', 'cpm', 'ctr', 'cpc', 'linkClicks', 'cvr', 'panelCvr'],
+    cvr_ctr: ['cvr', 'panelCvr', 'ctr', 'cpc', 'cpm', 'linkClicks', 'spend', 'cpt', 'panelCpt', 'realSales', 'purchases', 'purchRatio', 'realRoas', 'roas', 'curBudget', 'newBudget', 'curBid', 'newBid']
   };
   const order = orderMap[preset] || orderMap.default;
   const cols = order.filter(id => PANEL_COL_DEF_MAP[id]).map(id => ({ id, visible: true }));
@@ -4001,14 +4237,25 @@ function renderPanelMetricCell(colId, r, rowLevel, aboCur, aboPrev) {
       return `<td class="px-2.5 py-2 whitespace-nowrap tabular-nums text-slate-700" title="Impressions: ${Number(r.impressions || 0).toLocaleString()} · All Clicks: ${Number(r.clicks || 0).toLocaleString()}">${Number(r.linkClicks || 0).toLocaleString()}</td>`;
     case 'cvr':
       return `<td class="px-2.5 py-2 whitespace-nowrap tabular-nums font-semibold ${Number(r.cvr || 0) > 0 ? 'text-emerald-700' : 'text-slate-400'}">${Number(r.cvr || 0)}%</td>`;
+    case 'panelCvr':
+      return `<td class="px-2.5 py-2 whitespace-nowrap tabular-nums font-semibold ${Number(r.panelCvr || 0) > 0 ? 'text-indigo-700' : 'text-slate-400'}">${Number(r.panelCvr || 0)}%</td>`;
     case 'cpt':
       return `<td class="px-2.5 py-2 whitespace-nowrap tabular-nums ${cptCls}">${r.cpt ? `₹${r.cpt}` : '—'}</td>`;
+    case 'panelCpt': {
+      const pc = r.panelCpt;
+      const pcCls = pc ? (pc <= 250 ? 'text-indigo-700 font-bold' : (pc > 300 ? 'text-rose-700 font-bold' : 'text-amber-700 font-bold')) : 'text-slate-400';
+      return `<td class="px-2.5 py-2 whitespace-nowrap tabular-nums ${pcCls}">${pc ? `₹${pc}` : '—'}</td>`;
+    }
     case 'purchases':
       return `<td class="px-2.5 py-2 whitespace-nowrap tabular-nums font-semibold text-indigo-800">${Number(r.metaPurchases || 0)}</td>`;
     case 'realSales':
       return `<td class="px-2.5 py-2 whitespace-nowrap tabular-nums font-bold ${Number(r.realSales || 0) > 0 ? 'text-emerald-700' : 'text-slate-400'}">${Number(r.realSales || 0)}</td>`;
-    case 'roas':
-      return `<td class="px-2.5 py-2 whitespace-nowrap tabular-nums font-bold ${Number(r.roas || 0) >= 1 ? 'text-violet-700' : 'text-slate-400'}">${Number(r.roas || 0) > 0 ? `${Number(r.roas).toFixed(2)}x` : '—'}</td>`;
+    case 'realRoas':
+      return `<td class="px-2.5 py-2 whitespace-nowrap tabular-nums font-bold ${Number(r.realRoas || 0) >= 1 ? 'text-emerald-700' : 'text-slate-400'}">${Number(r.realRoas || 0) > 0 ? `${Number(r.realRoas).toFixed(2)}x` : '—'}</td>`;
+    case 'roas': {
+      const pr = Number(r.panelRoas != null ? r.panelRoas : (r.roas || 0));
+      return `<td class="px-2.5 py-2 whitespace-nowrap tabular-nums font-bold ${pr >= 1 ? 'text-violet-700' : 'text-slate-400'}">${pr > 0 ? `${pr.toFixed(2)}x` : '—'}</td>`;
+    }
     case 'purchRatio':
       return `<td class="px-2.5 py-2 whitespace-nowrap tabular-nums" title="Meta Purchases (${Number(r.metaPurchases || 0)}) ÷ Account Real Orders (${Number(r.realSales || 0)})">${ratioVal}</td>`;
     default:
@@ -4028,30 +4275,33 @@ function renderPanelSingleRowHtml(r, rowLevel, visibleCols, opts = {}) {
   const isCampOpen = isCamp && STATE.panelExpandedCamps && STATE.panelExpandedCamps.has(id);
   const isAsOpen = isAs && STATE.panelExpandedAdsets && STATE.panelExpandedAdsets.has(id);
 
-  let rowBg = 'hover:bg-slate-50/80';
-  if (indent === 1) rowBg = 'bg-indigo-50/25 hover:bg-indigo-50/45';
-  if (indent === 2) rowBg = 'bg-emerald-50/25 hover:bg-emerald-50/45';
+  let rowBg = 'bg-white hover:bg-slate-50';
+  if (indent === 1) rowBg = 'bg-indigo-100/75 hover:bg-indigo-100 border-l-4 border-l-indigo-600';
+  if (indent === 2) rowBg = 'bg-emerald-100/65 hover:bg-emerald-100 border-l-4 border-l-emerald-600';
 
   const padStyle = indent === 1 ? 'padding-left: 1.5rem;' : (indent === 2 ? 'padding-left: 2.75rem;' : '');
   const expandBtn = isCamp
-    ? `<button type="button" onclick="togglePanelCampExpand('${esc(id)}')" class="w-6 h-6 rounded-md border ${isCampOpen ? 'border-indigo-400 bg-indigo-100 text-indigo-800' : 'border-slate-300 bg-white text-slate-600 hover:bg-indigo-50'} font-bold text-xs flex items-center justify-center shrink-0" title="${isCampOpen ? 'Collapse Ad Sets' : 'Expand Ad Sets underneath'}">${isCampOpen ? '▾' : '▸'}</button>`
+    ? `<button type="button" onclick="togglePanelCampExpand('${esc(id)}')" class="w-6 h-6 rounded-md border ${isCampOpen ? 'border-indigo-500 bg-indigo-600 text-white' : 'border-slate-300 bg-white text-slate-600 hover:bg-indigo-50'} font-bold text-xs flex items-center justify-center shrink-0" title="${isCampOpen ? 'Collapse Ad Sets' : 'Expand Ad Sets underneath'}">${isCampOpen ? '▾' : '▸'}</button>`
     : (isAs
-      ? `<button type="button" onclick="togglePanelAsExpand('${esc(id)}', '${esc(r.account)}')" class="w-6 h-6 rounded-md border ${isAsOpen ? 'border-emerald-400 bg-emerald-100 text-emerald-800' : 'border-slate-300 bg-white text-slate-600 hover:bg-emerald-50'} font-bold text-xs flex items-center justify-center shrink-0" title="${isAsOpen ? 'Collapse Live Ads' : 'Expand Live Ads underneath'}">${isAsOpen ? '▾' : '▸'}</button>`
+      ? `<button type="button" onclick="togglePanelAsExpand('${esc(id)}', '${esc(r.account)}')" class="w-6 h-6 rounded-md border ${isAsOpen ? 'border-emerald-500 bg-emerald-600 text-white' : 'border-indigo-300 bg-white text-indigo-700 hover:bg-emerald-50'} font-bold text-xs flex items-center justify-center shrink-0" title="${isAsOpen ? 'Collapse Live Ads' : 'Expand Live Ads underneath'}">${isAsOpen ? '▾' : '▸'}</button>`
       : (r.thumbUrl
         ? `<img src="${esc(r.thumbUrl)}" alt="" class="w-7 h-7 rounded object-cover border border-slate-200 shrink-0" />`
         : `<span class="w-7 h-7 rounded bg-slate-100 text-slate-400 flex items-center justify-center shrink-0 text-[9px] font-bold">AD</span>`));
 
   const levelBadge = indent === 1
-    ? '<span class="px-1.5 py-0.2 rounded bg-indigo-100 text-indigo-800 text-[9px] font-bold shrink-0">AD SET</span>'
+    ? '<span class="px-1.5 py-0.2 rounded bg-indigo-600 text-white text-[9px] font-bold shrink-0">AD SET</span>'
     : (indent === 2
-      ? `<span class="px-1.5 py-0.2 rounded ${String(r.deliveryStatus || '').toUpperCase() === 'ACTIVE' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'} text-[9px] font-bold shrink-0">${esc(String(r.deliveryStatus || 'AD').toUpperCase())}</span>`
+      ? `<span class="px-1.5 py-0.2 rounded ${String(r.deliveryStatus || '').toUpperCase() === 'ACTIVE' ? 'bg-emerald-600 text-white' : 'bg-slate-600 text-white'} text-[9px] font-bold shrink-0">${esc(String(r.deliveryStatus || 'AD').toUpperCase())}</span>`
       : '');
 
+  const stateTag = (indent === 0 && r.state && r.state !== 'Unmapped')
+    ? `<span class="px-1.5 py-0.2 rounded bg-sky-50 text-sky-800 border border-sky-200 font-semibold shrink-0">${esc(r.state)}</span>`
+    : '';
   const subMeta = isCamp
-    ? `<span>${r.activeAdsetsCount || 0}/${r.adsetsCount || 0} sets</span>`
+    ? `${stateTag}<span>${r.activeAdsetsCount || 0}/${r.adsetsCount || 0} sets</span>`
     : (isAs
-      ? (indent === 0 ? `<span class="truncate">${esc(r.campaignName || '')}</span>` : '')
-      : (indent === 0 ? `<span class="truncate">Set: ${esc(r.adsetName || '')}</span>` : ''));
+      ? (indent === 0 ? `${stateTag}<span class="truncate">${esc(r.campaignName || '')}</span>` : '')
+      : (indent === 0 ? `${stateTag}<span class="truncate">Set: ${esc(r.adsetName || '')}</span>` : ''));
 
   const nameBlock = `
     <div class="flex items-start gap-2 min-w-[230px] max-w-[310px]" style="${padStyle}">
@@ -4105,14 +4355,37 @@ function renderPanelTable() {
   const body = document.getElementById('panelTableBody');
   const mode = STATE.panelMode;
   if (mode === 'logs') return;
-  const isCamp = mode === 'campaigns';
-  const isAds = mode === 'ads';
-
-  const rows = getFilteredPanelRows();
-  const allTicked = rows.length > 0 && rows.every(r => r.selected);
-  const sortVal = document.getElementById('panelSortBy')?.value || 'account_series';
+  const sortVal = document.getElementById('panelSortBy')?.value || 'state_series';
   const dateLbl = getPanelDateShortLabel();
   const visibleCols = getVisiblePanelColumns();
+
+  if (mode === 'accounts') {
+    head.innerHTML = `
+      ${renderPanelSortableTh('Account', 'account', sortVal)}
+      <th class="px-2.5 py-2.5 whitespace-nowrap">Scope <span class="text-[10px] font-normal text-slate-400">(${esc(dateLbl)})</span></th>
+      ${visibleCols.map(c => renderPanelSortableTh(c.label, c.sortKey, sortVal)).join('')}`;
+    const acctRows = (STATE.panelRows || []).slice();
+    if (!acctRows.length) {
+      body.innerHTML = `<tr><td colspan="${2 + visibleCols.length}" class="p-8 text-center text-slate-400">Select accounts and click <strong>Load Live</strong> (or wait for auto-fetch) to view Account-Level totals &amp; Real vs Panel metrics.</td></tr>`;
+      return;
+    }
+    sortPanelRowsArray(acctRows, sortVal === 'state_series' ? 'account_series' : sortVal);
+    const renderAcctDetailTr = (r, isSummary = false) => `
+      <tr class="${isSummary ? 'bg-indigo-50/90 border-t-2 border-indigo-300 font-bold' : 'bg-white hover:bg-slate-50 border-b border-slate-100'}">
+        <td class="px-2.5 py-2.5 whitespace-nowrap font-bold ${isSummary ? 'text-indigo-900' : 'text-slate-900'}">${esc(r.account)}</td>
+        <td class="px-2.5 py-2.5 whitespace-nowrap text-slate-600 font-semibold">${esc(r.name || r.account)}</td>
+        ${visibleCols.map(c => renderPanelMetricCell(c.id, r, 'accounts', null, '')).join('')}
+      </tr>`;
+    const bodyHtml = acctRows.map(r => renderAcctDetailTr(r, false));
+    if (STATE.panelSummaryRow) bodyHtml.push(renderAcctDetailTr(STATE.panelSummaryRow, true));
+    body.innerHTML = bodyHtml.join('');
+    return;
+  }
+
+  const isCamp = mode === 'campaigns';
+  const isAds = mode === 'ads';
+  const rows = getFilteredPanelRows();
+  const allTicked = rows.length > 0 && rows.every(r => r.selected);
   const hierarchyLabel = isCamp ? 'Campaign ▾ Ad Sets ▾ Ads (Editable Name)' : (isAds ? 'Ad (Editable Name)' : 'Ad Set ▾ Ads (Editable Name)');
 
   head.innerHTML = `
@@ -4829,6 +5102,28 @@ function openPanelDuplicateCampaignModalForList(rows) {
 
   document.getElementById('panelDupStatus').value = 'PAUSED';
   document.getElementById('panelDupBudget').value = '';
+  const bidEl = document.getElementById('panelDupBid');
+  if (bidEl) bidEl.value = '';
+  const roasEl = document.getElementById('panelDupRoas');
+  if (roasEl) roasEl.value = '';
+  const igSel = document.getElementById('panelDupIg');
+  if (igSel) {
+    const igOpts = (STATE.igPresets || []).map(ig => `<option value="${esc(ig.name)}">${esc(ig.name)}</option>`).join('');
+    igSel.innerHTML = `<option value="">Keep Same IG</option><option value="Broad">Broad (No Interest)</option>${igOpts}`;
+    igSel.value = '';
+  }
+  const locSel = document.getElementById('panelDupLocation');
+  if (locSel) {
+    const seenLocs = new Set();
+    const locNames = [...(STATE.states || []), 'Delhi Main', 'Delhi UP', 'Delhi HR'].filter(n => {
+      const s = String(n || '').trim();
+      if (!s || seenLocs.has(s.toLowerCase())) return false;
+      seenLocs.add(s.toLowerCase());
+      return true;
+    });
+    locSel.innerHTML = `<option value="">Keep Same Location</option>` + locNames.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+    locSel.value = '';
+  }
   onPanelDupTargetChange();
   document.getElementById('modalPanelDuplicate').classList.remove('hidden');
 }
@@ -4888,6 +5183,12 @@ async function confirmPanelDuplicateCampaign() {
   const statusOption = document.getElementById('panelDupStatus').value || 'PAUSED';
   const budgetVal = parseFloat(document.getElementById('panelDupBudget').value || '');
   const budgetOverrideRs = (Number.isFinite(budgetVal) && budgetVal > 0) ? budgetVal : null;
+  const bidVal = parseFloat(document.getElementById('panelDupBid')?.value || '');
+  const bidOverrideRs = (Number.isFinite(bidVal) && bidVal > 0) ? bidVal : null;
+  const roasVal = parseFloat(document.getElementById('panelDupRoas')?.value || '');
+  const roasOverride = (Number.isFinite(roasVal) && roasVal > 0) ? roasVal : null;
+  const igOverride = String(document.getElementById('panelDupIg')?.value || '').trim();
+  const locationOverride = String(document.getElementById('panelDupLocation')?.value || '').trim();
 
   closeModal('modalPanelDuplicate');
   await withBusyAction(
@@ -4905,6 +5206,10 @@ async function confirmPanelDuplicateCampaign() {
             customName,
             nameSuffix,
             budgetOverrideRs,
+            bidOverrideRs,
+            roasOverride,
+            igOverride,
+            locationOverride,
             statusOption
           })
         });
@@ -7867,11 +8172,14 @@ function canonBestSetsStates(locStr) {
     } else if (k === 'mh' || k.includes('maharashtra') || k.includes('mumbai') || k.includes('pune')) {
       out.add('Maharashtra');
     } else if (k === 'up' || k.includes('uttar pradesh')) {
-      out.add('Uttar Pradesh');
+      if (k.includes('delhi')) { out.add('Delhi UP'); out.add('Delhi'); }
+      else out.add('Uttar Pradesh');
     } else if (k.includes('bihar')) {
       out.add('Bihar');
-    } else if (k === 'dl' || k.includes('delhi')) {
-      out.add('Delhi');
+    } else if (k.includes('delhi') && (k.includes('hr') || k.includes('haryana'))) {
+      out.add('Delhi HR'); out.add('Delhi');
+    } else if (k.includes('delhi') || k === 'dl') {
+      out.add('Delhi Main'); out.add('Delhi');
     } else if (k === 'rj' || k.includes('rajasthan')) {
       out.add('Rajasthan');
     } else if (k === 'wb' || k.includes('west bengal') || k.includes('bengal')) {
@@ -8281,11 +8589,15 @@ function applyBestAdSetsModalToBuilder() {
   const defBudget = parseFloat(document.getElementById('fBudget')?.value) || 500;
   const defBidStrat = document.getElementById('fBidStrategy')?.value || 'Cost Cap';
   const defBid = defBidStrat === 'Highest Volume' ? 0 : (parseFloat(document.getElementById('fBid')?.value) || 0);
+  const matchState = !!document.getElementById('bestSetsMatchStateLang')?.checked;
+  const builderState = document.getElementById('fState')?.value || 'PAN India';
 
-  const chosen = getFilteredBestAdSetCandidates().filter(g => ctx.selectedKeys.has(g.key));
-  const fallbackChosen = chosen.length ? chosen : ctx.candidates.filter(g => ctx.selectedKeys.has(g.key));
+  const visibleChosen = getFilteredBestAdSetCandidates().filter(g => ctx.selectedKeys.has(g.key));
+  const fallbackChosen = visibleChosen.length
+    ? visibleChosen
+    : ctx.candidates.filter(g => ctx.selectedKeys.has(g.key) && (!matchState || isLangAllowedForStateUi(g.lang, builderState)));
   if (!fallbackChosen.length) {
-    return showErrorBanner('Select at least one Best Ad Set first.');
+    return showErrorBanner('Select at least one Best Ad Set matching this state’s allowed languages first.');
   }
 
   STATE.builderAdSets = fallbackChosen.map(g => {
@@ -9627,26 +9939,39 @@ function isLangAllowedForStateUi(lang, state, extra = {}) {
   const map = (STATE.stateAllowedLangs && Object.keys(STATE.stateAllowedLangs).length) ? STATE.stateAllowedLangs : {};
   const l = uiLangOrHindi(lang).toLowerCase();
   if (l === 'english') return true;
-  const s = String(state || '').trim().toLowerCase();
+  const rawState = String(state || '').trim();
   const cName = String((extra && extra.campaignName) || '');
   const allStates = Array.isArray(extra && extra.allStates) ? extra.allStates : [];
   const scanned = Array.isArray(extra && extra.existingLangs)
     ? extra.existingLangs.map(x => uiLangOrHindi(x).toLowerCase()).filter(Boolean)
     : [];
   const checkSingle = st => {
-    const stLow = String(st || '').trim().toLowerCase();
+    const raw = String(st || '').trim();
+    const parts = raw.split(/\|\|/).map(x => x.trim()).filter(Boolean);
+    if (parts.length > 1) return parts.some(checkSingle);
+    const stLow = raw.toLowerCase();
     if (!stLow || stLow === 'unmapped' || stLow === 'pan india') return true;
     if (map[stLow]) return map[stLow].includes('*') || map[stLow].includes(l);
+    const resolved = uiResolveState(raw);
+    if (resolved && resolved !== 'Unmapped' && resolved !== 'PAN India') {
+      const rk = resolved.toLowerCase();
+      if (map[rk]) return map[rk].includes('*') || map[rk].includes(l);
+    }
     const matched = Object.keys(map).filter(k => k !== 'up' && k !== 'mp' && k !== 'ncr' && stLow.includes(k)).sort((a, b) => b.length - a.length);
     if (!matched.length) return true;
     return matched.some(k => map[k].includes('*') || map[k].includes(l));
   };
+  const parts = rawState.split(/\|\|/).map(x => x.trim()).filter(Boolean);
+  if (parts.length > 1) {
+    return parts.some(checkSingle);
+  }
+  const s = rawState.toLowerCase();
   const isMultiOrUnsure = !s || s === 'unmapped' || s === 'pan india' || s === 'north india' || s === 'south india'
     || (allStates.length > 0 && allStates.length !== 1)
     || allStates.some(x => /^(?:north india|south india|pan india|unmapped)$/i.test(String(x || '').trim()))
     || /\b(?:south|pan\s*india|multi\s*state|all\s*states?)\b/i.test(cName)
     || (/\bnorth\b/i.test(cName) && !/\bnorth\s+bengal\b/i.test(cName))
-    || (!map[s] && !Object.keys(map).some(k => k !== 'up' && k !== 'mp' && k !== 'ncr' && s.includes(k)));
+    || (!map[s] && (!uiResolveState(rawState) || uiResolveState(rawState) === 'Unmapped') && !Object.keys(map).some(k => k !== 'up' && k !== 'mp' && k !== 'ncr' && s.includes(k)));
   if (isMultiOrUnsure) {
     if (scanned.length) return scanned.includes(l);
     if (allStates.length) return allStates.some(checkSingle);
@@ -10971,6 +11296,13 @@ function applyBaseGroupToBuilder(explicitId = null, switchToLaunch = false) {
     onBuilderStateChange();
   }
   STATE.builderAdSets = cloneBaseGroupAdsets(g);
+  const activeBuilderState = (stEl && stEl.value) || g.state || 'PAN India';
+  const beforeLen = STATE.builderAdSets.length;
+  const langFiltered = STATE.builderAdSets.filter(r => !r.lang || isLangAllowedForStateUi(r.lang, activeBuilderState));
+  if (langFiltered.length > 0 && langFiltered.length < beforeLen) {
+    STATE.builderAdSets = langFiltered;
+    showToast(`Filtered out ${beforeLen - langFiltered.length} ad set(s) whose language is not allowed for ${locNameLabel(activeBuilderState)}.`, 'info');
+  }
   document.getElementById('fAdsetCount').value = STATE.builderAdSets.length;
   for (const row of STATE.builderAdSets) {
     if (row.offer && row.mediaSource !== 'local') ensureLanguagesForOffer(row.product, row.offer);
@@ -10991,6 +11323,13 @@ function applyBaseGroupToAsl(explicitId = null, switchToAsl = false) {
   const prodEl = document.getElementById('aslProduct');
   if (prodEl && g.product) prodEl.value = g.product;
   STATE.aslAdSets = cloneBaseGroupAdsets(g);
+  const activeAslState = document.getElementById('aslState')?.value || g.state || 'PAN India';
+  const aslBeforeLen = STATE.aslAdSets.length;
+  const aslLangFiltered = STATE.aslAdSets.filter(r => !r.lang || isLangAllowedForStateUi(r.lang, activeAslState));
+  if (aslLangFiltered.length > 0 && aslLangFiltered.length < aslBeforeLen) {
+    STATE.aslAdSets = aslLangFiltered;
+    showToast(`Filtered out ${aslBeforeLen - aslLangFiltered.length} ad set(s) whose language is not allowed for ${locNameLabel(activeAslState)}.`, 'info');
+  }
   for (const row of STATE.aslAdSets) {
     if (row.offer && row.mediaSource !== 'local') ensureLanguagesForOffer(row.product, row.offer);
   }
