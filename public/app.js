@@ -46,6 +46,12 @@ const STATE = {
   panelCache: { campaigns: [], adsets: [], ads: [] },
   panelFilterCampaigns: [],
   panelFilterAdSets: [],
+  panelExpandedCamps: new Set(),
+  panelExpandedAdsets: new Set(),
+  panelCampAdsets: {},
+  panelAdsetAds: {},
+  panelLoadingExpand: new Set(),
+  panelColumns: null,
   // Analyzer & Pusher
   analyzerTab: 'analyze',
   analyzerFilter: 'ALL',
@@ -2887,6 +2893,7 @@ function formatPanelCreatedDateHtml(createdTime) {
 function mapClientPanelRow(r, mode) {
   return {
     ...r,
+    _panelLevel: mode,
     createdTime: r.createdTime || '',
     createdTimeMs: parseMetaDateMs(r.createdTime),
     spendToday: Number(r.spendToday || 0),
@@ -2899,7 +2906,11 @@ function mapClientPanelRow(r, mode) {
     cvr: Number(r.cvr || 0),
     linkCvr: Number(r.linkCvr || 0),
     realSales: Number(r.realSales || 0),
-    cpt: Number(r.cpt || 0),
+    metaPurchases: Number(r.metaPurchases || 0),
+    roas: Number(r.roas || 0),
+    purchRatio: (r.purchRatio != null && r.purchRatio !== '') ? Number(r.purchRatio) : null,
+    purchRatioInfinite: !!r.purchRatioInfinite,
+    cpt: r.cpt != null ? Number(r.cpt) : null,
     selected: false,
     newName: r.name || '',
     newStatus: r.status,
@@ -2912,6 +2923,104 @@ function mapClientPanelRow(r, mode) {
     aboBudgetVal: '',
     resultMsg: ''
   };
+}
+
+const PANEL_COLS_STORAGE_KEY = 'meta_studio_panel_cols_v1';
+const PANEL_ALL_COLUMNS = [
+  { id: 'curBudget', label: 'Cur Budget', sortKey: 'curBudget', desc: 'Current daily budget (CBO / ABO sets)' },
+  { id: 'newBudget', label: 'New Budget', sortKey: null, desc: 'Editable budget input (CBO / ABO / Ad Set)' },
+  { id: 'curBid', label: 'Cur Bid / ROAS', sortKey: 'curBid', desc: 'Current Bid Cap or Min ROAS goal' },
+  { id: 'newBid', label: 'New Bid / ROAS', sortKey: null, desc: 'Editable Bid ₹ or Min ROAS x input' },
+  { id: 'spend', label: 'Spend', sortKey: 'spend', desc: 'Total spend for selected date range' },
+  { id: 'cpm', label: 'CPM', sortKey: 'cpm', desc: 'Cost per 1,000 impressions' },
+  { id: 'ctr', label: 'CTR', sortKey: 'ctr', desc: 'Click-through rate (%)' },
+  { id: 'cpc', label: 'CPC', sortKey: 'cpc', desc: 'Cost per click (₹)' },
+  { id: 'linkClicks', label: 'Link Clicks', sortKey: 'linkClicks', desc: 'Unique/inline link clicks' },
+  { id: 'cvr', label: 'CVR', sortKey: 'cvr', desc: 'Conversion rate % (Real Orders / Link Clicks)' },
+  { id: 'cpt', label: 'CPT', sortKey: 'cpt', desc: 'Cost per Real Order / Real Purchase (₹)' },
+  { id: 'purchases', label: 'Purchases', sortKey: 'purchases', desc: 'Standard Meta Purchases count' },
+  { id: 'realSales', label: 'Real Orders', sortKey: 'sales', desc: 'Account Real Purchase / Real Order custom conversion' },
+  { id: 'roas', label: 'ROAS', sortKey: 'roas', desc: 'Meta Purchase Return on Ad Spend (x)' },
+  { id: 'purchRatio', label: 'Purch / Real', sortKey: 'purchRatio', desc: 'Ratio: Meta Purchases ÷ Real Orders' }
+];
+const PANEL_COL_DEF_MAP = Object.fromEntries(PANEL_ALL_COLUMNS.map(c => [c.id, c]));
+
+function getPanelColumnsConfig() {
+  if (Array.isArray(STATE.panelColumns) && STATE.panelColumns.length) return STATE.panelColumns;
+  let saved = [];
+  try {
+    const raw = JSON.parse(localStorage.getItem(PANEL_COLS_STORAGE_KEY) || '[]');
+    if (Array.isArray(raw)) saved = raw;
+  } catch {}
+  const out = [];
+  const seen = new Set();
+  for (const item of saved) {
+    const id = item && item.id;
+    if (id && PANEL_COL_DEF_MAP[id] && !seen.has(id)) {
+      seen.add(id);
+      out.push({ id, visible: item.visible !== false });
+    }
+  }
+  for (const def of PANEL_ALL_COLUMNS) {
+    if (!seen.has(def.id)) out.push({ id: def.id, visible: true });
+  }
+  STATE.panelColumns = out;
+  return out;
+}
+
+function savePanelColumnsConfig(list) {
+  STATE.panelColumns = list;
+  try { localStorage.setItem(PANEL_COLS_STORAGE_KEY, JSON.stringify(list)); } catch {}
+  const cntEl = document.getElementById('panelColCount');
+  if (cntEl) cntEl.textContent = String(list.filter(x => x.visible).length);
+}
+
+function getVisiblePanelColumns() {
+  return getPanelColumnsConfig().filter(c => c.visible && PANEL_COL_DEF_MAP[c.id]).map(c => PANEL_COL_DEF_MAP[c.id]);
+}
+
+function getAllExpandedTreeRows() {
+  const list = [];
+  Object.values(STATE.panelCampAdsets || {}).forEach(arr => { if (Array.isArray(arr)) list.push(...arr); });
+  Object.values(STATE.panelAdsetAds || {}).forEach(arr => { if (Array.isArray(arr)) list.push(...arr); });
+  return list;
+}
+
+function getAllEditablePanelRows() {
+  const byId = new Map();
+  for (const r of (STATE.panelRows || [])) { if (r && r.id) byId.set(String(r.id), r); }
+  for (const r of getAllExpandedTreeRows()) { if (r && r.id && !byId.has(String(r.id))) byId.set(String(r.id), r); }
+  return Array.from(byId.values());
+}
+
+function findPanelRowAny(id) {
+  const target = String(id || '');
+  return (STATE.panelRows || []).find(x => String(x.id) === target)
+    || getAllExpandedTreeRows().find(x => String(x.id) === target)
+    || null;
+}
+
+function getTickedPanelRowsAll() {
+  return getAllEditablePanelRows().filter(r => r.selected);
+}
+
+function hasPanelRowPendingEdit(r) {
+  if (!r) return false;
+  const lvl = r._panelLevel || STATE.panelMode;
+  if ((r.newName || '').trim() !== String(r.name || '').trim()) return true;
+  if (r.newStatus && r.newStatus !== r.status) return true;
+  if (lvl === 'ads') return false;
+  if (lvl === 'campaigns') {
+    if (r.isCbo && Number(r.newBudgetRs) > 0 && Number(r.newBudgetRs) !== Number(r.curBudgetRs)) return true;
+    if (!r.isCbo && r.aboBudgetVal !== '' && r.aboBudgetVal != null && Number(r.aboBudgetVal) !== 0) return true;
+    if (Number(r.newBidRs) > 0 && Number(r.newBidRs) !== Number(r.curAdSetBidRs)) return true;
+    if (Number(r.newRoas) > 0 && Number(r.newRoas) !== Number(r.curAdSetRoas)) return true;
+  } else {
+    if (!r.isCbo && Number(r.newBudgetRs) > 0 && Number(r.newBudgetRs) !== Number(r.curBudgetRs)) return true;
+    if (Number(r.newBidRs) > 0 && Number(r.newBidRs) !== Number(r.curBidRs)) return true;
+    if (Number(r.newRoas) > 0 && Number(r.newRoas) !== Number(r.curRoas)) return true;
+  }
+  return false;
 }
 
 function getAboTargetSummary(r) {
@@ -2997,12 +3106,21 @@ function updatePanelChrome() {
   if (budgetGrp) budgetGrp.classList.toggle('hidden', isAds);
   if (bidGrp) bidGrp.classList.toggle('hidden', isAds);
 
-  const tickedCount = STATE.panelRows.filter(r => r.selected).length;
+  const allTicked = getTickedPanelRowsAll();
+  const tickedCount = allTicked.length;
+  const colCntEl = document.getElementById('panelColCount');
+  if (colCntEl) colCntEl.textContent = String(getVisiblePanelColumns().length);
+  const collapseBtn = document.getElementById('btnPanelCollapseAll');
+  if (collapseBtn) {
+    const hasOpen = mode === 'campaigns' && ((STATE.panelExpandedCamps && STATE.panelExpandedCamps.size > 0) || (STATE.panelExpandedAdsets && STATE.panelExpandedAdsets.size > 0));
+    collapseBtn.classList.toggle('hidden', !hasOpen);
+  }
   const bulkDupBtn = document.getElementById('btnPanelBulkDup');
   const bulkDupLbl = document.getElementById('btnPanelBulkDupLabel');
   if (bulkDupBtn && bulkDupLbl) {
-    if (mode === 'campaigns' && tickedCount > 0) {
-      bulkDupLbl.textContent = `Duplicate Checked (${tickedCount})`;
+    const tickedCamps = (STATE.panelRows || []).filter(r => r.selected).length;
+    if (mode === 'campaigns' && tickedCamps > 0) {
+      bulkDupLbl.textContent = `Duplicate Checked (${tickedCamps})`;
       bulkDupBtn.classList.remove('hidden');
     } else {
       bulkDupBtn.classList.add('hidden');
@@ -3011,11 +3129,12 @@ function updatePanelChrome() {
   const drillBtn = document.getElementById('btnPanelDrill');
   const drillLbl = document.getElementById('btnPanelDrillLabel');
   if (drillBtn && drillLbl) {
-    if (mode === 'campaigns' && tickedCount > 0) {
-      drillLbl.textContent = `View Ad Sets (${tickedCount}) →`;
+    const topTicked = (STATE.panelRows || []).filter(r => r.selected).length;
+    if (mode === 'campaigns' && topTicked > 0) {
+      drillLbl.textContent = `View Ad Sets (${topTicked}) →`;
       drillBtn.classList.remove('hidden');
-    } else if (mode === 'adsets' && tickedCount > 0) {
-      drillLbl.textContent = `View Ads (${tickedCount}) →`;
+    } else if (mode === 'adsets' && topTicked > 0) {
+      drillLbl.textContent = `View Ads (${topTicked}) →`;
       drillBtn.classList.remove('hidden');
     } else {
       drillBtn.classList.add('hidden');
@@ -3034,8 +3153,8 @@ function updatePanelChrome() {
     const asChips = STATE.panelFilterAdSets || [];
     let leftHtml = '';
     if (mode === 'campaigns') {
-      leftHtml = `<span class="font-bold text-slate-800">Campaigns</span>
-        ${tickedCount > 0 ? `<span class="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-semibold">${tickedCount} selected · click Ad Sets tab or "View Ad Sets →"</span>` : '<span class="text-slate-400">Click any campaign name or "Ad Sets →" to drill down</span>'}`;
+      leftHtml = `<span class="font-bold text-slate-800">Campaigns Tree</span>
+        ${tickedCount > 0 ? `<span class="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-semibold">${tickedCount} ticked across Campaign / Ad Sets / Ads</span>` : '<span class="text-slate-400">Click ▸ on any Campaign to open Ad Sets underneath · click ▸ on any Ad Set to view Live Ads</span>'}`;
     } else if (mode === 'adsets') {
       const filterDesc = campChips.length === 1
         ? `${campChips[0].name}`
@@ -3114,32 +3233,16 @@ function onPanelDatePresetChange() {
   }
 }
 
-const PANEL_SORT_TOGGLES = [
-  { metric: 'created', label: 'Created', btnId: 'panelDateSortToggleBtn' },
-  { metric: 'spend', label: 'Spend', btnId: 'panelSpendSortToggleBtn' },
-  { metric: 'cpt', label: 'CPT', btnId: 'panelCptSortToggleBtn' },
-  { metric: 'sales', label: 'Sales', btnId: 'panelSalesSortToggleBtn' }
-];
-
 function updatePanelDateSortBtn() {
-  const cur = document.getElementById('panelSortBy')?.value || 'account_series';
-  PANEL_SORT_TOGGLES.forEach(t => {
-    const btn = document.getElementById(t.btnId);
-    if (!btn) return;
-    const isDesc = cur === `${t.metric}_desc`;
-    const isAsc = cur === `${t.metric}_asc`;
-    btn.textContent = isDesc ? `${t.label} ↓ High→Low` : (isAsc ? `${t.label} ↑ Low→High` : `${t.label} ⇅`);
-    if (t.metric === 'created') btn.textContent = isDesc ? 'Created ↓ Newest' : (isAsc ? 'Created ↑ Oldest' : 'Created ⇅');
-    btn.className = (isDesc || isAsc)
-      ? 'rounded-lg border border-indigo-400 bg-indigo-50 px-2 py-1 font-bold text-indigo-700 hover:bg-indigo-100 transition'
-      : 'rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-300 transition';
-  });
+  // Header ⇅ pills now reflect sort state directly inside renderPanelTable
 }
 
-// One click = High→Low (Newest for dates), next click flips to Low→High
+// Click header ⇅: 1st click = High→Low (↓), 2nd click = Low→High (↑), 3rd click = Reset to Account Series
 function togglePanelMetricSort(metric) {
   const cur = document.getElementById('panelSortBy')?.value || 'account_series';
-  const next = cur === `${metric}_desc` ? `${metric}_asc` : `${metric}_desc`;
+  let next = `${metric}_desc`;
+  if (cur === `${metric}_desc`) next = `${metric}_asc`;
+  else if (cur === `${metric}_asc`) next = 'account_series';
   setPanelSort(next);
 }
 
@@ -3388,6 +3491,12 @@ async function loadPanelData(mergeExisting = false) {
         STATE.panelRows = [...STATE.panelRows.filter(x => !acctList.includes(x.account)), ...freshRows];
       } else {
         STATE.panelRows = freshRows;
+        if (mode === 'campaigns') {
+          STATE.panelCampAdsets = {};
+          STATE.panelAdsetAds = {};
+          STATE.panelExpandedCamps = new Set();
+          STATE.panelExpandedAdsets = new Set();
+        }
       }
       STATE.panelCache[mode] = STATE.panelRows;
       STATE.panelCacheScope = STATE.panelCacheScope || {};
@@ -3591,7 +3700,12 @@ function getFilteredPanelRows() {
     }
   }
 
-  // 5. Account Series (MA1..MA4 -> FA1..FA5), Created Date & Spend / Sales / CPT sorting
+  // 5. Universal column sorting across Campaigns, Ad Sets, and Ads
+  sortPanelRowsArray(baseRows, sortBy);
+  return baseRows;
+}
+
+function sortPanelRowsArray(arr, sortBy = 'account_series') {
   const acctSeriesRank = name => {
     const s = String(name || '').trim().toUpperCase();
     const m = s.match(/^(MA|FA)(\d+)$/);
@@ -3605,39 +3719,392 @@ function getFilteredPanelRows() {
     if (ra.num !== rb.num) return ra.num - rb.num;
     return ra.raw.localeCompare(rb.raw);
   };
-  const numCpt = (v, fallback) => (v != null && Number.isFinite(Number(v))) ? Number(v) : fallback;
   const rowCreatedMs = r => (Number(r.createdTimeMs) || parseMetaDateMs(r.createdTime));
-  baseRows.sort((a, b) => {
-    if (sortBy === 'account_series') {
+  const rowBudgetVal = r => {
+    if (r._panelLevel === 'campaigns' && !r.isCbo) return Number((r.aboAll && r.aboAll.totalRs) || 0);
+    return Number(r.curBudgetRs || 0);
+  };
+  const rowBidVal = r => {
+    if (r.isRoas) return Number(r._panelLevel === 'campaigns' ? (r.curAdSetRoas || 0) : (r.curRoas || 0));
+    return Number(r._panelLevel === 'campaigns' ? (r.curAdSetBidRs || 0) : (r.curBidRs || 0));
+  };
+  const metricNum = (r, key, dir) => {
+    if (key === 'curBudget') return rowBudgetVal(r);
+    if (key === 'curBid') return rowBidVal(r);
+    if (key === 'spend') return Number(r.spendToday || 0);
+    if (key === 'cpm') return Number(r.cpm || 0);
+    if (key === 'ctr') return Number(r.ctr || 0);
+    if (key === 'cpc') return Number(r.cpc || 0);
+    if (key === 'linkClicks') return Number(r.linkClicks || 0);
+    if (key === 'cvr') return Number(r.cvr || 0);
+    if (key === 'purchases') return Number(r.metaPurchases || 0);
+    if (key === 'sales') return Number(r.realSales || 0);
+    if (key === 'roas') return Number(r.roas || 0);
+    if (key === 'cpt') return (r.cpt != null && Number(r.cpt) > 0) ? Number(r.cpt) : (dir === 'asc' ? 999999999 : -1);
+    if (key === 'purchRatio') {
+      if (r.purchRatioInfinite) return dir === 'asc' ? 999999999 : 999999999;
+      return r.purchRatio != null ? Number(r.purchRatio) : (dir === 'asc' ? 999999999 : -1);
+    }
+    return 0;
+  };
+  arr.sort((a, b) => {
+    if (sortBy === 'account_series' || sortBy === 'account_asc') {
       return cmpAcctSeries(a.account, b.account) || (Number(b.spendToday || 0) - Number(a.spendToday || 0));
     }
+    if (sortBy === 'account_desc') {
+      return cmpAcctSeries(b.account, a.account) || (Number(b.spendToday || 0) - Number(a.spendToday || 0));
+    }
     if (sortBy === 'created_desc') {
-      const am = rowCreatedMs(a) || -1;
-      const bm = rowCreatedMs(b) || -1;
-      return (bm - am) || cmpAcctSeries(a.account, b.account);
+      return ((rowCreatedMs(b) || -1) - (rowCreatedMs(a) || -1)) || cmpAcctSeries(a.account, b.account);
     }
     if (sortBy === 'created_asc') {
-      const am = rowCreatedMs(a) || Number.MAX_SAFE_INTEGER;
-      const bm = rowCreatedMs(b) || Number.MAX_SAFE_INTEGER;
-      return (am - bm) || cmpAcctSeries(a.account, b.account);
+      return ((rowCreatedMs(a) || Number.MAX_SAFE_INTEGER) - (rowCreatedMs(b) || Number.MAX_SAFE_INTEGER)) || cmpAcctSeries(a.account, b.account);
     }
-    if (sortBy === 'spend_asc') return (Number(a.spendToday || 0) - Number(b.spendToday || 0)) || cmpAcctSeries(a.account, b.account);
-    if (sortBy === 'sales_desc') return (Number(b.realSales || 0) - Number(a.realSales || 0)) || (Number(b.spendToday || 0) - Number(a.spendToday || 0)) || cmpAcctSeries(a.account, b.account);
-    if (sortBy === 'sales_asc') return (Number(a.realSales || 0) - Number(b.realSales || 0)) || (Number(a.spendToday || 0) - Number(b.spendToday || 0)) || cmpAcctSeries(a.account, b.account);
-    if (sortBy === 'cpt_desc') return (numCpt(b.cpt, -1) - numCpt(a.cpt, -1)) || cmpAcctSeries(a.account, b.account);
-    if (sortBy === 'cpt_asc') return (numCpt(a.cpt, 999999999) - numCpt(b.cpt, 999999999)) || cmpAcctSeries(a.account, b.account);
+    const m = String(sortBy || '').match(/^([a-zA-Z0-9_]+)_(desc|asc)$/);
+    if (m) {
+      const [, key, dir] = m;
+      const va = metricNum(a, key, dir);
+      const vb = metricNum(b, key, dir);
+      if (va !== vb) return dir === 'asc' ? (va - vb) : (vb - va);
+    }
     return (Number(b.spendToday || 0) - Number(a.spendToday || 0)) || cmpAcctSeries(a.account, b.account);
   });
+  return arr;
+}
 
-  return baseRows;
+// Column Customizer Modal Helpers
+function openPanelColumnsModal() {
+  renderPanelColumnsEditor();
+  document.getElementById('modalPanelColumns')?.classList.remove('hidden');
+}
+
+function renderPanelColumnsEditor() {
+  const wrap = document.getElementById('panelColumnsEditorList');
+  if (!wrap) return;
+  const cols = getPanelColumnsConfig();
+  wrap.innerHTML = cols.map((c, idx) => {
+    const def = PANEL_COL_DEF_MAP[c.id];
+    if (!def) return '';
+    return `
+      <div class="px-3 py-2 flex items-center justify-between gap-2 bg-white hover:bg-slate-50">
+        <label class="flex items-center gap-2.5 min-w-0 cursor-pointer flex-1">
+          <input type="checkbox" ${c.visible ? 'checked' : ''} onchange="togglePanelColumnVisible('${esc(c.id)}', this.checked)" class="rounded border-slate-300" />
+          <div class="min-w-0">
+            <span class="font-bold text-slate-900">${esc(def.label)}</span>
+            <span class="text-[11px] text-slate-500 ml-2">${esc(def.desc)}</span>
+          </div>
+        </label>
+        <div class="flex items-center gap-1 shrink-0">
+          <span class="text-[10px] font-mono text-slate-400 mr-1">#${idx + 1}</span>
+          <button type="button" onclick="movePanelColumn('${esc(c.id)}', -1)" ${idx === 0 ? 'disabled' : ''} class="px-2 py-1 rounded-lg border border-slate-300 bg-white hover:bg-indigo-50 text-[11px] font-bold disabled:opacity-35" title="Move Forward (Left)">←</button>
+          <button type="button" onclick="movePanelColumn('${esc(c.id)}', 1)" ${idx === cols.length - 1 ? 'disabled' : ''} class="px-2 py-1 rounded-lg border border-slate-300 bg-white hover:bg-indigo-50 text-[11px] font-bold disabled:opacity-35" title="Move Backward (Right)">→</button>
+        </div>
+      </div>`;
+  }).join('');
+}
+
+function togglePanelColumnVisible(colId, checked) {
+  const cols = getPanelColumnsConfig().map(c => c.id === colId ? { ...c, visible: !!checked } : c);
+  savePanelColumnsConfig(cols);
+  renderPanelTable();
+}
+
+function movePanelColumn(colId, delta) {
+  const cols = getPanelColumnsConfig().slice();
+  const idx = cols.findIndex(c => c.id === colId);
+  const nextIdx = idx + delta;
+  if (idx < 0 || nextIdx < 0 || nextIdx >= cols.length) return;
+  const [item] = cols.splice(idx, 1);
+  cols.splice(nextIdx, 0, item);
+  savePanelColumnsConfig(cols);
+  renderPanelColumnsEditor();
+  renderPanelTable();
+}
+
+function toggleAllPanelColumns(visible) {
+  const cols = getPanelColumnsConfig().map(c => ({ ...c, visible: !!visible }));
+  savePanelColumnsConfig(cols);
+  renderPanelColumnsEditor();
+  renderPanelTable();
+}
+
+function applyPanelColPreset(preset) {
+  const orderMap = {
+    default: PANEL_ALL_COLUMNS.map(c => c.id),
+    cpt_roas: ['cpt', 'realSales', 'purchases', 'purchRatio', 'roas', 'spend', 'curBudget', 'newBudget', 'curBid', 'newBid', 'cpm', 'ctr', 'cpc', 'linkClicks', 'cvr'],
+    cvr_ctr: ['cvr', 'ctr', 'cpc', 'cpm', 'linkClicks', 'spend', 'cpt', 'realSales', 'purchases', 'purchRatio', 'roas', 'curBudget', 'newBudget', 'curBid', 'newBid']
+  };
+  const order = orderMap[preset] || orderMap.default;
+  const cols = order.filter(id => PANEL_COL_DEF_MAP[id]).map(id => ({ id, visible: true }));
+  for (const def of PANEL_ALL_COLUMNS) {
+    if (!cols.some(x => x.id === def.id)) cols.push({ id: def.id, visible: true });
+  }
+  savePanelColumnsConfig(cols);
+  renderPanelColumnsEditor();
+  renderPanelTable();
+}
+
+// Inline Expandable Tree Actions (Campaign ▾ Ad Sets ▾ Live Ads)
+async function togglePanelCampExpand(campId, forceReload = false) {
+  const id = String(campId || '');
+  if (!id) return;
+  if (!STATE.panelExpandedCamps) STATE.panelExpandedCamps = new Set();
+  if (!STATE.panelCampAdsets) STATE.panelCampAdsets = {};
+  if (!STATE.panelLoadingExpand) STATE.panelLoadingExpand = new Set();
+
+  if (!forceReload && STATE.panelExpandedCamps.has(id)) {
+    STATE.panelExpandedCamps.delete(id);
+    renderPanelTable();
+    return;
+  }
+  STATE.panelExpandedCamps.add(id);
+  const camp = (STATE.panelRows || []).find(c => String(c.id) === id);
+  if (camp && (!STATE.panelCampAdsets[id] || forceReload)) {
+    STATE.panelLoadingExpand.add(id);
+    renderPanelTable();
+    try {
+      const includePaused = !!document.getElementById('panelIncludePaused')?.checked;
+      const datePayload = getPanelDatePayload();
+      const res = await api('/api/panel/fetch', {
+        method: 'POST',
+        body: JSON.stringify({
+          view: 'adsets',
+          accounts: [camp.account],
+          includePaused,
+          scopeItems: [{ id: camp.id, account: camp.account }],
+          ...datePayload
+        })
+      });
+      STATE.panelCampAdsets[id] = (res.rows || []).map(r => mapClientPanelRow(r, 'adsets'));
+    } catch (e) {
+      showErrorBanner(`Could not load Ad Sets for "${camp.name}": ${e.message}`);
+      STATE.panelCampAdsets[id] = [];
+    } finally {
+      STATE.panelLoadingExpand.delete(id);
+    }
+  }
+  renderPanelTable();
+}
+
+async function togglePanelAsExpand(adsetId, account, forceReload = false) {
+  const id = String(adsetId || '');
+  if (!id) return;
+  if (!STATE.panelExpandedAdsets) STATE.panelExpandedAdsets = new Set();
+  if (!STATE.panelAdsetAds) STATE.panelAdsetAds = {};
+  if (!STATE.panelLoadingExpand) STATE.panelLoadingExpand = new Set();
+
+  if (!forceReload && STATE.panelExpandedAdsets.has(id)) {
+    STATE.panelExpandedAdsets.delete(id);
+    renderPanelTable();
+    return;
+  }
+  STATE.panelExpandedAdsets.add(id);
+  if (!STATE.panelAdsetAds[id] || forceReload) {
+    STATE.panelLoadingExpand.add(`as_${id}`);
+    renderPanelTable();
+    try {
+      const includePaused = !!document.getElementById('panelIncludePaused')?.checked;
+      const datePayload = getPanelDatePayload();
+      const row = findPanelRowAny(id);
+      const acctName = account || (row && row.account) || 'ALL';
+      const res = await api('/api/panel/fetch', {
+        method: 'POST',
+        body: JSON.stringify({
+          view: 'ads',
+          accounts: acctName === 'ALL' ? ['ALL'] : [acctName],
+          includePaused,
+          adsetScope: [{ id, account: acctName }],
+          ...datePayload
+        })
+      });
+      STATE.panelAdsetAds[id] = (res.rows || []).map(r => mapClientPanelRow(r, 'ads'));
+    } catch (e) {
+      showErrorBanner(`Could not load Ads for Ad Set ${id}: ${e.message}`);
+      STATE.panelAdsetAds[id] = [];
+    } finally {
+      STATE.panelLoadingExpand.delete(`as_${id}`);
+    }
+  }
+  renderPanelTable();
+}
+
+function collapseAllPanelTree() {
+  if (STATE.panelExpandedCamps) STATE.panelExpandedCamps.clear();
+  if (STATE.panelExpandedAdsets) STATE.panelExpandedAdsets.clear();
+  renderPanelTable();
+}
+
+function renderPanelSortableTh(label, metric, sortVal, extraCls = '') {
+  if (!metric) return `<th class="px-2.5 py-2.5 whitespace-nowrap ${extraCls}">${esc(label)}</th>`;
+  const isDesc = sortVal === `${metric}_desc`;
+  const isAsc = sortVal === `${metric}_asc`;
+  const icon = isDesc ? '↓' : (isAsc ? '↑' : '⇅');
+  const active = isDesc || isAsc;
+  return `<th class="px-2.5 py-2.5 whitespace-nowrap ${extraCls}">
+    <button type="button" onclick="togglePanelMetricSort('${esc(metric)}')" title="Click to sort ${esc(label)} (High→Low / Low→High / Reset)" class="inline-flex items-center gap-1 font-bold uppercase tracking-wider hover:text-indigo-600 transition ${active ? 'text-indigo-700' : 'text-slate-600'}">
+      <span>${esc(label)}</span>
+      <span class="px-1 py-0.2 rounded text-[10px] ${active ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-200/70 text-slate-600'}">${icon}</span>
+    </button>
+  </th>`;
+}
+
+function renderPanelMetricCell(colId, r, rowLevel, aboCur, aboPrev) {
+  const id = String(r.id);
+  const ratioVal = r.purchRatioInfinite
+    ? '<span class="text-rose-600 font-bold" title="Meta shows purchases while Real Orders = 0">∞</span>'
+    : (r.purchRatio != null && Number(r.purchRatio) > 0
+      ? `<span class="font-bold ${r.purchRatio > 1.5 ? 'text-amber-700' : 'text-slate-800'}">${Number(r.purchRatio).toFixed(2)}x</span>`
+      : '<span class="text-slate-300">—</span>');
+  const cptCls = r.cpt ? (r.cpt <= 250 ? 'text-emerald-700 font-bold' : (r.cpt > 300 ? 'text-rose-700 font-bold' : 'text-amber-700 font-bold')) : 'text-slate-400';
+
+  switch (colId) {
+    case 'curBudget':
+      if (rowLevel === 'ads') return '<td class="px-2.5 py-2 text-slate-300 whitespace-nowrap">—</td>';
+      if (rowLevel === 'campaigns') {
+        return `<td class="px-2.5 py-2 whitespace-nowrap tabular-nums">${r.isCbo
+          ? `<span class="font-semibold text-slate-800">₹${r.curBudgetRs}</span><p class="text-[10px] text-slate-400">CBO</p>`
+          : `<span class="font-semibold text-slate-800">${esc(aboCur.main)}</span><p class="text-[10px] text-slate-400">${esc(aboCur.sub)}</p>`}</td>`;
+      }
+      return `<td class="px-2.5 py-2 whitespace-nowrap tabular-nums font-semibold">${r.curBudgetRs ? `₹${r.curBudgetRs}` : '<span class="text-slate-400">—</span>'}</td>`;
+    case 'newBudget':
+      if (rowLevel === 'ads') return '<td class="px-2.5 py-2 text-slate-300 whitespace-nowrap">—</td>';
+      if (rowLevel === 'campaigns') {
+        return `<td class="px-2.5 py-2 whitespace-nowrap">${r.isCbo
+          ? `<input type="number" value="${esc(r.newBudgetRs)}" onchange="panelEditField('${esc(id)}', 'newBudgetRs', this.value)" class="w-20 rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold" />`
+          : `<div class="space-y-0.5"><div class="flex items-center gap-1"><select onchange="panelEditAboBudget('${esc(id)}', 'op', this.value)" class="rounded border border-slate-300 bg-white px-1 py-0.5 text-[10px] font-semibold"><option value="pct" ${(r.aboBudgetOp || 'pct') === 'pct' ? 'selected' : ''}>+%</option><option value="flat" ${r.aboBudgetOp === 'flat' ? 'selected' : ''}>+₹</option><option value="set" ${r.aboBudgetOp === 'set' ? 'selected' : ''}>Set</option></select><input type="number" value="${esc(r.aboBudgetVal)}" oninput="panelEditAboBudget('${esc(id)}', 'val', this.value, true)" onchange="panelEditAboBudget('${esc(id)}', 'val', this.value)" placeholder="val" class="w-14 rounded border border-slate-300 bg-white px-1.5 py-0.5 font-semibold text-[11px]" /></div><p id="aboPrev_${esc(id)}" class="text-[10px] font-semibold text-emerald-700 ${aboPrev ? '' : 'hidden'}">${esc(aboPrev)}</p></div>`}</td>`;
+      }
+      return `<td class="px-2.5 py-2 whitespace-nowrap">${!r.isCbo
+        ? `<input type="number" value="${esc(r.newBudgetRs)}" onchange="panelEditField('${esc(id)}', 'newBudgetRs', this.value)" class="w-20 rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold" />`
+        : '<span class="text-[10px] text-slate-400">On Camp</span>'}</td>`;
+    case 'curBid': {
+      if (rowLevel === 'ads') return '<td class="px-2.5 py-2 text-slate-300 whitespace-nowrap">—</td>';
+      const curBid = rowLevel === 'campaigns' ? r.curAdSetBidRs : r.curBidRs;
+      const curRoasVal = rowLevel === 'campaigns' ? r.curAdSetRoas : r.curRoas;
+      return `<td class="px-2.5 py-2 whitespace-nowrap tabular-nums font-semibold">${r.isRoas
+        ? (curRoasVal ? `ROAS ${curRoasVal}x` : '<span class="text-violet-700 text-[10px]">Max Value</span>')
+        : (curBid ? `₹${curBid}` : '<span class="text-slate-400">—</span>')}</td>`;
+    }
+    case 'newBid':
+      if (rowLevel === 'ads') return '<td class="px-2.5 py-2 text-slate-300 whitespace-nowrap">—</td>';
+      return `<td class="px-2.5 py-2 whitespace-nowrap">${r.isRoas
+        ? `<input type="number" step="0.1" min="0" value="${esc(r.newRoas)}" onchange="panelEditField('${esc(id)}', 'newRoas', this.value)" placeholder="ROAS" class="w-16 rounded-lg border border-violet-300 bg-violet-50/40 px-2 py-1 font-semibold text-violet-900" />`
+        : `<input type="number" value="${esc(r.newBidRs)}" onchange="panelEditField('${esc(id)}', 'newBidRs', this.value)" placeholder="Bid ₹" class="w-16 rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold" />`}</td>`;
+    case 'spend':
+      return `<td class="px-2.5 py-2 whitespace-nowrap tabular-nums font-semibold text-slate-900">₹${Number(r.spendToday || 0).toLocaleString()}</td>`;
+    case 'cpm':
+      return `<td class="px-2.5 py-2 whitespace-nowrap tabular-nums text-slate-700">₹${Number(r.cpm || 0)}</td>`;
+    case 'ctr':
+      return `<td class="px-2.5 py-2 whitespace-nowrap tabular-nums text-slate-700">${Number(r.ctr || 0)}%</td>`;
+    case 'cpc':
+      return `<td class="px-2.5 py-2 whitespace-nowrap tabular-nums text-slate-700">₹${Number(r.cpc || 0)}</td>`;
+    case 'linkClicks':
+      return `<td class="px-2.5 py-2 whitespace-nowrap tabular-nums text-slate-700" title="Impressions: ${Number(r.impressions || 0).toLocaleString()} · All Clicks: ${Number(r.clicks || 0).toLocaleString()}">${Number(r.linkClicks || 0).toLocaleString()}</td>`;
+    case 'cvr':
+      return `<td class="px-2.5 py-2 whitespace-nowrap tabular-nums font-semibold ${Number(r.cvr || 0) > 0 ? 'text-emerald-700' : 'text-slate-400'}">${Number(r.cvr || 0)}%</td>`;
+    case 'cpt':
+      return `<td class="px-2.5 py-2 whitespace-nowrap tabular-nums ${cptCls}">${r.cpt ? `₹${r.cpt}` : '—'}</td>`;
+    case 'purchases':
+      return `<td class="px-2.5 py-2 whitespace-nowrap tabular-nums font-semibold text-indigo-800">${Number(r.metaPurchases || 0)}</td>`;
+    case 'realSales':
+      return `<td class="px-2.5 py-2 whitespace-nowrap tabular-nums font-bold ${Number(r.realSales || 0) > 0 ? 'text-emerald-700' : 'text-slate-400'}">${Number(r.realSales || 0)}</td>`;
+    case 'roas':
+      return `<td class="px-2.5 py-2 whitespace-nowrap tabular-nums font-bold ${Number(r.roas || 0) >= 1 ? 'text-violet-700' : 'text-slate-400'}">${Number(r.roas || 0) > 0 ? `${Number(r.roas).toFixed(2)}x` : '—'}</td>`;
+    case 'purchRatio':
+      return `<td class="px-2.5 py-2 whitespace-nowrap tabular-nums" title="Meta Purchases (${Number(r.metaPurchases || 0)}) ÷ Account Real Orders (${Number(r.realSales || 0)})">${ratioVal}</td>`;
+    default:
+      return '<td class="px-2.5 py-2">—</td>';
+  }
+}
+
+function renderPanelSingleRowHtml(r, rowLevel, visibleCols, opts = {}) {
+  const indent = opts.indent || 0; // 0 = top row, 1 = child adset under campaign, 2 = child live ad under adset
+  const isCamp = rowLevel === 'campaigns';
+  const isAs = rowLevel === 'adsets';
+  const isAds = rowLevel === 'ads';
+  const id = String(r.id);
+  const aboCur = (isCamp && !r.isCbo) ? formatAboCurBudget(r) : null;
+  const aboPrev = (isCamp && !r.isCbo) ? formatAboNewPreview(r) : '';
+  const dirty = hasPanelRowPendingEdit(r);
+  const isCampOpen = isCamp && STATE.panelExpandedCamps && STATE.panelExpandedCamps.has(id);
+  const isAsOpen = isAs && STATE.panelExpandedAdsets && STATE.panelExpandedAdsets.has(id);
+
+  let rowBg = 'hover:bg-slate-50/80';
+  if (indent === 1) rowBg = 'bg-indigo-50/25 hover:bg-indigo-50/45';
+  if (indent === 2) rowBg = 'bg-emerald-50/25 hover:bg-emerald-50/45';
+
+  const padStyle = indent === 1 ? 'padding-left: 1.5rem;' : (indent === 2 ? 'padding-left: 2.75rem;' : '');
+  const expandBtn = isCamp
+    ? `<button type="button" onclick="togglePanelCampExpand('${esc(id)}')" class="w-6 h-6 rounded-md border ${isCampOpen ? 'border-indigo-400 bg-indigo-100 text-indigo-800' : 'border-slate-300 bg-white text-slate-600 hover:bg-indigo-50'} font-bold text-xs flex items-center justify-center shrink-0" title="${isCampOpen ? 'Collapse Ad Sets' : 'Expand Ad Sets underneath'}">${isCampOpen ? '▾' : '▸'}</button>`
+    : (isAs
+      ? `<button type="button" onclick="togglePanelAsExpand('${esc(id)}', '${esc(r.account)}')" class="w-6 h-6 rounded-md border ${isAsOpen ? 'border-emerald-400 bg-emerald-100 text-emerald-800' : 'border-slate-300 bg-white text-slate-600 hover:bg-emerald-50'} font-bold text-xs flex items-center justify-center shrink-0" title="${isAsOpen ? 'Collapse Live Ads' : 'Expand Live Ads underneath'}">${isAsOpen ? '▾' : '▸'}</button>`
+      : (r.thumbUrl
+        ? `<img src="${esc(r.thumbUrl)}" alt="" class="w-7 h-7 rounded object-cover border border-slate-200 shrink-0" />`
+        : `<span class="w-7 h-7 rounded bg-slate-100 text-slate-400 flex items-center justify-center shrink-0 text-[9px] font-bold">AD</span>`));
+
+  const levelBadge = indent === 1
+    ? '<span class="px-1.5 py-0.2 rounded bg-indigo-100 text-indigo-800 text-[9px] font-bold shrink-0">AD SET</span>'
+    : (indent === 2
+      ? `<span class="px-1.5 py-0.2 rounded ${String(r.deliveryStatus || '').toUpperCase() === 'ACTIVE' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'} text-[9px] font-bold shrink-0">${esc(String(r.deliveryStatus || 'AD').toUpperCase())}</span>`
+      : '');
+
+  const subMeta = isCamp
+    ? `<span>${r.activeAdsetsCount || 0}/${r.adsetsCount || 0} sets</span>`
+    : (isAs
+      ? (indent === 0 ? `<span class="truncate">${esc(r.campaignName || '')}</span>` : '')
+      : (indent === 0 ? `<span class="truncate">Set: ${esc(r.adsetName || '')}</span>` : ''));
+
+  const nameBlock = `
+    <div class="flex items-start gap-2 min-w-[230px] max-w-[310px]" style="${padStyle}">
+      ${expandBtn}
+      <div class="min-w-0 flex-1 space-y-1">
+        <div class="flex items-center gap-1.5">
+          ${levelBadge}
+          <input type="text" value="${esc(r.newName)}" onchange="panelEditField('${esc(id)}', 'newName', this.value)" title="Click to edit ${isCamp ? 'Campaign' : (isAs ? 'Ad Set' : 'Ad')} name" class="w-full rounded border border-transparent hover:border-slate-300 focus:border-indigo-500 bg-transparent focus:bg-white px-1.5 py-0.5 text-[11px] font-semibold text-slate-900 outline-none" />
+        </div>
+        <div class="flex items-center gap-2 px-1.5 text-[10px] text-slate-400">
+          <button type="button" onclick="copyPanelId('${esc(id)}', event)" class="hover:text-indigo-600 font-mono shrink-0" title="Click to copy ID">ID: ${esc(id)}</button>
+          ${subMeta}
+        </div>
+      </div>
+    </div>`;
+
+  const modeBadge = isAds
+    ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${String(r.deliveryStatus || '').toUpperCase() === 'ACTIVE' ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}">${esc(String(r.deliveryStatus || 'PAUSED').toUpperCase())}</span>`
+    : `<span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${r.isCbo ? 'bg-indigo-50 text-indigo-700' : 'bg-slate-100 text-slate-700'}">${esc(r.budgetMode)}</span>`;
+
+  const dupTitle = isAs ? 'Duplicate Ad Set in same campaign' : (isCamp ? 'Duplicate Campaign (same or cross account)' : 'Duplicate Ad');
+
+  return `
+    <tr class="${rowBg} border-b border-slate-100">
+      <td class="px-2.5 py-2"><input type="checkbox" ${r.selected ? 'checked' : ''} onchange="panelToggleRow('${esc(id)}', this.checked)" /></td>
+      <td class="px-2.5 py-2 font-bold text-slate-900 whitespace-nowrap">${esc(r.account)}</td>
+      <td class="px-2 py-2">${nameBlock}</td>
+      <td class="px-2.5 py-2 whitespace-nowrap text-[11px]">${formatPanelCreatedDateHtml(r.createdTime)}</td>
+      <td class="px-2.5 py-2 whitespace-nowrap">${modeBadge}</td>
+      <td class="px-2.5 py-2 whitespace-nowrap">
+        <select onchange="panelEditField('${esc(id)}', 'newStatus', this.value)" class="rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-semibold ${r.newStatus === 'ACTIVE' ? 'text-emerald-700' : 'text-slate-600'}">
+          <option value="ACTIVE" ${r.newStatus === 'ACTIVE' ? 'selected' : ''}>ACTIVE</option>
+          <option value="PAUSED" ${r.newStatus === 'PAUSED' ? 'selected' : ''}>PAUSED</option>
+        </select>
+      </td>
+      ${visibleCols.map(c => renderPanelMetricCell(c.id, r, rowLevel, aboCur, aboPrev)).join('')}
+      <td class="px-2.5 py-2 whitespace-nowrap space-y-1">
+        <div class="flex items-center gap-1 justify-end">
+          ${dirty ? `<button type="button" onclick="pushSinglePanelRow('${esc(id)}')" title="Save edits on this row to Meta" class="px-2 py-1 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 text-[10px] font-bold">Save</button>` : ''}
+          <button type="button" onclick="openPanelTargetingModal(['${esc(id)}'])" title="Edit Location, Age, Gender &amp; IG Targeting" class="px-2 py-1 rounded-lg bg-indigo-50 text-indigo-800 hover:bg-indigo-100 text-[11px] font-semibold">Edit 🎯</button>
+          <button type="button" onclick="duplicatePanelRow('${esc(id)}')" title="${esc(dupTitle)}" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-[11px] font-semibold">Dup</button>
+        </div>
+        ${r.resultMsg ? `<p class="text-[10px] font-semibold text-right">${esc(r.resultMsg)}</p>` : ''}
+      </td>
+    </tr>`;
 }
 
 function renderPanelTable() {
   updatePanelChrome();
-  updatePanelDateSortBtn();
   const head = document.getElementById('panelTableHead');
   const body = document.getElementById('panelTableBody');
   const mode = STATE.panelMode;
+  if (mode === 'logs') return;
   const isCamp = mode === 'campaigns';
   const isAds = mode === 'ads';
 
@@ -3645,48 +4112,20 @@ function renderPanelTable() {
   const allTicked = rows.length > 0 && rows.every(r => r.selected);
   const sortVal = document.getElementById('panelSortBy')?.value || 'account_series';
   const dateLbl = getPanelDateShortLabel();
-  const dateSortIcon = sortVal === 'created_desc' ? '↓' : (sortVal === 'created_asc' ? '↑' : '⇅');
-  const dateSortActive = sortVal === 'created_desc' || sortVal === 'created_asc';
-  const createdHeaderHtml = `<th class="p-3 whitespace-nowrap">
-    <button type="button" onclick="togglePanelDateSort()" title="Click to sort by Created Date (Newest / Oldest)" class="inline-flex items-center gap-1 font-bold uppercase tracking-wider hover:text-indigo-600 transition ${dateSortActive ? 'text-indigo-700' : ''}">
-      <span>Created</span>
-      <span class="px-1 py-0.2 rounded ${dateSortActive ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-200/70 text-slate-600'} text-[10px]">${dateSortIcon}</span>
-    </button>
-  </th>`;
-  const inlineSortBadge = (metric, label) => {
-    const isDesc = sortVal === `${metric}_desc`;
-    const isAsc = sortVal === `${metric}_asc`;
-    const icon = isDesc ? '↓' : (isAsc ? '↑' : '⇅');
-    return `<button type="button" onclick="togglePanelMetricSort('${metric}')" title="Sort by ${label} (High → Low, click again for Low → High)" class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded ${isDesc || isAsc ? 'bg-indigo-100 text-indigo-800 font-bold' : 'bg-slate-200/70 text-slate-700 hover:bg-indigo-50 font-semibold'} text-[10px] normal-case transition">${label} ${icon}</button>`;
-  };
-  const inlineSortSelect = `
-    <div class="inline-flex items-center gap-1 flex-wrap">
-      <span class="mr-0.5">(${esc(dateLbl)})</span>
-      ${inlineSortBadge('spend', 'Spend')}
-      ${inlineSortBadge('sales', 'Sales')}
-      ${inlineSortBadge('cpt', 'CPT')}
-    </div>`;
+  const visibleCols = getVisiblePanelColumns();
+  const hierarchyLabel = isCamp ? 'Campaign ▾ Ad Sets ▾ Ads (Editable Name)' : (isAds ? 'Ad (Editable Name)' : 'Ad Set ▾ Ads (Editable Name)');
 
-  if (isCamp) {
-    head.innerHTML = `<th class="p-3 w-8"><input type="checkbox" ${allTicked ? 'checked' : ''} onchange="togglePanelSelectAll(this.checked)" /></th>
-       <th class="p-3">Account</th><th class="p-3">Campaign (Editable Name &amp; Ad Sets)</th>${createdHeaderHtml}<th class="p-3">Mode</th>
-       <th class="p-3">Status</th><th class="p-3">Cur Budget</th><th class="p-3">New Budget (CBO / ABO Sets)</th>
-       <th class="p-3">Cur AdSet Bid</th><th class="p-3">New AdSet Bid (₹)</th>
-       <th class="p-3">${inlineSortSelect}</th><th class="p-3">CPM · CPC · CTR · Real CVR</th><th class="p-3">Actions</th>`;
-  } else if (isAds) {
-    head.innerHTML = `<th class="p-3 w-8"><input type="checkbox" ${allTicked ? 'checked' : ''} onchange="togglePanelSelectAll(this.checked)" /></th>
-       <th class="p-3">Account</th><th class="p-3">Ad &amp; Hierarchy</th>${createdHeaderHtml}<th class="p-3">Status</th>
-       <th class="p-3">Delivery</th><th class="p-3">${inlineSortBadge('spend', `Spend (${dateLbl})`)}</th><th class="p-3">Impr / Clicks</th>
-       <th class="p-3">CPM / CPC</th><th class="p-3">CTR / Real CVR</th><th class="p-3"><div class="inline-flex items-center gap-1">${inlineSortBadge('sales', 'Sales')} ${inlineSortBadge('cpt', 'CPT')}</div></th><th class="p-3">Actions</th>`;
-  } else {
-    head.innerHTML = `<th class="p-3 w-8"><input type="checkbox" ${allTicked ? 'checked' : ''} onchange="togglePanelSelectAll(this.checked)" /></th>
-       <th class="p-3">Account</th><th class="p-3">Ad Set (Click to view Ads)</th>${createdHeaderHtml}<th class="p-3">Mode</th>
-       <th class="p-3">Status</th><th class="p-3">Cur Budget</th><th class="p-3">New Budget (₹)</th>
-       <th class="p-3">Cur Bid</th><th class="p-3">New Bid (₹)</th>
-       <th class="p-3">${inlineSortSelect}</th><th class="p-3">CPM · CPC · CTR · Real CVR</th><th class="p-3">Actions</th>`;
-  }
+  head.innerHTML = `
+    <th class="px-2.5 py-2.5 w-8"><input type="checkbox" ${allTicked ? 'checked' : ''} onchange="togglePanelSelectAll(this.checked)" /></th>
+    ${renderPanelSortableTh('Account', 'account', sortVal)}
+    <th class="px-2 py-2.5 whitespace-nowrap">${esc(hierarchyLabel)} <span class="text-[10px] font-normal text-slate-400">(${esc(dateLbl)})</span></th>
+    ${renderPanelSortableTh('Created', 'created', sortVal)}
+    <th class="px-2.5 py-2.5 whitespace-nowrap">${isAds ? 'Delivery' : 'Mode'}</th>
+    <th class="px-2.5 py-2.5 whitespace-nowrap">Status</th>
+    ${visibleCols.map(c => renderPanelSortableTh(c.label, c.sortKey, sortVal)).join('')}
+    <th class="px-2.5 py-2.5 whitespace-nowrap text-right">Actions</th>`;
 
-  const colSpan = isAds ? 12 : 13;
+  const colSpan = 7 + visibleCols.length;
   if (!rows.length) {
     const q = (document.getElementById('panelSearch').value || '').trim();
     const hasId = /\d{6,}/.test(q);
@@ -3699,145 +4138,65 @@ function renderPanelTable() {
     return;
   }
 
-  if (isAds) {
-    body.innerHTML = rows.map(r => {
-      const deliv = String(r.deliveryStatus || 'PAUSED').toUpperCase();
-      const delivCls = deliv === 'ACTIVE'
-        ? 'bg-emerald-50 text-emerald-700'
-        : (/ISSUE|DISAPPROVED|ERROR/i.test(deliv) ? 'bg-rose-50 text-rose-700' : 'bg-slate-100 text-slate-600');
-      return `
-        <tr class="hover:bg-slate-50/70">
-          <td class="p-3"><input type="checkbox" ${r.selected ? 'checked' : ''} onchange="panelToggleRow('${esc(r.id)}', this.checked)" /></td>
-          <td class="p-3 font-bold text-slate-900">${esc(r.account)}</td>
-          <td class="p-3 max-w-[300px]">
-            <div class="flex items-center gap-2.5">
-              ${r.thumbUrl ? `<img src="${esc(r.thumbUrl)}" alt="" class="w-9 h-9 rounded-lg object-cover border border-slate-200 shrink-0" />` : `<div class="w-9 h-9 rounded-lg bg-slate-100 text-slate-400 flex items-center justify-center shrink-0 text-[10px] font-bold">AD</div>`}
-              <div class="min-w-0">
-                <p class="font-semibold text-slate-900 truncate" title="${esc(r.name)}">${esc(r.name)}</p>
-                <p class="text-[10px] text-slate-400 truncate">
-                  <button onclick="copyPanelId('${esc(r.id)}', event)" class="hover:text-indigo-600 font-mono" title="Click to copy Ad ID">ID: ${esc(r.id)}</button>
-                </p>
-                <p class="text-[11px] text-slate-500 truncate" title="${esc(r.adsetName)} · ${esc(r.campaignName)}">Set: ${esc(r.adsetName)}</p>
-              </div>
-            </div>
-          </td>
-          <td class="p-3 whitespace-nowrap text-[11px]">${formatPanelCreatedDateHtml(r.createdTime)}</td>
-          <td class="p-3">
-            <select onchange="panelEditField('${esc(r.id)}', 'newStatus', this.value)" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-semibold ${r.newStatus === 'ACTIVE' ? 'text-emerald-700' : 'text-slate-600'}">
-              <option value="ACTIVE" ${r.newStatus === 'ACTIVE' ? 'selected' : ''}>ACTIVE</option>
-              <option value="PAUSED" ${r.newStatus === 'PAUSED' ? 'selected' : ''}>PAUSED</option>
-            </select>
-          </td>
-          <td class="p-3"><span class="px-2 py-0.5 rounded-md text-[10px] font-bold ${delivCls}">${esc(deliv)}</span></td>
-          <td class="p-3 font-semibold whitespace-nowrap">₹${Number(r.spendToday || 0)}</td>
-          <td class="p-3 whitespace-nowrap text-slate-600 text-[11px]">${Number(r.impressions || 0).toLocaleString()} / ${Number(r.clicks || 0).toLocaleString()}${r.linkClicks ? `<br><span class="text-[10px] text-slate-400">Link: ${Number(r.linkClicks).toLocaleString()}</span>` : ''}</td>
-          <td class="p-3 whitespace-nowrap text-slate-700 text-[11px]">CPM <strong>₹${Number(r.cpm || 0)}</strong><br>CPC <strong>₹${Number(r.cpc || 0)}</strong></td>
-          <td class="p-3 whitespace-nowrap text-slate-700 text-[11px]">CTR <strong>${Number(r.ctr || 0)}%</strong><br>CVR <strong class="text-emerald-700">${Number(r.cvr || 0)}%</strong></td>
-          <td class="p-3 whitespace-nowrap font-semibold">${Number(r.realSales || 0)} Real · ${r.cpt ? '₹' + r.cpt : '—'}</td>
-          <td class="p-3 whitespace-nowrap space-y-1">
-            <div class="flex items-center gap-1">
-              <button onclick="openPanelTargetingModal(['${esc(r.id)}'])" title="Edit Location, Age, Gender &amp; IG on parent Ad Set" class="px-2 py-1 rounded-lg bg-indigo-50 text-indigo-800 hover:bg-indigo-100 text-[11px] font-semibold">🎯</button>
-              <button onclick="duplicatePanelRow('${esc(r.id)}')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-[11px] font-semibold">Duplicate</button>
-            </div>
-            ${r.resultMsg ? `<p class="text-[11px] font-semibold">${esc(r.resultMsg)}</p>` : ''}
-          </td>
-        </tr>`;
-    }).join('');
-    return;
+  const htmlParts = [];
+  for (const r of rows) {
+    htmlParts.push(renderPanelSingleRowHtml(r, mode, visibleCols, { indent: 0 }));
+
+    // Expanded child Ad Sets directly underneath Campaign row
+    if (isCamp && STATE.panelExpandedCamps && STATE.panelExpandedCamps.has(String(r.id))) {
+      const cid = String(r.id);
+      if (STATE.panelLoadingExpand && STATE.panelLoadingExpand.has(cid)) {
+        htmlParts.push(`<tr class="bg-indigo-50/20"><td colspan="${colSpan}" class="px-8 py-2.5 text-[11px] text-indigo-700 font-semibold">⏳ Loading Ad Sets for "${esc(r.name)}"...</td></tr>`);
+      } else {
+        const childSets = sortPanelRowsArray((STATE.panelCampAdsets[cid] || []).slice(), sortVal);
+        if (!childSets.length) {
+          htmlParts.push(`<tr class="bg-indigo-50/15"><td colspan="${colSpan}" class="px-8 py-2 text-[11px] text-slate-400">No active Ad Sets in this campaign (tick "Include Paused" if sets are paused).</td></tr>`);
+        } else {
+          for (const asRow of childSets) {
+            htmlParts.push(renderPanelSingleRowHtml(asRow, 'adsets', visibleCols, { indent: 1 }));
+            // Expanded Live Ads directly underneath Ad Set row
+            const asId = String(asRow.id);
+            if (STATE.panelExpandedAdsets && STATE.panelExpandedAdsets.has(asId)) {
+              if (STATE.panelLoadingExpand && STATE.panelLoadingExpand.has(`as_${asId}`)) {
+                htmlParts.push(`<tr class="bg-emerald-50/20"><td colspan="${colSpan}" class="px-12 py-2 text-[11px] text-emerald-700 font-semibold">⏳ Loading Live Ads for "${esc(asRow.name)}"...</td></tr>`);
+              } else {
+                const childAds = sortPanelRowsArray((STATE.panelAdsetAds[asId] || []).slice(), sortVal);
+                if (!childAds.length) {
+                  htmlParts.push(`<tr class="bg-emerald-50/15"><td colspan="${colSpan}" class="px-12 py-2 text-[11px] text-slate-400">No active Ads found in this Ad Set.</td></tr>`);
+                } else {
+                  for (const adRow of childAds) {
+                    htmlParts.push(renderPanelSingleRowHtml(adRow, 'ads', visibleCols, { indent: 2 }));
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Expanded Live Ads directly underneath flat Ad Sets view
+    if (mode === 'adsets' && STATE.panelExpandedAdsets && STATE.panelExpandedAdsets.has(String(r.id))) {
+      const asId = String(r.id);
+      if (STATE.panelLoadingExpand && STATE.panelLoadingExpand.has(`as_${asId}`)) {
+        htmlParts.push(`<tr class="bg-emerald-50/20"><td colspan="${colSpan}" class="px-10 py-2 text-[11px] text-emerald-700 font-semibold">⏳ Loading Live Ads for "${esc(r.name)}"...</td></tr>`);
+      } else {
+        const childAds = sortPanelRowsArray((STATE.panelAdsetAds[asId] || []).slice(), sortVal);
+        if (!childAds.length) {
+          htmlParts.push(`<tr class="bg-emerald-50/15"><td colspan="${colSpan}" class="px-10 py-2 text-[11px] text-slate-400">No active Ads found in this Ad Set.</td></tr>`);
+        } else {
+          for (const adRow of childAds) {
+            htmlParts.push(renderPanelSingleRowHtml(adRow, 'ads', visibleCols, { indent: 1 }));
+          }
+        }
+      }
+    }
   }
-
-  body.innerHTML = rows.map(r => {
-    const curBid = isCamp ? r.curAdSetBidRs : r.curBidRs;
-    const aboCur = (isCamp && !r.isCbo) ? formatAboCurBudget(r) : null;
-    const aboPrev = (isCamp && !r.isCbo) ? formatAboNewPreview(r) : '';
-
-    const nameBlock = isCamp
-      ? `<div class="space-y-1">
-           <div class="flex items-start justify-between gap-2">
-             <button onclick="drillPanelCampaignToAdSets('${esc(r.id)}')" class="text-left font-semibold text-slate-900 hover:text-indigo-600 hover:underline truncate flex-1" title="Click to open Ad Sets inside ${esc(r.name)}">${esc(r.name)}</button>
-             <button onclick="drillPanelCampaignToAdSets('${esc(r.id)}')" class="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-[10px] font-bold shrink-0" title="Open Ad Sets of this campaign">Ad Sets →</button>
-           </div>
-           <input type="text" value="${esc(r.newName)}" onchange="panelEditField('${esc(r.id)}', 'newName', this.value)" title="Edit Campaign Name (auto-ticks row for Push Edits)" class="w-full rounded-lg border border-slate-200 bg-slate-50 focus:bg-white px-2 py-1 text-[11px] font-semibold text-slate-800 outline-none focus:border-indigo-500" />
-           <div class="flex items-center gap-2 text-[10px] text-slate-400">
-             <button onclick="copyPanelId('${esc(r.id)}', event)" class="hover:text-indigo-600 font-mono" title="Click to copy Campaign ID">ID: ${esc(r.id)}</button>
-             <span>· ${r.activeAdsetsCount || 0}/${r.adsetsCount || 0} sets</span>
-           </div>
-         </div>`
-      : `<div class="flex items-start justify-between gap-2">
-           <button onclick="drillPanelAdSetToAds('${esc(r.id)}')" class="text-left font-semibold text-slate-900 hover:text-indigo-600 hover:underline truncate flex-1" title="Click to open Ads inside ${esc(r.name)}">${esc(r.name)}</button>
-           <button onclick="drillPanelAdSetToAds('${esc(r.id)}')" class="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-[10px] font-bold shrink-0" title="Open Ads of this ad set">Ads →</button>
-         </div>
-         <p class="text-[10px] text-slate-400 truncate mt-0.5">
-           <button onclick="copyPanelId('${esc(r.id)}', event)" class="hover:text-indigo-600 font-mono" title="Click to copy Ad Set ID">ID: ${esc(r.id)}</button>
-         </p>
-         <p class="text-[11px] text-slate-500 truncate" title="${esc(r.campaignName)} (${esc(r.campaignId)})">${esc(r.campaignName)}</p>`;
-
-    const curBudgetHtml = isCamp
-      ? (r.isCbo
-          ? `<span class="font-semibold">₹${r.curBudgetRs}</span><p class="text-[10px] text-slate-400">Campaign</p>`
-          : `<span class="font-semibold">${esc(aboCur.main)}</span><p class="text-[10px] text-slate-400">${esc(aboCur.sub)}</p>`)
-      : (r.curBudgetRs ? `₹${r.curBudgetRs}` : '—');
-
-    const newBudgetHtml = isCamp
-      ? (r.isCbo
-          ? `<input type="number" value="${esc(r.newBudgetRs)}" onchange="panelEditField('${esc(r.id)}', 'newBudgetRs', this.value)" class="w-24 rounded-lg border border-slate-300 px-2 py-1 font-semibold" />`
-          : `<div class="space-y-1">
-               <div class="flex items-center gap-1">
-                 <select onchange="panelEditAboBudget('${esc(r.id)}', 'op', this.value)" class="rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-semibold">
-                   <option value="pct" ${(r.aboBudgetOp || 'pct') === 'pct' ? 'selected' : ''}>+%</option>
-                   <option value="flat" ${r.aboBudgetOp === 'flat' ? 'selected' : ''}>+₹</option>
-                   <option value="set" ${r.aboBudgetOp === 'set' ? 'selected' : ''}>Set ₹</option>
-                 </select>
-                 <input type="number" value="${esc(r.aboBudgetVal)}" oninput="panelEditAboBudget('${esc(r.id)}', 'val', this.value, true)" onchange="panelEditAboBudget('${esc(r.id)}', 'val', this.value)" placeholder="e.g. 20" class="w-16 rounded-lg border border-slate-300 px-2 py-1 font-semibold text-xs" />
-               </div>
-               <p id="aboPrev_${esc(r.id)}" class="text-[10px] font-semibold text-emerald-700 ${aboPrev ? '' : 'hidden'}">${esc(aboPrev)}</p>
-             </div>`)
-      : (!r.isCbo
-          ? `<input type="number" value="${esc(r.newBudgetRs)}" onchange="panelEditField('${esc(r.id)}', 'newBudgetRs', this.value)" class="w-24 rounded-lg border border-slate-300 px-2 py-1 font-semibold" />`
-          : `<span class="text-[11px] text-slate-400">On Campaign</span>`);
-
-    const drillActionBtn = isCamp
-      ? `<button onclick="drillPanelCampaignToAdSets('${esc(r.id)}')" class="px-2 py-1 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-[11px] font-semibold">Ad Sets →</button>`
-      : `<button onclick="drillPanelAdSetToAds('${esc(r.id)}')" class="px-2 py-1 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-[11px] font-semibold">Ads →</button>`;
-
-    return `
-      <tr class="hover:bg-slate-50/70">
-        <td class="p-3"><input type="checkbox" ${r.selected ? 'checked' : ''} onchange="panelToggleRow('${esc(r.id)}', this.checked)" /></td>
-        <td class="p-3 font-bold text-slate-900">${esc(r.account)}</td>
-        <td class="p-3 max-w-[270px]">${nameBlock}</td>
-        <td class="p-3 whitespace-nowrap text-[11px]">${formatPanelCreatedDateHtml(r.createdTime)}</td>
-        <td class="p-3"><span class="px-2 py-0.5 rounded-md text-[10px] font-bold ${r.isCbo ? 'bg-indigo-50 text-indigo-700' : 'bg-slate-100 text-slate-700'}">${esc(r.budgetMode)}</span></td>
-        <td class="p-3">
-          <select onchange="panelEditField('${esc(r.id)}', 'newStatus', this.value)" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-semibold ${r.newStatus === 'ACTIVE' ? 'text-emerald-700' : 'text-slate-600'}">
-            <option value="ACTIVE" ${r.newStatus === 'ACTIVE' ? 'selected' : ''}>ACTIVE</option>
-            <option value="PAUSED" ${r.newStatus === 'PAUSED' ? 'selected' : ''}>PAUSED</option>
-          </select>
-        </td>
-        <td class="p-3 whitespace-nowrap">${curBudgetHtml}</td>
-        <td class="p-3">${newBudgetHtml}</td>
-        <td class="p-3 font-semibold">${r.isRoas ? ( (isCamp ? r.curAdSetRoas : r.curRoas) ? `ROAS ${(isCamp ? r.curAdSetRoas : r.curRoas)}x` : '<span class="text-violet-700 text-[11px]">Max Value</span>' ) : (curBid ? '₹' + curBid : '—')}</td>
-        <td class="p-3">${r.isRoas
-          ? `<input type="number" step="0.1" min="0" value="${esc(r.newRoas)}" onchange="panelEditField('${esc(r.id)}', 'newRoas', this.value)" placeholder="ROAS x" title="Edit Min ROAS Goal (e.g. 1.5)" class="w-20 rounded-lg border border-violet-300 bg-violet-50/40 px-2 py-1 font-semibold text-violet-900" />`
-          : `<input type="number" value="${esc(r.newBidRs)}" onchange="panelEditField('${esc(r.id)}', 'newBidRs', this.value)" placeholder="Bid ₹" class="w-20 rounded-lg border border-slate-300 px-2 py-1 font-semibold" />`}</td>
-        <td class="p-3 whitespace-nowrap font-semibold">₹${r.spendToday} · ${r.realSales} Real · ${r.cpt ? '₹' + r.cpt : '—'}</td>
-        <td class="p-3 whitespace-nowrap text-[11px] text-slate-700">
-          <div>CPM <strong>₹${Number(r.cpm || 0)}</strong> · CPC <strong>₹${Number(r.cpc || 0)}</strong></div>
-          <div>CTR <strong>${Number(r.ctr || 0)}%</strong> · CVR <strong class="text-emerald-700">${Number(r.cvr || 0)}%</strong></div>
-        </td>
-        <td class="p-3 whitespace-nowrap space-y-1">
-          <div class="flex items-center gap-1">
-            ${drillActionBtn}
-            <button onclick="openPanelTargetingModal(['${esc(r.id)}'])" title="Edit Location, Age, Gender &amp; IG Targeting" class="px-2 py-1 rounded-lg bg-indigo-50 text-indigo-800 hover:bg-indigo-100 text-[11px] font-semibold">🎯</button>
-            <button onclick="duplicatePanelRow('${esc(r.id)}')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-[11px] font-semibold">Dup</button>
-          </div>
-          ${r.resultMsg ? `<p class="text-[11px] font-semibold">${esc(r.resultMsg)}</p>` : ''}
-        </td>
-      </tr>`;
-  }).join('');
+  body.innerHTML = htmlParts.join('');
 }
 
 function panelToggleRow(id, checked) {
-  const r = STATE.panelRows.find(x => x.id === id);
+  const r = findPanelRowAny(id);
   if (r) {
     r.selected = checked;
     updatePanelChrome();
@@ -3850,15 +4209,15 @@ function togglePanelSelectAll(checked) {
 }
 
 function panelEditField(id, field, val) {
-  const r = STATE.panelRows.find(x => x.id === id);
+  const r = findPanelRowAny(id);
   if (!r) return;
   r[field] = val;
   r.selected = true;
-  updatePanelChrome();
+  renderPanelTable();
 }
 
 function panelEditAboBudget(id, key, val, previewOnly = false) {
-  const r = STATE.panelRows.find(x => x.id === id);
+  const r = findPanelRowAny(id);
   if (!r) return;
   if (key === 'op') r.aboBudgetOp = val;
   else r.aboBudgetVal = val;
@@ -3894,7 +4253,7 @@ function parsePanelEditOp(op, raw) {
 
 function applyPanelBidBudgetTogether() {
   if (STATE.panelMode === 'ads') return showErrorBanner('Budget / Bid / ROAS edits work on Campaigns or Ad Sets, not Ads.');
-  const ticked = STATE.panelRows.filter(r => r.selected);
+  const ticked = getTickedPanelRowsAll().filter(r => (r._panelLevel || STATE.panelMode) !== 'ads');
   if (!ticked.length) return showErrorBanner('Tick at least one row first.');
   const b = parsePanelEditOp(document.getElementById('panelCustomBudgetOp')?.value, document.getElementById('panelCustomBudgetVal')?.value);
   const d = parsePanelEditOp(document.getElementById('panelCustomBidOp')?.value, document.getElementById('panelCustomBidVal')?.value);
@@ -3912,16 +4271,19 @@ function applyPanelBidBudgetTogether() {
   if (b) parts.push(fmt(b, 'Budget'));
   if (d) parts.push(fmt(d, 'Bid'));
   if (ro) parts.push(fmt(ro, 'ROAS', 'x'));
-  showToast(`${parts.join(' & ')} staged on ${ticked.length} row(s). Check old → new in the table, then click Push Edits.`, 'info');
+  showToast(`${parts.join(' & ')} staged on ${ticked.length} row(s). Check values in the table, then click Push Edits.`, 'info');
 }
 
 function resetPanelBidBudgetEdits() {
-  const ticked = STATE.panelRows.filter(r => r.selected);
+  const ticked = getTickedPanelRowsAll();
   if (!ticked.length) return showErrorBanner('Tick the rows to undo first.');
   ticked.forEach(r => {
+    const lvl = r._panelLevel || STATE.panelMode;
+    r.newName = r.name || '';
+    r.newStatus = r.status;
     r.newBudgetRs = r.curBudgetRs || '';
-    r.newBidRs = STATE.panelMode === 'campaigns' ? (r.curAdSetBidRs || '') : (r.curBidRs || '');
-    r.newRoas = STATE.panelMode === 'campaigns' ? (r.curAdSetRoas || '') : (r.curRoas || '');
+    r.newBidRs = lvl === 'campaigns' ? (r.curAdSetBidRs || '') : (r.curBidRs || '');
+    r.newRoas = lvl === 'campaigns' ? (r.curAdSetRoas || '') : (r.curRoas || '');
     r.aboBudgetOp = 'pct';
     r.aboBudgetVal = '';
   });
@@ -3934,11 +4296,12 @@ function applyPanelCustomBudget() {
 
 function applyPanelQuickAdjust(kind, mode, amount, opts = {}) {
   if (STATE.panelMode === 'ads') return;
-  const ticked = STATE.panelRows.filter(r => r.selected);
-  if (!ticked.length) return showErrorBanner('Tick at least one row first.');
+  const ticked = getTickedPanelRowsAll().filter(r => (r._panelLevel || STATE.panelMode) !== 'ads');
+  if (!ticked.length) return showErrorBanner('Tick at least one Campaign or Ad Set row first.');
   ticked.forEach(r => {
+    const rowLevel = r._panelLevel || STATE.panelMode;
     if (kind === 'budget') {
-      if (STATE.panelMode === 'campaigns') {
+      if (rowLevel === 'campaigns') {
         if (r.isCbo) {
           const base = parseFloat(r.newBudgetRs || r.curBudgetRs) || 0;
           if (!base && mode !== 'set') return;
@@ -3946,7 +4309,6 @@ function applyPanelQuickAdjust(kind, mode, amount, opts = {}) {
             ? Math.max(1, Math.round(amount))
             : Math.max(100, Math.round(mode === 'pct' ? base * (1 + amount / 100) : base + amount));
         } else {
-          // ABO Campaign: adjust every Ad Set inside this campaign
           if (mode === 'pct') {
             if (r.aboBudgetOp === 'pct' && r.aboBudgetVal !== '' && r.aboBudgetVal != null) {
               const curPct = Number(r.aboBudgetVal) || 0;
@@ -3977,15 +4339,15 @@ function applyPanelQuickAdjust(kind, mode, amount, opts = {}) {
       }
     } else if (kind === 'bid') {
       if (r.isRoas) return;
-      const base = parseFloat(r.newBidRs || (STATE.panelMode === 'campaigns' ? r.curAdSetBidRs : r.curBidRs)) || 0;
-      if (!base && mode !== 'set') return; // no bid on this row (e.g. lowest-cost) — only "Set ₹" can add one
+      const base = parseFloat(r.newBidRs || (rowLevel === 'campaigns' ? r.curAdSetBidRs : r.curBidRs)) || 0;
+      if (!base && mode !== 'set') return;
       const nextBid = mode === 'set'
         ? amount
         : (mode === 'pct' ? base * (1 + amount / 100) : base + amount);
       r.newBidRs = Math.max(1, Math.round(nextBid * 100) / 100);
     } else if (kind === 'roas') {
       if (!r.isRoas) return;
-      const base = parseFloat(r.newRoas || (STATE.panelMode === 'campaigns' ? r.curAdSetRoas : r.curRoas)) || 0;
+      const base = parseFloat(r.newRoas || (rowLevel === 'campaigns' ? r.curAdSetRoas : r.curRoas)) || 0;
       if (!base && mode !== 'set') return;
       const nextRoas = mode === 'set'
         ? amount
@@ -3997,76 +4359,106 @@ function applyPanelQuickAdjust(kind, mode, amount, opts = {}) {
 }
 
 function applyPanelQuickStatus(stVal) {
-  const ticked = STATE.panelRows.filter(r => r.selected);
+  const ticked = getTickedPanelRowsAll();
   if (!ticked.length) return showErrorBanner('Tick at least one row first.');
   ticked.forEach(r => { r.newStatus = stVal; });
   renderPanelTable();
 }
 
-async function pushPanelSelected() {
-  const ticked = STATE.panelRows.filter(r => r.selected);
-  if (!ticked.length) return showErrorBanner('Tick rows with edits before clicking Push Edits.');
-  const mode = STATE.panelMode;
-  const includePaused = !!document.getElementById('panelIncludePaused')?.checked;
-  const subTxt = mode === 'campaigns'
-    ? 'Updating campaign statuses, CBO budgets, ABO child ad set budgets, and bids on Meta.'
-    : (mode === 'ads' ? 'Updating ad statuses on Meta.' : 'Updating ad set budgets, bids, and statuses on Meta.');
+function buildPanelPushPayloadItem(r, rowLevel, includePaused) {
+  return {
+    id: r.id,
+    name: r.name,
+    curName: r.name,
+    newName: (r.newName || '').trim(),
+    account: r.account,
+    isCbo: !!r.isCbo,
+    curStatus: r.status,
+    newStatus: r.newStatus,
+    curBudgetRs: r.curBudgetRs,
+    newBudgetRs: parseFloat(r.newBudgetRs) || 0,
+    aboBudgetEdit: (rowLevel === 'campaigns' && !r.isCbo && r.aboBudgetVal !== '' && r.aboBudgetVal != null && Number(r.aboBudgetVal) !== 0)
+      ? { op: r.aboBudgetOp || 'pct', value: Number(r.aboBudgetVal), includePaused }
+      : null,
+    curBidRs: r.curBidRs,
+    newBidRs: parseFloat(r.newBidRs) || 0,
+    curAdSetBidRs: r.curAdSetBidRs,
+    newAdSetBidRs: parseFloat(r.newBidRs) || 0,
+    curRoas: r.curRoas || 0,
+    newRoas: parseFloat(r.newRoas) || 0,
+    curAdSetRoas: r.curAdSetRoas || 0,
+    newAdSetRoas: parseFloat(r.newRoas) || 0,
+    bidStrategy: r.bidStrategy
+  };
+}
 
-  await withBusyAction('panel_push', `Pushing ${ticked.length} Panel Edit(s)...`, subTxt, 'btnPanelPush', async () => {
+function applyPanelPushResultsToCache(results, lvl) {
+  (results || []).forEach(out => {
+    const row = findPanelRowAny(out.id);
+    if (!row) return;
+    row.resultMsg = (out.ok ? '✅ ' : '❌ ') + out.message;
+    if (out.ok) {
+      if (out.updatedName) {
+        row.name = out.updatedName;
+        row.newName = out.updatedName;
+      }
+      row.status = row.newStatus;
+      if (lvl === 'ads') row.deliveryStatus = row.newStatus;
+      if (row.newBudgetRs && row.isCbo === (lvl === 'campaigns')) row.curBudgetRs = Number(row.newBudgetRs);
+      if (out.updatedAboActive) row.aboActive = out.updatedAboActive;
+      if (out.updatedAboAll) row.aboAll = out.updatedAboAll;
+      if (out.updatedAboActive || out.updatedAboAll) row.aboBudgetVal = '';
+      if (row.newBidRs) {
+        if (lvl === 'campaigns') row.curAdSetBidRs = Number(row.newBidRs);
+        else if (lvl === 'adsets') row.curBidRs = Number(row.newBidRs);
+      }
+      if (row.newRoas) {
+        if (lvl === 'campaigns') row.curAdSetRoas = Number(row.newRoas);
+        else if (lvl === 'adsets') row.curRoas = Number(row.newRoas);
+      }
+      row.selected = false;
+    }
+  });
+}
+
+async function pushSinglePanelRow(id) {
+  const r = findPanelRowAny(id);
+  if (!r) return;
+  r.selected = true;
+  const lvl = r._panelLevel || STATE.panelMode;
+  const includePaused = !!document.getElementById('panelIncludePaused')?.checked;
+  await withBusyAction(`panel_push_${id}`, `Saving "${r.name}"...`, 'Pushing row edits directly to Meta...', null, async () => {
     try {
-      const items = ticked.map(r => ({
-        id: r.id,
-        name: r.name,
-        curName: r.name,
-        newName: (r.newName || '').trim(),
-        account: r.account,
-        isCbo: !!r.isCbo,
-        curStatus: r.status,
-        newStatus: r.newStatus,
-        curBudgetRs: r.curBudgetRs,
-        newBudgetRs: parseFloat(r.newBudgetRs) || 0,
-        aboBudgetEdit: (mode === 'campaigns' && !r.isCbo && r.aboBudgetVal !== '' && r.aboBudgetVal != null && Number(r.aboBudgetVal) !== 0)
-          ? { op: r.aboBudgetOp || 'pct', value: Number(r.aboBudgetVal), includePaused }
-          : null,
-        curBidRs: r.curBidRs,
-        newBidRs: parseFloat(r.newBidRs) || 0,
-        curAdSetBidRs: r.curAdSetBidRs,
-        newAdSetBidRs: parseFloat(r.newBidRs) || 0,
-        curRoas: r.curRoas || 0,
-        newRoas: parseFloat(r.newRoas) || 0,
-        curAdSetRoas: r.curAdSetRoas || 0,
-        newAdSetRoas: parseFloat(r.newRoas) || 0,
-        bidStrategy: r.bidStrategy
-      }));
-      const res = await api('/api/panel/push', { method: 'POST', body: JSON.stringify({ mode, items }) });
-      (res.results || []).forEach(out => {
-        const row = STATE.panelRows.find(x => x.id === out.id);
-        if (row) {
-          row.resultMsg = (out.ok ? '✅ ' : '❌ ') + out.message;
-          if (out.ok) {
-            if (out.updatedName) {
-              row.name = out.updatedName;
-              row.newName = out.updatedName;
-            }
-            row.status = row.newStatus;
-            if (mode === 'ads') row.deliveryStatus = row.newStatus;
-            if (row.newBudgetRs && row.isCbo === (mode === 'campaigns')) row.curBudgetRs = Number(row.newBudgetRs);
-            if (out.updatedAboActive) row.aboActive = out.updatedAboActive;
-            if (out.updatedAboAll) row.aboAll = out.updatedAboAll;
-            if (out.updatedAboActive || out.updatedAboAll) row.aboBudgetVal = '';
-            if (row.newBidRs) {
-              if (mode === 'campaigns') row.curAdSetBidRs = Number(row.newBidRs);
-              else if (mode === 'adsets') row.curBidRs = Number(row.newBidRs);
-            }
-            if (row.newRoas) {
-              if (mode === 'campaigns') row.curAdSetRoas = Number(row.newRoas);
-              else if (mode === 'adsets') row.curRoas = Number(row.newRoas);
-            }
-            row.selected = false;
-          }
-        }
+      const res = await api('/api/panel/push', {
+        method: 'POST',
+        body: JSON.stringify({ mode: lvl, items: [buildPanelPushPayloadItem(r, lvl, includePaused)] })
       });
-      STATE.panelCache[mode] = STATE.panelRows;
+      applyPanelPushResultsToCache(res.results || [], lvl);
+      renderPanelTable();
+      refreshTeamStatusQuiet();
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+
+async function pushPanelSelected() {
+  const ticked = getTickedPanelRowsAll();
+  if (!ticked.length) return showErrorBanner('Tick or edit rows before clicking Push Edits.');
+  const includePaused = !!document.getElementById('panelIncludePaused')?.checked;
+  const byLevel = { campaigns: [], adsets: [], ads: [] };
+  for (const r of ticked) {
+    const lvl = r._panelLevel || STATE.panelMode;
+    if (byLevel[lvl]) byLevel[lvl].push(r);
+  }
+
+  await withBusyAction('panel_push', `Pushing ${ticked.length} Panel Edit(s)...`, 'Updating edited Campaigns, Ad Sets & Ads on Meta.', 'btnPanelPush', async () => {
+    try {
+      for (const lvl of ['campaigns', 'adsets', 'ads']) {
+        if (!byLevel[lvl].length) continue;
+        const items = byLevel[lvl].map(r => buildPanelPushPayloadItem(r, lvl, includePaused));
+        const res = await api('/api/panel/push', { method: 'POST', body: JSON.stringify({ mode: lvl, items }) });
+        applyPanelPushResultsToCache(res.results || [], lvl);
+      }
+      STATE.panelCache[STATE.panelMode] = STATE.panelRows;
       renderPanelTable();
       refreshTeamStatusQuiet();
     } catch (e) { showErrorBanner(e.message); }
@@ -4075,7 +4467,7 @@ async function pushPanelSelected() {
 
 // ── PANEL CASCADING AUDIENCE & TARGETING EDITOR ──
 function openPanelTargetingModalForTicked() {
-  const ticked = (STATE.panelRows || []).filter(r => r.selected);
+  const ticked = getTickedPanelRowsAll();
   if (!ticked.length) return showErrorBanner('Tick at least one Campaign, Ad Set, or Ad row first.');
   openPanelTargetingModal(ticked.map(r => r.id));
 }
@@ -4096,9 +4488,9 @@ function togglePtStepPanels() {
 
 async function openPanelTargetingModal(ids) {
   const idSet = new Set((ids || []).map(String));
-  const rows = (STATE.panelRows || []).filter(r => idSet.has(String(r.id)));
+  const rows = getAllEditablePanelRows().filter(r => idSet.has(String(r.id)));
   if (!rows.length) return;
-  const level = STATE.panelMode; // campaigns | adsets | ads
+  const level = (rows.length === 1 && rows[0]._panelLevel) ? rows[0]._panelLevel : (rows[0]._panelLevel || STATE.panelMode); // campaigns | adsets | ads
   STATE.panelTargetingCtx = { level, rows };
 
   document.getElementById('ptModalTitle').textContent = rows.length === 1
@@ -4192,13 +4584,13 @@ async function submitPanelTargetingUpdate() {
     ig: document.getElementById('ptIgSelect')?.value || '',
     includePausedAdsets: !!document.getElementById('ptIncludePausedAdsets')?.checked
   };
-  const items = ctx.rows.map(r => ({ id: r.id, adsetId: r.adsetId || '', account: r.account, level: ctx.level, name: r.name }));
+  const items = ctx.rows.map(r => ({ id: r.id, adsetId: r.adsetId || '', account: r.account, level: r._panelLevel || ctx.level, name: r.name }));
   closeModal('modalPanelTargeting');
   await withBusyAction('panel_targeting', `Updating Targeting (${items.length})...`, 'Updating Meta Ad Set targeting cleanly...', 'btnApplyPanelTargeting', async () => {
     try {
       const res = await api('/api/panel/targeting/update', { method: 'POST', body: JSON.stringify({ items, patch }) });
       (res.results || []).forEach(out => {
-        const row = STATE.panelRows.find(x => x.id === out.id);
+        const row = findPanelRowAny(out.id);
         if (row) row.resultMsg = (out.ok ? '✅ ' : '❌ ') + out.message;
       });
       renderPanelTable();
@@ -4361,14 +4753,15 @@ async function clearPanelEditLogsUi() {
 }
 
 async function duplicatePanelRow(id) {
-  const r = STATE.panelRows.find(x => x.id === id);
+  const r = findPanelRowAny(id);
   if (!r) return;
-  if (STATE.panelMode === 'campaigns') {
+  const rowLevel = r._panelLevel || STATE.panelMode;
+  if (rowLevel === 'campaigns') {
     openPanelDuplicateCampaignModal(r);
     return;
   }
-  const dupType = STATE.panelMode === 'ads' ? 'ad' : 'adset';
-  await withBusyAction(`panel_dup_${id}`, `Duplicating "${r.name}"...`, 'Creating paused copy with incremented Series name.', null, async () => {
+  const dupType = rowLevel === 'ads' ? 'ad' : 'adset';
+  await withBusyAction(`panel_dup_${id}`, `Duplicating "${r.name}"...`, 'Creating paused copy with incremented Series name inside same campaign.', null, async () => {
     try {
       const res = await api('/api/panel/duplicate', {
         method: 'POST',
@@ -4381,8 +4774,13 @@ async function duplicatePanelRow(id) {
         })
       });
       r.resultMsg = `✅ Copied -> ${res.newName}`;
-      renderPanelTable();
+      if (dupType === 'adset' && r.campaignId && STATE.panelCampAdsets && STATE.panelCampAdsets[String(r.campaignId)]) {
+        await togglePanelCampExpand(String(r.campaignId), true);
+      } else {
+        renderPanelTable();
+      }
       appendLog(`Duplicated ${r.name} -> ${res.newName} (PAUSED)`, 'success');
+      showToast(`Duplicated -> "${res.newName}" (PAUSED)`, 'success');
     } catch (e) { showErrorBanner(e.message); }
   });
 }

@@ -938,26 +938,9 @@
             </div>
           </div>
 
-          <!-- SORT & PERFORMANCE FILTERS -->
+          <!-- FILTERS & COLUMN CONTROLS (Column headers have inline ⇅ sort toggles) -->
           <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 text-[11px]">
-            <div class="inline-flex items-center gap-1">
-              <span class="font-bold text-slate-500">Sort:</span>
-              <select id="panelSortBy" onchange="setPanelSort(this.value)" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 outline-none">
-                <option value="account_series" selected>Account Series (MA1–4 → FA1–5)</option>
-                <option value="created_desc">Created Date: Newest → Oldest</option>
-                <option value="created_asc">Created Date: Oldest → Newest</option>
-                <option value="spend_desc">Spend: Highest → Lowest</option>
-                <option value="spend_asc">Spend: Lowest → Highest</option>
-                <option value="sales_desc">Sales: Highest → Lowest</option>
-                <option value="sales_asc">Sales: Lowest → Highest</option>
-                <option value="cpt_desc">CPT: Highest → Lowest</option>
-                <option value="cpt_asc">CPT: Lowest → Highest</option>
-              </select>
-              <button type="button" id="panelDateSortToggleBtn" onclick="togglePanelDateSort()" title="Click to sort by Created Date (Descending / Ascending)" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-300 transition">Created ⇅</button>
-              <button type="button" id="panelSpendSortToggleBtn" onclick="togglePanelMetricSort('spend')" title="Click to sort by Spend (High → Low, click again for Low → High)" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-300 transition">Spend ⇅</button>
-              <button type="button" id="panelCptSortToggleBtn" onclick="togglePanelMetricSort('cpt')" title="Click to sort by CPT (High → Low, click again for Low → High)" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-300 transition">CPT ⇅</button>
-              <button type="button" id="panelSalesSortToggleBtn" onclick="togglePanelMetricSort('sales')" title="Click to sort by Sales (High → Low, click again for Low → High)" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-300 transition">Sales ⇅</button>
-            </div>
+            <input type="hidden" id="panelSortBy" value="account_series" />
 
             <div class="inline-flex items-center gap-1">
               <span class="font-bold text-slate-500">State:</span>
@@ -1001,6 +984,11 @@
               <button onclick="applyPanelFilterPill('cpt_gt_300')" class="px-2 py-1 rounded-lg bg-amber-50 text-amber-700 font-semibold hover:bg-amber-100">CPT &gt; ₹300</button>
               <button onclick="applyPanelFilterPill('cpt_gt_350')" class="px-2 py-1 rounded-lg bg-rose-50 text-rose-700 font-semibold hover:bg-rose-100">CPT &gt; ₹350</button>
               <button onclick="applyPanelFilterPill('reset')" class="px-2 py-1 rounded-lg bg-slate-100 text-slate-600 font-semibold hover:bg-slate-200">Clear Filters</button>
+            </div>
+
+            <div class="inline-flex items-center gap-1.5 ml-auto">
+              <button type="button" id="btnPanelCollapseAll" onclick="collapseAllPanelTree()" class="hidden px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 font-semibold hover:bg-slate-200" title="Collapse all expanded campaigns &amp; ad sets">▴ Collapse All</button>
+              <button type="button" id="btnPanelColumns" onclick="openPanelColumnsModal()" class="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 font-bold hover:bg-indigo-100" title="Show, hide, and reorder Panel columns">⚙ Columns (<span id="panelColCount">15</span>)</button>
             </div>
           </div>
 
@@ -3210,6 +3198,30 @@
           <button type="button" onclick="closeModal('modalPanelSheet')" class="px-4 py-2 rounded-xl font-semibold bg-slate-100">Cancel</button>
           <button type="button" id="btnApplyPanelSheet" onclick="applyPanelSheetChanges()" class="px-4 py-2 rounded-xl font-bold bg-emerald-600 text-white hover:bg-emerald-700">⚡ Execute Valid Changes</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Customize Panel Columns Modal -->
+  <div id="modalPanelColumns" class="hidden fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4">
+    <div class="w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-slate-200 p-5 space-y-3 text-xs max-h-[88vh] flex flex-col">
+      <div class="flex items-start justify-between gap-2 border-b border-slate-200 pb-3">
+        <div>
+          <h3 class="text-sm sm:text-base font-bold text-slate-900">⚙ Customize &amp; Reorder Panel Columns</h3>
+          <p class="text-[11px] text-slate-500">Show/hide metrics and move columns forward (↑ Left) or backward (↓ Right). Saved automatically.</p>
+        </div>
+        <button type="button" onclick="closeModal('modalPanelColumns')" class="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Close</button>
+      </div>
+      <div class="flex flex-wrap items-center gap-1.5">
+        <span class="font-bold text-slate-500 mr-1">Quick Presets:</span>
+        <button type="button" onclick="applyPanelColPreset('default')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Default (All 15)</button>
+        <button type="button" onclick="applyPanelColPreset('cpt_roas')" class="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-800 hover:bg-indigo-100 font-semibold">CPT + Real Orders + ROAS First</button>
+        <button type="button" onclick="applyPanelColPreset('cvr_ctr')" class="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 hover:bg-emerald-100 font-semibold">CVR + CTR + CPC First</button>
+        <button type="button" onclick="toggleAllPanelColumns(true)" class="ml-auto px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Show All</button>
+      </div>
+      <div id="panelColumnsEditorList" class="flex-1 overflow-y-auto thin-scroll border border-slate-200 rounded-xl divide-y divide-slate-100 bg-slate-50/40"></div>
+      <div class="flex items-center justify-end gap-2 border-t border-slate-200 pt-2">
+        <button type="button" onclick="closeModal('modalPanelColumns')" class="px-4 py-2 rounded-xl font-bold bg-indigo-600 text-white hover:bg-indigo-700">Done</button>
       </div>
     </div>
   </div>
