@@ -9996,6 +9996,8 @@ async function openTopAdSetsDeployModal(leverKind) {
   document.getElementById('topAdSetsMaxPerCamp').value = '10';
   document.getElementById('topAdSetsBudget').value = '';
   document.getElementById('topAdSetsBid').value = '';
+  const roasEl = document.getElementById('topAdSetsRoas');
+  if (roasEl) roasEl.value = '';
   const perSetEl = document.getElementById('topAdSetsAdsPerSet');
   if (perSetEl) perSetEl.value = '';
   const idInput = document.getElementById('topAdSetsCampIdsInput');
@@ -10168,12 +10170,16 @@ function renderTopAdSetsDeployCampaigns() {
           : `${m.activeCnt}/${maxCap} · +${m.newNeededCount} new${m.alreadyHaveCount ? ` (${m.alreadyHaveCount} already exist)` : ''}`;
     const capCls = m.langBlocked ? 'text-amber-700 font-bold' : (m.full ? 'text-rose-600 font-bold' : (m.alreadyHasAll ? 'text-slate-500 font-semibold' : 'text-emerald-700 font-bold'));
     const isChecked = !disabled && ctx.selectedCampIds.has(c.campaignId);
+    const campGoalBadge = c.isRoas
+      ? `<span class="px-1.5 py-0.2 rounded bg-violet-100 text-violet-800 text-[9px] font-bold shrink-0">ROAS</span>`
+      : `<span class="px-1.5 py-0.2 rounded bg-sky-100 text-sky-800 text-[9px] font-bold shrink-0">Cost Cap</span>`;
     return `
       <label class="flex items-center justify-between gap-2 p-1.5 rounded ${disabled ? 'opacity-55 cursor-not-allowed' : 'hover:bg-white cursor-pointer'}">
         <span class="flex items-center gap-2 min-w-0">
           <input type="checkbox" ${isChecked ? 'checked' : ''} ${disabled ? 'disabled' : ''} onchange="STATE.topAdSetsDeployCtx.selectedCampIds[this.checked ? 'add' : 'delete']('${esc(c.campaignId)}')" class="top-adsets-camp-chk" data-cid="${esc(c.campaignId)}" />
           <strong class="shrink-0">${esc(c.account)}</strong>
           <span class="text-indigo-700 font-semibold shrink-0">${esc(c.state)}</span>
+          ${campGoalBadge}
           <span class="truncate">${esc(c.campaignName)}</span>
           <span class="text-[10px] font-mono text-slate-400 shrink-0">${esc(c.campaignId)}</span>
         </span>
@@ -10221,6 +10227,7 @@ function topAdSetsEffective(srcAs) {
   return {
     budgetRs: num(own.budgetRs) || topAdSetsNum('topAdSetsBudget'),
     bidRs: num(own.bidRs) || topAdSetsNum('topAdSetsBid'),
+    roas: num(own.roas) || topAdSetsNum('topAdSetsRoas'),
     adsCount: adsCount ? Math.max(1, Math.min(20, Math.round(adsCount))) : null
   };
 }
@@ -10239,9 +10246,10 @@ function renderTopAdSetsPerSet() {
   if (!el || !ctx) return;
   const allBudget = topAdSetsNum('topAdSetsBudget');
   const allBid = topAdSetsNum('topAdSetsBid');
+  const allRoas = topAdSetsNum('topAdSetsRoas');
   const allAds = topAdSetsNum('topAdSetsAdsPerSet');
   el.innerHTML = `<table class="w-full text-[11px]">
-    <thead class="bg-slate-50 text-slate-500 uppercase text-[10px]"><tr><th class="p-1.5 text-left">Ad set</th><th class="p-1.5 text-left">Ads that will go</th><th class="p-1.5">Budget ₹</th><th class="p-1.5">Bid ₹</th><th class="p-1.5">Ads</th></tr></thead>
+    <thead class="bg-slate-50 text-slate-500 uppercase text-[10px]"><tr><th class="p-1.5 text-left">Ad set</th><th class="p-1.5 text-left">Ads that will go</th><th class="p-1.5">Budget ₹</th><th class="p-1.5 text-sky-800">Cost Cap ₹</th><th class="p-1.5 text-violet-800">ROAS x</th><th class="p-1.5">Ads</th></tr></thead>
     <tbody class="divide-y divide-slate-100">${ctx.sourceAdSets.map(s => {
       const own = (ctx.perSet && ctx.perSet[s.adsetId]) || {};
       const eff = topAdSetsEffective(s);
@@ -10255,13 +10263,14 @@ function renderTopAdSetsPerSet() {
         const short = n - w - f;
         plan = `<span class="text-emerald-700 font-semibold">${w} best</span>${f ? ` + <span class="text-amber-700 font-semibold">${f} backup by sales</span>` : ''}${short > 0 ? ` + <span class="text-sky-700 font-semibold">${short} from Drive (first ads)</span>` : ''}`;
       }
-      const inp = (field, val, ph, w) => `<input type="number" min="0" value="${esc(val || '')}" placeholder="${esc(ph)}" onchange="setTopAdSetPerSet('${esc(s.adsetId)}', '${field}', this.value)" class="${w} rounded border border-slate-300 px-1.5 py-0.5 text-center">`;
+      const inp = (field, val, ph, w, step = 'any', cls = 'border-slate-300') => `<input type="number" min="0" step="${step}" value="${esc(val || '')}" placeholder="${esc(ph)}" onchange="setTopAdSetPerSet('${esc(s.adsetId)}', '${field}', this.value)" class="${w} rounded border ${cls} px-1.5 py-0.5 text-center">`;
       return `<tr>
         <td class="p-1.5 max-w-[220px]"><div class="font-semibold text-slate-800 truncate" title="${esc(s.adsetName)}">${esc(s.adsetName)}</div><div class="text-[10px] text-slate-500">${esc(s.account)} · ${esc(s.state || '')} · best ₹${esc(s.bestCpt)}</div></td>
         <td class="p-1.5">${plan}</td>
-        <td class="p-1.5 text-center">${inp('budgetRs', own.budgetRs, allBudget || 'Inherit', 'w-20')}</td>
-        <td class="p-1.5 text-center">${inp('bidRs', own.bidRs, allBid || 'Inherit', 'w-16')}</td>
-        <td class="p-1.5 text-center">${inp('adsCount', own.adsCount, allAds || 'All', 'w-14')}</td>
+        <td class="p-1.5 text-center">${inp('budgetRs', own.budgetRs, allBudget || 'Inherit', 'w-20', '50')}</td>
+        <td class="p-1.5 text-center">${inp('bidRs', own.bidRs, allBid || 'Inherit', 'w-16', '5', 'border-sky-300')}</td>
+        <td class="p-1.5 text-center">${inp('roas', own.roas, allRoas || 'Inherit', 'w-16', '0.05', 'border-violet-300')}</td>
+        <td class="p-1.5 text-center">${inp('adsCount', own.adsCount, allAds || 'All', 'w-14', '1')}</td>
       </tr>`;
     }).join('')}</tbody></table>`;
 }
@@ -10272,6 +10281,7 @@ async function confirmTopAdSetsDeployExecution() {
   const maxAdsetsPerCamp = Math.max(1, Math.min(20, parseInt(document.getElementById('topAdSetsMaxPerCamp')?.value || '10', 10) || 10));
   const bgt = parseFloat(document.getElementById('topAdSetsBudget')?.value || '');
   const bid = parseFloat(document.getElementById('topAdSetsBid')?.value || '');
+  const roasVal = parseFloat(document.getElementById('topAdSetsRoas')?.value || '');
   const ignoreLangLock = false; // always on
   const targetCampaigns = ctx.campaigns.filter(c => ctx.selectedCampIds.has(c.campaignId) && topAdSetCampNeedMeta(c, ctx.sourceAdSets, maxAdsetsPerCamp).actionable);
   if (!targetCampaigns.length) return showErrorBanner('Select at least one target campaign that is not Full and needs new Root/Lang ad sets.');
@@ -10285,13 +10295,14 @@ async function confirmTopAdSetsDeployExecution() {
           const eff = topAdSetsEffective(s);
           const { winners, fillers } = topAdSetOrderedAds(s);
           // with an ads count: winners first, then sale-ranked fillers (kept in this order on the server)
-          return { ...s, ads: eff.adsCount ? [...winners, ...fillers] : s.ads, adsCount: eff.adsCount, budgetRs: eff.budgetRs, bidRs: eff.bidRs };
+          return { ...s, ads: eff.adsCount ? [...winners, ...fillers] : s.ads, adsCount: eff.adsCount, budgetRs: eff.budgetRs, bidRs: eff.bidRs, roas: eff.roas };
         }),
         targetCampaigns,
         maxAdsetsPerCamp,
         ignoreLangLock,
         budgetRs: (Number.isFinite(bgt) && bgt > 0) ? bgt : null,
-        bidRs: (Number.isFinite(bid) && bid > 0) ? bid : null
+        bidRs: (Number.isFinite(bid) && bid > 0) ? bid : null,
+        roas: (Number.isFinite(roasVal) && roasVal > 0) ? roasVal : null
       })
     });
     STATE.activeTopAdsJobId = res.jobId || null;

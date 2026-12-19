@@ -2918,7 +2918,7 @@
         <button onclick="closeModal('modalTopAdSetsDeploy')" class="p-1 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
       </div>
       <p id="topAdSetsDeploySub" class="text-[11px] text-slate-600"></p>
-      <div class="grid grid-cols-1 sm:grid-cols-4 gap-2">
+      <div class="grid grid-cols-2 sm:grid-cols-5 gap-2">
         <div>
           <label class="block font-semibold text-indigo-900 mb-1">Max Active Ad Sets / Camp</label>
           <input id="topAdSetsMaxPerCamp" type="number" value="10" min="1" max="20" oninput="renderTopAdSetsDeployCampaigns()" class="w-full rounded-lg border border-indigo-300 bg-indigo-50/40 px-2.5 py-1.5 font-bold text-indigo-900" />
@@ -2928,8 +2928,12 @@
           <input id="topAdSetsBudget" type="number" min="100" step="50" placeholder="Inherit Camp / 500" oninput="renderTopAdSetsPerSet()" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold" />
         </div>
         <div>
-          <label class="block font-semibold mb-1">Bid Cap (₹, all)</label>
-          <input id="topAdSetsBid" type="number" min="0" step="5" placeholder="Inherit" oninput="renderTopAdSetsPerSet()" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold" />
+          <label class="block font-semibold text-sky-900 mb-1">Cost Cap (₹, all)</label>
+          <input id="topAdSetsBid" type="number" min="0" step="5" placeholder="Inherit Cost Cap" oninput="renderTopAdSetsPerSet()" class="w-full rounded-lg border border-sky-300 bg-sky-50/40 px-2.5 py-1.5 font-semibold text-sky-900" />
+        </div>
+        <div>
+          <label class="block font-semibold text-violet-900 mb-1">OR · ROAS Goal (x, all)</label>
+          <input id="topAdSetsRoas" type="number" min="0.1" step="0.05" placeholder="Inherit ROAS (e.g. 1.2)" oninput="renderTopAdSetsPerSet()" class="w-full rounded-lg border border-violet-300 bg-violet-50/40 px-2.5 py-1.5 font-semibold text-violet-900" />
         </div>
         <div>
           <label class="block font-semibold text-emerald-900 mb-1">Top Ads per Ad Set (all)</label>
@@ -2943,7 +2947,7 @@
         <span class="text-amber-800">· still short → first Drive ads of that root/language</span>
       </div>
       <details open class="rounded-xl border border-slate-200">
-        <summary class="px-3 py-2 font-bold text-slate-800 cursor-pointer">New ad sets — Budget, Bid &amp; Ads for each <span class="font-normal text-slate-500">(blank = use the value above)</span></summary>
+        <summary class="px-3 py-2 font-bold text-slate-800 cursor-pointer">New ad sets — Budget, Cost Cap ₹ / ROAS x &amp; Ads for each <span class="font-normal text-slate-500">(keep both filled — each campaign auto-uses ROAS or Cost Cap based on its existing ad sets)</span></summary>
         <div id="topAdSetsPerSetList" class="max-h-56 overflow-y-auto thin-scroll border-t border-slate-100"></div>
         <p class="px-3 py-1.5 text-[10px] text-slate-500 border-t border-slate-100">Order: 1) best ads within your Max CPT, lowest CPT first · 2) backups — ads with more sales and CPT up to the backup cap, most sales first · 3) anything still missing comes from Google Drive, starting from the first ads (#1, #2, …) of that root/language.</p>
       </details>

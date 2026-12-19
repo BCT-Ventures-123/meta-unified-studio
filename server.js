@@ -3180,6 +3180,7 @@ const server = http.createServer(async (req, res) => {
         maxAdsetsPerCamp: parseInt(body.maxAdsetsPerCamp, 10) || 10,
         budgetRs: body.budgetRs ? parseFloat(body.budgetRs) : null,
         bidRs: body.bidRs ? parseFloat(body.bidRs) : null,
+        roas: body.roas ? parseFloat(body.roas) : null,
         launchStatus: body.launchStatus === 'PAUSED' ? 'PAUSED' : 'ACTIVE',
         ignoreLangLock: !!body.ignoreLangLock,
         userName: session.displayName,
