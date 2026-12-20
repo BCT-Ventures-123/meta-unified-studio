@@ -10493,7 +10493,7 @@ function uiLangOrHindi(lang) {
   return (!l || /^(unknown|other|unclassified|\?)$/i.test(l)) ? 'Hindi' : l;
 }
 function uiAdProduct(a) { return uiOwnProduct(a && a.adName) || String((a && a.product) || '').toUpperCase() || uiCampaignProduct(a && a.campaignName); }
-const uiRootKey = r => String(r || '').toLowerCase().replace(/[^a-z0-9]/g, '').replace(/(videos?|video)$/, '').replace(/s$/, '');
+const uiRootKey = r => String(r || '').toLowerCase().replace(/[^a-z0-9]/g, '').replace(/s$/, '');
 
 function isLangAllowedForStateUi(lang, state, extra = {}) {
   const map = (STATE.stateAllowedLangs && Object.keys(STATE.stateAllowedLangs).length) ? STATE.stateAllowedLangs : {};
