@@ -108,6 +108,10 @@ const STATE = {
   topDeployCtx: null,
   cachedTopAdsAll: [],
   geoCleanupRows: [],
+  dupAdsetCleanupRows: [],
+  dupAdsetCleanupSummary: null,
+  trimAdsCleanupRows: [],
+  trimAdsCleanupSummary: null,
   acctBalances: { fetchedAt: 0, loading: false, loadingAcct: '', byName: {} }
 };
 
@@ -1025,6 +1029,8 @@ function populateDropdowns() {
   preserveSelect('topAdsAccountFilter', allAcctOpts, 'ALL');
   preserveSelect('aslAccountFilter', allAcctOpts, 'ALL');
   preserveSelect('geoCleanupAccountFilter', allAcctOpts, 'ALL');
+  preserveSelect('dupAdsetAccountFilter', allAcctOpts, 'ALL');
+  preserveSelect('trimAdsAccountFilter', allAcctOpts, 'ALL');
   preserveSelect('cleanupQuotaAccount', acctOpts);
   preserveSelect('topAdSetsTgtAcctFilter', allAcctOpts, 'ALL');
   preserveSelect('topDeployTgtAcctFilter', allAcctOpts, 'ALL');
@@ -1036,8 +1042,10 @@ function populateDropdowns() {
     AcctMulti.enhance('topAdsAccountFilter');
     AcctMulti.enhance('topAdSetsTgtAcctFilter', { onChange: () => renderTopAdSetsDeployCampaigns() });
     AcctMulti.enhance('geoCleanupAccountFilter');
+    AcctMulti.enhance('dupAdsetAccountFilter');
+    AcctMulti.enhance('trimAdsAccountFilter');
     AcctMulti.enhance('panelLogAccountFilter', { onChange: () => renderPanelEditLogs() });
-    ['panelAccountFilter', 'anaAccountFilter', 'aslAccountFilter', 'topAdsAccountFilter', 'topAdSetsTgtAcctFilter', 'topDeployTgtAcctFilter', 'geoCleanupAccountFilter', 'panelLogAccountFilter'].forEach(id => AcctMulti.refresh(id));
+    ['panelAccountFilter', 'anaAccountFilter', 'aslAccountFilter', 'topAdsAccountFilter', 'topAdSetsTgtAcctFilter', 'topDeployTgtAcctFilter', 'geoCleanupAccountFilter', 'dupAdsetAccountFilter', 'trimAdsAccountFilter', 'panelLogAccountFilter'].forEach(id => AcctMulti.refresh(id));
   }
   if (window.StateMulti) {
     StateMulti.enhance('panelStateFilter', { onChange: () => renderPanelTable(), allLabel: 'All States' });
@@ -5131,6 +5139,309 @@ async function previewPanelSheet() {
       if (wrap) wrap.innerHTML = `<div class="p-4 text-rose-700 font-semibold">❌ ${esc(e.message)}</div>`;
       showErrorBanner(e.message);
     }
+  });
+}
+
+// ── CLEANUP SECTION 3: SIMILAR AD SETS IN SAME CAMPAIGN (3D + TOP AD SET LOGIC) ──
+async function scanSimilarAdSetsCleanup(dryRun = false) {
+  const acctList = AcctMulti.list('dupAdsetAccountFilter');
+  const acct = acctList.includes('ALL') ? 'ALL' : acctList.join(' + ');
+  const days = Math.max(1, Math.min(30, parseInt(document.getElementById('dupAdsetDays')?.value || '3', 10) || 3));
+  const refCpt = Math.max(50, parseFloat(document.getElementById('dupAdsetRefCpt')?.value || '250') || 250);
+  const includePaused = !!document.getElementById('dupAdsetIncludePaused')?.checked;
+  const dryEl = document.getElementById('dupAdsetDryBanner');
+  if (dryEl) dryEl.classList.add('hidden');
+
+  await withBusyAction('dup_adsets_scan', dryRun ? 'Dry Run: Scanning Similar Ad Sets...' : 'Scanning Similar Ad Sets...', `Checking matching Root + Language ad sets across ${acct} (last ${days}d)...`, dryRun ? 'btnDryDupAdsets' : 'btnScanDupAdsets', async () => {
+    try {
+      const res = await api('/api/tools/similar-adsets/scan', {
+        method: 'POST',
+        body: JSON.stringify({ accounts: acctList, days, refCpt, includePaused, dryRun })
+      });
+      STATE.dupAdsetCleanupRows = (res.rows || []).map(r => ({ ...r, resultMsg: '' }));
+      STATE.dupAdsetCleanupSummary = res.summary || null;
+      renderDupAdsetCleanupTable();
+      if ((res.rateLimitedAccounts || []).length) showRateLimitPopup(res.rateLimitedAccounts, 'dup_adset_cleanup');
+      const s = res.summary || {};
+      if (dryRun && dryEl) {
+        dryEl.innerHTML = `🧪 <strong>Dry Run Preview (saved to Tools Log — nothing changed on Meta):</strong> Found <strong>${s.groupsCount || 0}</strong> duplicate Root/Lang group(s) across ${acct} (${days}d window, Ref CPT ₹${refCpt}) → would keep <strong>${s.keepCount || 0}</strong> #1 winner(s) and pause <strong>${s.pauseCount || 0}</strong> weaker duplicate(s).`;
+        dryEl.classList.remove('hidden');
+      }
+      showToast(`Found ${s.groupsCount || 0} duplicate Root/Lang group(s) (${s.pauseCount || 0} weaker ad set(s) suggested to pause).`, 'success');
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+
+function getFilteredDupAdsetRows() {
+  const roleFilter = document.getElementById('dupAdsetRoleFilter')?.value || 'ALL';
+  const q = document.getElementById('dupAdsetSearch')?.value || '';
+  return (STATE.dupAdsetCleanupRows || []).filter(r => {
+    if (roleFilter !== 'ALL' && r.role !== roleFilter) return false;
+    if (q && !matchesMultiSearch(q, [r.account, r.state, r.campaignName, r.offer, r.lang, r.adsetName, r.adsetId])) return false;
+    return true;
+  });
+}
+
+function renderDupAdsetCleanupTable() {
+  const body = document.getElementById('dupAdsetTableBody');
+  const pill = document.getElementById('dupAdsetSummaryPill');
+  if (!body) return;
+  const all = STATE.dupAdsetCleanupRows || [];
+  const sum = STATE.dupAdsetCleanupSummary;
+  if (pill) {
+    if (sum) {
+      const pauseCnt = all.filter(r => r.role === 'PAUSE').length;
+      const selCnt = all.filter(r => r.selected).length;
+      pill.textContent = `${sum.groupsCount || 0} Group(s) · ${sum.keepCount || 0} Keep · ${pauseCnt} Suggested Pause (${selCnt} ticked)`;
+    } else {
+      pill.textContent = 'Not scanned yet';
+    }
+  }
+  const rows = getFilteredDupAdsetRows();
+  if (!rows.length) {
+    body.innerHTML = `<tr><td colspan="7" class="p-8 text-center text-slate-400">${sum ? 'No similar Root+Language duplicate ad sets match these filters.' : 'Select Account(s) above and click <strong>Scan Similar Ad Sets</strong> (or <strong>Dry Run</strong>).'}</td></tr>`;
+    return;
+  }
+  body.innerHTML = rows.map(r => {
+    const isKeep = r.role === 'KEEP';
+    const isPausedDone = r.role === 'PAUSED_DONE';
+    const badgeCls = isKeep ? 'bg-emerald-100 text-emerald-800' : (isPausedDone ? 'bg-slate-200 text-slate-700' : 'bg-rose-100 text-rose-800');
+    const badgeTxt = isKeep ? `#${r.rank} KEEP (Winner)` : (isPausedDone ? 'PAUSED' : `#${r.rank} PAUSE`);
+    const rowBg = isKeep ? 'bg-emerald-50/30' : 'hover:bg-slate-50/70';
+    return `
+    <tr class="${rowBg}">
+      <td class="p-3"><input type="checkbox" ${r.selected ? 'checked' : ''} ${isPausedDone ? 'disabled' : ''} onchange="toggleDupAdsetRow('${esc(r.uid)}', this.checked)" /></td>
+      <td class="p-3">
+        <div class="font-bold text-slate-900">${esc(r.account)}</div>
+        <div class="text-[11px] text-indigo-700 font-semibold">${esc(r.state || 'Unmapped')}</div>
+      </td>
+      <td class="p-3 max-w-[260px]">
+        <p class="font-semibold text-slate-900 truncate" title="${esc(r.campaignName)}">${esc(r.campaignName)}</p>
+        <p class="text-[11px] text-violet-700 font-bold">${esc(r.product)} · ${esc(r.offer)} · ${esc(r.lang)} <span class="text-slate-400 font-normal">(${r.groupSize} sets)</span></p>
+      </td>
+      <td class="p-3 max-w-[240px]">
+        <p class="font-semibold text-slate-900 truncate" title="${esc(r.adsetName)}">${esc(r.adsetName)}</p>
+        <p class="text-[10px] font-mono text-slate-400">${esc(r.adsetId)} · ₹${r.budgetRs || 0}/d · ${r.ageDays}d old</p>
+      </td>
+      <td class="p-3 whitespace-nowrap">
+        <div class="font-bold ${r.sales > 0 ? 'text-emerald-700' : 'text-slate-700'}">${r.sales} sale(s) · ${r.sales > 0 ? `₹${r.cpt} CPT` : '₹0 CPT'}</div>
+        <div class="text-[11px] text-slate-500">₹${Math.round(r.spend)} spend · ${r.clicks} clicks</div>
+      </td>
+      <td class="p-3 max-w-[240px]">
+        <span class="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${badgeCls}">${esc(badgeTxt)}</span>
+        <p class="text-[11px] text-slate-600 mt-0.5">${esc(r.reason || '')}</p>
+      </td>
+      <td class="p-3 text-[11px] font-semibold">${esc(r.resultMsg || '')}</td>
+    </tr>`;
+  }).join('');
+}
+
+function toggleDupAdsetRow(uid, checked) {
+  const r = (STATE.dupAdsetCleanupRows || []).find(x => x.uid === uid);
+  if (r) r.selected = !!checked;
+  renderDupAdsetCleanupTable();
+}
+
+function toggleDupAdsetAllVisible(checked) {
+  const vis = new Set(getFilteredDupAdsetRows().filter(r => r.role !== 'PAUSED_DONE').map(r => r.uid));
+  (STATE.dupAdsetCleanupRows || []).forEach(r => { if (vis.has(r.uid)) r.selected = !!checked; });
+  renderDupAdsetCleanupTable();
+}
+
+function selectDupAdsetRows(mode) {
+  (STATE.dupAdsetCleanupRows || []).forEach(r => {
+    if (r.role === 'PAUSED_DONE') r.selected = false;
+    else if (mode === 'NONE') r.selected = false;
+    else if (mode === 'PAUSE') r.selected = (r.role === 'PAUSE');
+  });
+  renderDupAdsetCleanupTable();
+}
+
+async function pauseSelectedSimilarAdsets() {
+  const items = (STATE.dupAdsetCleanupRows || []).filter(r => r.selected);
+  if (!items.length) return showErrorBanner('Select at least one duplicate ad set to pause.');
+  await withBusyAction('dup_adsets_pause', `Pausing ${items.length} Duplicate Ad Set(s)...`, 'Setting weaker Root/Lang duplicates to PAUSED.', 'btnPauseDupAdsets', async () => {
+    try {
+      const res = await api('/api/tools/similar-adsets/pause', {
+        method: 'POST',
+        body: JSON.stringify({ items: items.map(x => ({ uid: x.uid, account: x.account, state: x.state, campaignName: x.campaignName, adsetId: x.adsetId, adsetName: x.adsetName, reason: x.reason })) })
+      });
+      const resMap = new Map((res.results || []).map(x => [x.uid, x]));
+      let okCnt = 0;
+      (STATE.dupAdsetCleanupRows || []).forEach(r => {
+        const hit = resMap.get(r.uid);
+        if (hit) {
+          if (hit.ok) {
+            r.role = 'PAUSED_DONE';
+            r.selected = false;
+            r.resultMsg = '✅ PAUSED';
+            okCnt++;
+          } else {
+            r.resultMsg = `❌ ${hit.message}`;
+          }
+        }
+      });
+      renderDupAdsetCleanupTable();
+      showToast(`Paused ${okCnt}/${items.length} weaker duplicate ad set(s).`, okCnt ? 'success' : 'error');
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+
+// ── CLEANUP SECTION 4: ADS TRIMMER (MAX ADS / AD SET + NON-SPENDING + WEAK 7D) ──
+async function scanAdsTrimmerCleanup(dryRun = false) {
+  const acctList = AcctMulti.list('trimAdsAccountFilter');
+  const acct = acctList.includes('ALL') ? 'ALL' : acctList.join(' + ');
+  const maxAds = Math.max(1, Math.min(50, parseInt(document.getElementById('trimAdsMaxPerSet')?.value || '6', 10) || 6));
+  const noSpendDays = Math.max(1, Math.min(14, parseInt(document.getElementById('trimAdsNoSpendDays')?.value || '2', 10) || 2));
+  const rawNsRs = parseFloat(document.getElementById('trimAdsNoSpendMaxRs')?.value);
+  const noSpendMaxRs = (Number.isFinite(rawNsRs) && rawNsRs >= 0) ? rawNsRs : 5;
+  const perfDays = Math.max(2, Math.min(30, parseInt(document.getElementById('trimAdsPerfDays')?.value || '7', 10) || 7));
+  const rawMinAge = parseFloat(document.getElementById('trimAdsMinAgeDays')?.value);
+  const minAgeDays = (Number.isFinite(rawMinAge) && rawMinAge >= 0) ? rawMinAge : 2;
+  const refCpt = Math.max(50, parseFloat(document.getElementById('trimAdsRefCpt')?.value || '250') || 250);
+  const dryEl = document.getElementById('trimAdsDryBanner');
+  if (dryEl) dryEl.classList.add('hidden');
+
+  await withBusyAction('trim_ads_scan', dryRun ? 'Dry Run: Scanning Over-Cap Ad Sets...' : 'Scanning Over-Cap Ad Sets...', `Checking active ad sets > ${maxAds} ads across ${acct}...`, dryRun ? 'btnDryTrimAds' : 'btnScanTrimAds', async () => {
+    try {
+      const res = await api('/api/tools/ads-trimmer/scan', {
+        method: 'POST',
+        body: JSON.stringify({ accounts: acctList, maxAds, noSpendDays, noSpendMaxRs, perfDays, minAgeDays, refCpt, dryRun })
+      });
+      STATE.trimAdsCleanupRows = (res.rows || []).map(r => ({ ...r, resultMsg: '' }));
+      STATE.trimAdsCleanupSummary = res.summary || null;
+      renderTrimAdsCleanupTable();
+      if ((res.rateLimitedAccounts || []).length) showRateLimitPopup(res.rateLimitedAccounts, 'trim_ads_cleanup');
+      const s = res.summary || {};
+      if (dryRun && dryEl) {
+        dryEl.innerHTML = `🧪 <strong>Dry Run Preview (saved to Tools Log — nothing changed on Meta):</strong> Scanned <strong>${s.totalAdsetsScanned || 0}</strong> active ad sets → <strong>${s.overCapAdsets || 0}</strong> over Max ${s.maxAds} ads → would pause <strong>${s.pauseCount || 0}</strong> ad(s), keep <strong>${s.keepCount || 0}</strong>, protect <strong>${s.protectedCount || 0}</strong> (&lt; ${s.minAgeDays}d old).`;
+        dryEl.classList.remove('hidden');
+      }
+      showToast(`Found ${s.overCapAdsets || 0} ad set(s) above ${maxAds} ads (${s.pauseCount || 0} ad(s) suggested to pause).`, 'success');
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+
+function getFilteredTrimAdsRows() {
+  const roleFilter = document.getElementById('trimAdsRoleFilter')?.value || 'ALL';
+  const q = document.getElementById('trimAdsSearch')?.value || '';
+  return (STATE.trimAdsCleanupRows || []).filter(r => {
+    if (roleFilter !== 'ALL' && r.role !== roleFilter) return false;
+    if (q && !matchesMultiSearch(q, [r.account, r.state, r.campaignName, r.adsetName, r.adName, r.adId, r.adsetId])) return false;
+    return true;
+  });
+}
+
+function renderTrimAdsCleanupTable() {
+  const body = document.getElementById('trimAdsTableBody');
+  const pill = document.getElementById('trimAdsSummaryPill');
+  if (!body) return;
+  const all = STATE.trimAdsCleanupRows || [];
+  const sum = STATE.trimAdsCleanupSummary;
+  if (pill) {
+    if (sum) {
+      const selCnt = all.filter(r => r.selected).length;
+      pill.textContent = `${sum.overCapAdsets || 0}/${sum.totalAdsetsScanned || 0} Over Cap (>${sum.maxAds}) · ${sum.pauseCount || 0} Pause · ${sum.keepCount || 0} Keep · ${sum.protectedCount || 0} Protected (${selCnt} ticked)`;
+    } else {
+      pill.textContent = 'Not scanned yet';
+    }
+  }
+  const rows = getFilteredTrimAdsRows();
+  if (!rows.length) {
+    body.innerHTML = `<tr><td colspan="8" class="p-8 text-center text-slate-400">${sum ? 'No ads in over-cap ad sets match these filters.' : 'Set your limits above and click <strong>Scan Over-Cap Ads</strong> (or <strong>Dry Run</strong>).'}</td></tr>`;
+    return;
+  }
+  const nsDays = (sum && sum.noSpendDays) || 2;
+  const pDays = (sum && sum.perfDays) || 7;
+  body.innerHTML = rows.map(r => {
+    const badgeCls = r.role === 'PAUSE'
+      ? 'bg-rose-100 text-rose-800'
+      : (r.role === 'PROTECTED'
+        ? 'bg-amber-100 text-amber-800'
+        : (r.role === 'PAUSED_DONE' ? 'bg-slate-200 text-slate-700' : 'bg-emerald-100 text-emerald-800'));
+    const badgeTxt = r.role === 'PAUSE' ? 'PAUSE' : (r.role === 'PROTECTED' ? 'PROTECTED' : (r.role === 'PAUSED_DONE' ? 'PAUSED' : 'KEEP'));
+    const disabled = r.role === 'PAUSED_DONE';
+    return `
+    <tr class="${r.role === 'PAUSE' ? 'bg-rose-50/25 hover:bg-rose-50/40' : 'hover:bg-slate-50/70'}">
+      <td class="p-3"><input type="checkbox" ${r.selected ? 'checked' : ''} ${disabled ? 'disabled' : ''} onchange="toggleTrimAdsRow('${esc(r.uid)}', this.checked)" /></td>
+      <td class="p-3">
+        <div class="font-bold text-slate-900">${esc(r.account)}</div>
+        <div class="text-[11px] text-indigo-700 font-semibold">${esc(r.state || 'Unmapped')}</div>
+      </td>
+      <td class="p-3 max-w-[240px]">
+        <p class="font-semibold text-slate-900 truncate" title="${esc(r.adsetName)}">${esc(r.adsetName)}</p>
+        <p class="text-[11px] text-slate-500 truncate" title="${esc(r.campaignName)}">${esc(r.campaignName)}</p>
+        <span class="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 text-[10px] font-bold">${r.activeInSet} active → Max ${r.maxAds}</span>
+      </td>
+      <td class="p-3 max-w-[220px]">
+        <p class="font-semibold text-slate-900 truncate" title="${esc(r.adName)}">${esc(r.adName)}</p>
+        <p class="text-[10px] font-mono text-slate-400">${esc(r.adId)} · <strong class="text-slate-600">${r.ageDays}d old</strong></p>
+      </td>
+      <td class="p-3 whitespace-nowrap text-slate-700">
+        <div class="font-semibold">₹${r.noSpendSpend}</div>
+        <div class="text-[10px] text-slate-400">last ${nsDays}d</div>
+      </td>
+      <td class="p-3 whitespace-nowrap">
+        <div class="font-bold ${r.perfSales > 0 ? 'text-emerald-700' : 'text-slate-700'}">${r.perfSales}s · ${r.perfSales > 0 ? `₹${r.perfCpt}` : '₹0 CPT'}</div>
+        <div class="text-[11px] text-slate-500">₹${r.perfSpend} / ${pDays}d</div>
+      </td>
+      <td class="p-3 max-w-[240px]">
+        <span class="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${badgeCls}">${esc(badgeTxt)}</span>
+        <p class="text-[11px] text-slate-600 mt-0.5">${esc(r.reason || '')}</p>
+      </td>
+      <td class="p-3 text-[11px] font-semibold">${esc(r.resultMsg || '')}</td>
+    </tr>`;
+  }).join('');
+}
+
+function toggleTrimAdsRow(uid, checked) {
+  const r = (STATE.trimAdsCleanupRows || []).find(x => x.uid === uid);
+  if (r) r.selected = !!checked;
+  renderTrimAdsCleanupTable();
+}
+
+function toggleTrimAdsAllVisible(checked) {
+  const vis = new Set(getFilteredTrimAdsRows().filter(r => r.role !== 'PAUSED_DONE').map(r => r.uid));
+  (STATE.trimAdsCleanupRows || []).forEach(r => { if (vis.has(r.uid)) r.selected = !!checked; });
+  renderTrimAdsCleanupTable();
+}
+
+function selectTrimAdsRows(mode) {
+  (STATE.trimAdsCleanupRows || []).forEach(r => {
+    if (r.role === 'PAUSED_DONE') r.selected = false;
+    else if (mode === 'NONE') r.selected = false;
+    else if (mode === 'PAUSE') r.selected = (r.role === 'PAUSE');
+  });
+  renderTrimAdsCleanupTable();
+}
+
+async function pauseSelectedTrimmedAds() {
+  const items = (STATE.trimAdsCleanupRows || []).filter(r => r.selected);
+  if (!items.length) return showErrorBanner('Select at least one ad to pause.');
+  await withBusyAction('trim_ads_pause', `Pausing ${items.length} Ad(s)...`, 'Trimming ad sets down toward Max Active Ads.', 'btnPauseTrimAds', async () => {
+    try {
+      const res = await api('/api/tools/ads-trimmer/pause', {
+        method: 'POST',
+        body: JSON.stringify({ items: items.map(x => ({ uid: x.uid, account: x.account, state: x.state, campaignName: x.campaignName, adsetId: x.adsetId, adsetName: x.adsetName, adId: x.adId, adName: x.adName, reason: x.reason })) })
+      });
+      const resMap = new Map((res.results || []).map(x => [x.uid, x]));
+      let okCnt = 0;
+      (STATE.trimAdsCleanupRows || []).forEach(r => {
+        const hit = resMap.get(r.uid);
+        if (hit) {
+          if (hit.ok) {
+            r.role = 'PAUSED_DONE';
+            r.selected = false;
+            r.resultMsg = '✅ PAUSED';
+            okCnt++;
+          } else {
+            r.resultMsg = `❌ ${hit.message}`;
+          }
+        }
+      });
+      renderTrimAdsCleanupTable();
+      showToast(`Paused ${okCnt}/${items.length} trimmed ad(s).`, okCnt ? 'success' : 'error');
+    } catch (e) { showErrorBanner(e.message); }
   });
 }
 
@@ -10711,6 +11022,309 @@ async function runCleanupQuotaTool() {
       }
       showErrorBanner(e.message);
     }
+  });
+}
+
+// ── CLEANUP SECTION 3: SIMILAR AD SETS IN SAME CAMPAIGN (3D + TOP AD SET LOGIC) ──
+async function scanSimilarAdSetsCleanup(dryRun = false) {
+  const acctList = AcctMulti.list('dupAdsetAccountFilter');
+  const acct = acctList.includes('ALL') ? 'ALL' : acctList.join(' + ');
+  const days = Math.max(1, Math.min(30, parseInt(document.getElementById('dupAdsetDays')?.value || '3', 10) || 3));
+  const refCpt = Math.max(50, parseFloat(document.getElementById('dupAdsetRefCpt')?.value || '250') || 250);
+  const includePaused = !!document.getElementById('dupAdsetIncludePaused')?.checked;
+  const dryEl = document.getElementById('dupAdsetDryBanner');
+  if (dryEl) dryEl.classList.add('hidden');
+
+  await withBusyAction('dup_adsets_scan', dryRun ? 'Dry Run: Scanning Similar Ad Sets...' : 'Scanning Similar Ad Sets...', `Checking matching Root + Language ad sets across ${acct} (last ${days}d)...`, dryRun ? 'btnDryDupAdsets' : 'btnScanDupAdsets', async () => {
+    try {
+      const res = await api('/api/tools/similar-adsets/scan', {
+        method: 'POST',
+        body: JSON.stringify({ accounts: acctList, days, refCpt, includePaused, dryRun })
+      });
+      STATE.dupAdsetCleanupRows = (res.rows || []).map(r => ({ ...r, resultMsg: '' }));
+      STATE.dupAdsetCleanupSummary = res.summary || null;
+      renderDupAdsetCleanupTable();
+      if ((res.rateLimitedAccounts || []).length) showRateLimitPopup(res.rateLimitedAccounts, 'dup_adset_cleanup');
+      const s = res.summary || {};
+      if (dryRun && dryEl) {
+        dryEl.innerHTML = `🧪 <strong>Dry Run Preview (saved to Tools Log — nothing changed on Meta):</strong> Found <strong>${s.groupsCount || 0}</strong> duplicate Root/Lang group(s) across ${acct} (${days}d window, Ref CPT ₹${refCpt}) → would keep <strong>${s.keepCount || 0}</strong> #1 winner(s) and pause <strong>${s.pauseCount || 0}</strong> weaker duplicate(s).`;
+        dryEl.classList.remove('hidden');
+      }
+      showToast(`Found ${s.groupsCount || 0} duplicate Root/Lang group(s) (${s.pauseCount || 0} weaker ad set(s) suggested to pause).`, 'success');
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+
+function getFilteredDupAdsetRows() {
+  const roleFilter = document.getElementById('dupAdsetRoleFilter')?.value || 'ALL';
+  const q = document.getElementById('dupAdsetSearch')?.value || '';
+  return (STATE.dupAdsetCleanupRows || []).filter(r => {
+    if (roleFilter !== 'ALL' && r.role !== roleFilter) return false;
+    if (q && !matchesMultiSearch(q, [r.account, r.state, r.campaignName, r.offer, r.lang, r.adsetName, r.adsetId])) return false;
+    return true;
+  });
+}
+
+function renderDupAdsetCleanupTable() {
+  const body = document.getElementById('dupAdsetTableBody');
+  const pill = document.getElementById('dupAdsetSummaryPill');
+  if (!body) return;
+  const all = STATE.dupAdsetCleanupRows || [];
+  const sum = STATE.dupAdsetCleanupSummary;
+  if (pill) {
+    if (sum) {
+      const pauseCnt = all.filter(r => r.role === 'PAUSE').length;
+      const selCnt = all.filter(r => r.selected).length;
+      pill.textContent = `${sum.groupsCount || 0} Group(s) · ${sum.keepCount || 0} Keep · ${pauseCnt} Suggested Pause (${selCnt} ticked)`;
+    } else {
+      pill.textContent = 'Not scanned yet';
+    }
+  }
+  const rows = getFilteredDupAdsetRows();
+  if (!rows.length) {
+    body.innerHTML = `<tr><td colspan="7" class="p-8 text-center text-slate-400">${sum ? 'No similar Root+Language duplicate ad sets match these filters.' : 'Select Account(s) above and click <strong>Scan Similar Ad Sets</strong> (or <strong>Dry Run</strong>).'}</td></tr>`;
+    return;
+  }
+  body.innerHTML = rows.map(r => {
+    const isKeep = r.role === 'KEEP';
+    const isPausedDone = r.role === 'PAUSED_DONE';
+    const badgeCls = isKeep ? 'bg-emerald-100 text-emerald-800' : (isPausedDone ? 'bg-slate-200 text-slate-700' : 'bg-rose-100 text-rose-800');
+    const badgeTxt = isKeep ? `#${r.rank} KEEP (Winner)` : (isPausedDone ? 'PAUSED' : `#${r.rank} PAUSE`);
+    const rowBg = isKeep ? 'bg-emerald-50/30' : 'hover:bg-slate-50/70';
+    return `
+    <tr class="${rowBg}">
+      <td class="p-3"><input type="checkbox" ${r.selected ? 'checked' : ''} ${isPausedDone ? 'disabled' : ''} onchange="toggleDupAdsetRow('${esc(r.uid)}', this.checked)" /></td>
+      <td class="p-3">
+        <div class="font-bold text-slate-900">${esc(r.account)}</div>
+        <div class="text-[11px] text-indigo-700 font-semibold">${esc(r.state || 'Unmapped')}</div>
+      </td>
+      <td class="p-3 max-w-[260px]">
+        <p class="font-semibold text-slate-900 truncate" title="${esc(r.campaignName)}">${esc(r.campaignName)}</p>
+        <p class="text-[11px] text-violet-700 font-bold">${esc(r.product)} · ${esc(r.offer)} · ${esc(r.lang)} <span class="text-slate-400 font-normal">(${r.groupSize} sets)</span></p>
+      </td>
+      <td class="p-3 max-w-[240px]">
+        <p class="font-semibold text-slate-900 truncate" title="${esc(r.adsetName)}">${esc(r.adsetName)}</p>
+        <p class="text-[10px] font-mono text-slate-400">${esc(r.adsetId)} · ₹${r.budgetRs || 0}/d · ${r.ageDays}d old</p>
+      </td>
+      <td class="p-3 whitespace-nowrap">
+        <div class="font-bold ${r.sales > 0 ? 'text-emerald-700' : 'text-slate-700'}">${r.sales} sale(s) · ${r.sales > 0 ? `₹${r.cpt} CPT` : '₹0 CPT'}</div>
+        <div class="text-[11px] text-slate-500">₹${Math.round(r.spend)} spend · ${r.clicks} clicks</div>
+      </td>
+      <td class="p-3 max-w-[240px]">
+        <span class="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${badgeCls}">${esc(badgeTxt)}</span>
+        <p class="text-[11px] text-slate-600 mt-0.5">${esc(r.reason || '')}</p>
+      </td>
+      <td class="p-3 text-[11px] font-semibold">${esc(r.resultMsg || '')}</td>
+    </tr>`;
+  }).join('');
+}
+
+function toggleDupAdsetRow(uid, checked) {
+  const r = (STATE.dupAdsetCleanupRows || []).find(x => x.uid === uid);
+  if (r) r.selected = !!checked;
+  renderDupAdsetCleanupTable();
+}
+
+function toggleDupAdsetAllVisible(checked) {
+  const vis = new Set(getFilteredDupAdsetRows().filter(r => r.role !== 'PAUSED_DONE').map(r => r.uid));
+  (STATE.dupAdsetCleanupRows || []).forEach(r => { if (vis.has(r.uid)) r.selected = !!checked; });
+  renderDupAdsetCleanupTable();
+}
+
+function selectDupAdsetRows(mode) {
+  (STATE.dupAdsetCleanupRows || []).forEach(r => {
+    if (r.role === 'PAUSED_DONE') r.selected = false;
+    else if (mode === 'NONE') r.selected = false;
+    else if (mode === 'PAUSE') r.selected = (r.role === 'PAUSE');
+  });
+  renderDupAdsetCleanupTable();
+}
+
+async function pauseSelectedSimilarAdsets() {
+  const items = (STATE.dupAdsetCleanupRows || []).filter(r => r.selected);
+  if (!items.length) return showErrorBanner('Select at least one duplicate ad set to pause.');
+  await withBusyAction('dup_adsets_pause', `Pausing ${items.length} Duplicate Ad Set(s)...`, 'Setting weaker Root/Lang duplicates to PAUSED.', 'btnPauseDupAdsets', async () => {
+    try {
+      const res = await api('/api/tools/similar-adsets/pause', {
+        method: 'POST',
+        body: JSON.stringify({ items: items.map(x => ({ uid: x.uid, account: x.account, state: x.state, campaignName: x.campaignName, adsetId: x.adsetId, adsetName: x.adsetName, reason: x.reason })) })
+      });
+      const resMap = new Map((res.results || []).map(x => [x.uid, x]));
+      let okCnt = 0;
+      (STATE.dupAdsetCleanupRows || []).forEach(r => {
+        const hit = resMap.get(r.uid);
+        if (hit) {
+          if (hit.ok) {
+            r.role = 'PAUSED_DONE';
+            r.selected = false;
+            r.resultMsg = '✅ PAUSED';
+            okCnt++;
+          } else {
+            r.resultMsg = `❌ ${hit.message}`;
+          }
+        }
+      });
+      renderDupAdsetCleanupTable();
+      showToast(`Paused ${okCnt}/${items.length} weaker duplicate ad set(s).`, okCnt ? 'success' : 'error');
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+
+// ── CLEANUP SECTION 4: ADS TRIMMER (MAX ADS / AD SET + NON-SPENDING + WEAK 7D) ──
+async function scanAdsTrimmerCleanup(dryRun = false) {
+  const acctList = AcctMulti.list('trimAdsAccountFilter');
+  const acct = acctList.includes('ALL') ? 'ALL' : acctList.join(' + ');
+  const maxAds = Math.max(1, Math.min(50, parseInt(document.getElementById('trimAdsMaxPerSet')?.value || '6', 10) || 6));
+  const noSpendDays = Math.max(1, Math.min(14, parseInt(document.getElementById('trimAdsNoSpendDays')?.value || '2', 10) || 2));
+  const rawNsRs = parseFloat(document.getElementById('trimAdsNoSpendMaxRs')?.value);
+  const noSpendMaxRs = (Number.isFinite(rawNsRs) && rawNsRs >= 0) ? rawNsRs : 5;
+  const perfDays = Math.max(2, Math.min(30, parseInt(document.getElementById('trimAdsPerfDays')?.value || '7', 10) || 7));
+  const rawMinAge = parseFloat(document.getElementById('trimAdsMinAgeDays')?.value);
+  const minAgeDays = (Number.isFinite(rawMinAge) && rawMinAge >= 0) ? rawMinAge : 2;
+  const refCpt = Math.max(50, parseFloat(document.getElementById('trimAdsRefCpt')?.value || '250') || 250);
+  const dryEl = document.getElementById('trimAdsDryBanner');
+  if (dryEl) dryEl.classList.add('hidden');
+
+  await withBusyAction('trim_ads_scan', dryRun ? 'Dry Run: Scanning Over-Cap Ad Sets...' : 'Scanning Over-Cap Ad Sets...', `Checking active ad sets > ${maxAds} ads across ${acct}...`, dryRun ? 'btnDryTrimAds' : 'btnScanTrimAds', async () => {
+    try {
+      const res = await api('/api/tools/ads-trimmer/scan', {
+        method: 'POST',
+        body: JSON.stringify({ accounts: acctList, maxAds, noSpendDays, noSpendMaxRs, perfDays, minAgeDays, refCpt, dryRun })
+      });
+      STATE.trimAdsCleanupRows = (res.rows || []).map(r => ({ ...r, resultMsg: '' }));
+      STATE.trimAdsCleanupSummary = res.summary || null;
+      renderTrimAdsCleanupTable();
+      if ((res.rateLimitedAccounts || []).length) showRateLimitPopup(res.rateLimitedAccounts, 'trim_ads_cleanup');
+      const s = res.summary || {};
+      if (dryRun && dryEl) {
+        dryEl.innerHTML = `🧪 <strong>Dry Run Preview (saved to Tools Log — nothing changed on Meta):</strong> Scanned <strong>${s.totalAdsetsScanned || 0}</strong> active ad sets → <strong>${s.overCapAdsets || 0}</strong> over Max ${s.maxAds} ads → would pause <strong>${s.pauseCount || 0}</strong> ad(s), keep <strong>${s.keepCount || 0}</strong>, protect <strong>${s.protectedCount || 0}</strong> (&lt; ${s.minAgeDays}d old).`;
+        dryEl.classList.remove('hidden');
+      }
+      showToast(`Found ${s.overCapAdsets || 0} ad set(s) above ${maxAds} ads (${s.pauseCount || 0} ad(s) suggested to pause).`, 'success');
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+
+function getFilteredTrimAdsRows() {
+  const roleFilter = document.getElementById('trimAdsRoleFilter')?.value || 'ALL';
+  const q = document.getElementById('trimAdsSearch')?.value || '';
+  return (STATE.trimAdsCleanupRows || []).filter(r => {
+    if (roleFilter !== 'ALL' && r.role !== roleFilter) return false;
+    if (q && !matchesMultiSearch(q, [r.account, r.state, r.campaignName, r.adsetName, r.adName, r.adId, r.adsetId])) return false;
+    return true;
+  });
+}
+
+function renderTrimAdsCleanupTable() {
+  const body = document.getElementById('trimAdsTableBody');
+  const pill = document.getElementById('trimAdsSummaryPill');
+  if (!body) return;
+  const all = STATE.trimAdsCleanupRows || [];
+  const sum = STATE.trimAdsCleanupSummary;
+  if (pill) {
+    if (sum) {
+      const selCnt = all.filter(r => r.selected).length;
+      pill.textContent = `${sum.overCapAdsets || 0}/${sum.totalAdsetsScanned || 0} Over Cap (>${sum.maxAds}) · ${sum.pauseCount || 0} Pause · ${sum.keepCount || 0} Keep · ${sum.protectedCount || 0} Protected (${selCnt} ticked)`;
+    } else {
+      pill.textContent = 'Not scanned yet';
+    }
+  }
+  const rows = getFilteredTrimAdsRows();
+  if (!rows.length) {
+    body.innerHTML = `<tr><td colspan="8" class="p-8 text-center text-slate-400">${sum ? 'No ads in over-cap ad sets match these filters.' : 'Set your limits above and click <strong>Scan Over-Cap Ads</strong> (or <strong>Dry Run</strong>).'}</td></tr>`;
+    return;
+  }
+  const nsDays = (sum && sum.noSpendDays) || 2;
+  const pDays = (sum && sum.perfDays) || 7;
+  body.innerHTML = rows.map(r => {
+    const badgeCls = r.role === 'PAUSE'
+      ? 'bg-rose-100 text-rose-800'
+      : (r.role === 'PROTECTED'
+        ? 'bg-amber-100 text-amber-800'
+        : (r.role === 'PAUSED_DONE' ? 'bg-slate-200 text-slate-700' : 'bg-emerald-100 text-emerald-800'));
+    const badgeTxt = r.role === 'PAUSE' ? 'PAUSE' : (r.role === 'PROTECTED' ? 'PROTECTED' : (r.role === 'PAUSED_DONE' ? 'PAUSED' : 'KEEP'));
+    const disabled = r.role === 'PAUSED_DONE';
+    return `
+    <tr class="${r.role === 'PAUSE' ? 'bg-rose-50/25 hover:bg-rose-50/40' : 'hover:bg-slate-50/70'}">
+      <td class="p-3"><input type="checkbox" ${r.selected ? 'checked' : ''} ${disabled ? 'disabled' : ''} onchange="toggleTrimAdsRow('${esc(r.uid)}', this.checked)" /></td>
+      <td class="p-3">
+        <div class="font-bold text-slate-900">${esc(r.account)}</div>
+        <div class="text-[11px] text-indigo-700 font-semibold">${esc(r.state || 'Unmapped')}</div>
+      </td>
+      <td class="p-3 max-w-[240px]">
+        <p class="font-semibold text-slate-900 truncate" title="${esc(r.adsetName)}">${esc(r.adsetName)}</p>
+        <p class="text-[11px] text-slate-500 truncate" title="${esc(r.campaignName)}">${esc(r.campaignName)}</p>
+        <span class="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 text-[10px] font-bold">${r.activeInSet} active → Max ${r.maxAds}</span>
+      </td>
+      <td class="p-3 max-w-[220px]">
+        <p class="font-semibold text-slate-900 truncate" title="${esc(r.adName)}">${esc(r.adName)}</p>
+        <p class="text-[10px] font-mono text-slate-400">${esc(r.adId)} · <strong class="text-slate-600">${r.ageDays}d old</strong></p>
+      </td>
+      <td class="p-3 whitespace-nowrap text-slate-700">
+        <div class="font-semibold">₹${r.noSpendSpend}</div>
+        <div class="text-[10px] text-slate-400">last ${nsDays}d</div>
+      </td>
+      <td class="p-3 whitespace-nowrap">
+        <div class="font-bold ${r.perfSales > 0 ? 'text-emerald-700' : 'text-slate-700'}">${r.perfSales}s · ${r.perfSales > 0 ? `₹${r.perfCpt}` : '₹0 CPT'}</div>
+        <div class="text-[11px] text-slate-500">₹${r.perfSpend} / ${pDays}d</div>
+      </td>
+      <td class="p-3 max-w-[240px]">
+        <span class="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${badgeCls}">${esc(badgeTxt)}</span>
+        <p class="text-[11px] text-slate-600 mt-0.5">${esc(r.reason || '')}</p>
+      </td>
+      <td class="p-3 text-[11px] font-semibold">${esc(r.resultMsg || '')}</td>
+    </tr>`;
+  }).join('');
+}
+
+function toggleTrimAdsRow(uid, checked) {
+  const r = (STATE.trimAdsCleanupRows || []).find(x => x.uid === uid);
+  if (r) r.selected = !!checked;
+  renderTrimAdsCleanupTable();
+}
+
+function toggleTrimAdsAllVisible(checked) {
+  const vis = new Set(getFilteredTrimAdsRows().filter(r => r.role !== 'PAUSED_DONE').map(r => r.uid));
+  (STATE.trimAdsCleanupRows || []).forEach(r => { if (vis.has(r.uid)) r.selected = !!checked; });
+  renderTrimAdsCleanupTable();
+}
+
+function selectTrimAdsRows(mode) {
+  (STATE.trimAdsCleanupRows || []).forEach(r => {
+    if (r.role === 'PAUSED_DONE') r.selected = false;
+    else if (mode === 'NONE') r.selected = false;
+    else if (mode === 'PAUSE') r.selected = (r.role === 'PAUSE');
+  });
+  renderTrimAdsCleanupTable();
+}
+
+async function pauseSelectedTrimmedAds() {
+  const items = (STATE.trimAdsCleanupRows || []).filter(r => r.selected);
+  if (!items.length) return showErrorBanner('Select at least one ad to pause.');
+  await withBusyAction('trim_ads_pause', `Pausing ${items.length} Ad(s)...`, 'Trimming ad sets down toward Max Active Ads.', 'btnPauseTrimAds', async () => {
+    try {
+      const res = await api('/api/tools/ads-trimmer/pause', {
+        method: 'POST',
+        body: JSON.stringify({ items: items.map(x => ({ uid: x.uid, account: x.account, state: x.state, campaignName: x.campaignName, adsetId: x.adsetId, adsetName: x.adsetName, adId: x.adId, adName: x.adName, reason: x.reason })) })
+      });
+      const resMap = new Map((res.results || []).map(x => [x.uid, x]));
+      let okCnt = 0;
+      (STATE.trimAdsCleanupRows || []).forEach(r => {
+        const hit = resMap.get(r.uid);
+        if (hit) {
+          if (hit.ok) {
+            r.role = 'PAUSED_DONE';
+            r.selected = false;
+            r.resultMsg = '✅ PAUSED';
+            okCnt++;
+          } else {
+            r.resultMsg = `❌ ${hit.message}`;
+          }
+        }
+      });
+      renderTrimAdsCleanupTable();
+      showToast(`Paused ${okCnt}/${items.length} trimmed ad(s).`, okCnt ? 'success' : 'error');
+    } catch (e) { showErrorBanner(e.message); }
   });
 }
 

@@ -209,6 +209,13 @@ const {
   clearTopAdsCheckpoint
 } = require('./lib/top_ads');
 const { getPushResults } = require('./lib/push_results');
+const {
+  scanSimilarAdSets,
+  pauseSimilarAdSets,
+  scanAdsTrimmer,
+  pauseTrimmedAds,
+  logCleanupDryRun
+} = require('./lib/cleanup_tools');
 
 const PORT = process.env.PORT || 3000;
 const HOST = process.env.HOST || undefined;
@@ -3557,6 +3564,85 @@ const server = http.createServer(async (req, res) => {
       const job = registerJob({ owner: session.username, task: 'Geo Cleanup', accounts: accts });
       try {
         const data = await disableAdsetsGeoExpansion({ items, userName: session.displayName, jobId: job.jobId });
+        return sendJson(res, 200, data);
+      } finally {
+        finishJob(job.jobId);
+      }
+    }
+
+    if (req.method === 'POST' && pathname === '/api/tools/similar-adsets/scan') {
+      const body = await readJsonBody(req);
+      const data = await scanSimilarAdSets({
+        accounts: body.accounts || ['ALL'],
+        days: body.days,
+        refCpt: body.refCpt,
+        includePaused: !!body.includePaused
+      });
+      if (body.dryRun) {
+        const toPause = (data.rows || []).filter(r => r.role === 'PAUSE');
+        logCleanupDryRun({
+          items: toPause,
+          idField: 'adsetId',
+          nameField: 'adsetName',
+          actionLabel: 'PAUSE DUP ADSET',
+          moduleLabel: 'Cleanup: Similar Ad Sets',
+          userName: session.displayName
+        });
+      }
+      return sendJson(res, 200, data);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/tools/similar-adsets/pause') {
+      const body = await readJsonBody(req);
+      const items = Array.isArray(body.items) ? body.items : [];
+      if (!items.length) return sendJson(res, 400, { ok: false, error: 'Select at least one duplicate ad set to pause.' });
+      const accts = Array.from(new Set(items.map(i => String(i.account || '').toUpperCase()).filter(Boolean)));
+      const preflight = preFlightCheckAccounts(accts, items.length, { allowBusyQueue: true });
+      if (!preflight.ok) return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
+      const job = registerJob({ owner: session.username, task: 'Similar AdSets Cleanup', accounts: accts });
+      try {
+        const data = await pauseSimilarAdSets({ items, userName: session.displayName, jobId: job.jobId });
+        return sendJson(res, 200, data);
+      } finally {
+        finishJob(job.jobId);
+      }
+    }
+
+    if (req.method === 'POST' && pathname === '/api/tools/ads-trimmer/scan') {
+      const body = await readJsonBody(req);
+      const data = await scanAdsTrimmer({
+        accounts: body.accounts || ['ALL'],
+        maxAds: body.maxAds,
+        perfDays: body.perfDays,
+        minAgeDays: body.minAgeDays,
+        noSpendDays: body.noSpendDays,
+        noSpendMaxRs: body.noSpendMaxRs,
+        refCpt: body.refCpt
+      });
+      if (body.dryRun) {
+        const toPause = (data.rows || []).filter(r => r.role === 'PAUSE');
+        logCleanupDryRun({
+          items: toPause,
+          idField: 'adId',
+          nameField: 'adName',
+          actionLabel: 'TRIM PAUSE AD',
+          moduleLabel: 'Cleanup: Ads Trimmer',
+          userName: session.displayName
+        });
+      }
+      return sendJson(res, 200, data);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/tools/ads-trimmer/pause') {
+      const body = await readJsonBody(req);
+      const items = Array.isArray(body.items) ? body.items : [];
+      if (!items.length) return sendJson(res, 400, { ok: false, error: 'Select at least one ad to pause.' });
+      const accts = Array.from(new Set(items.map(i => String(i.account || '').toUpperCase()).filter(Boolean)));
+      const preflight = preFlightCheckAccounts(accts, items.length, { allowBusyQueue: true });
+      if (!preflight.ok) return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
+      const job = registerJob({ owner: session.username, task: 'Ads Trimmer Cleanup', accounts: accts });
+      try {
+        const data = await pauseTrimmedAds({ items, userName: session.displayName, jobId: job.jobId });
         return sendJson(res, 200, data);
       } finally {
         finishJob(job.jobId);
