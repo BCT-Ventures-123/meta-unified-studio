@@ -1074,6 +1074,7 @@ function populateDropdowns() {
   onBuilderCampCountChange();
   renderBuilderMultiAcctUi();
   if (typeof populateBaseGroupDropdowns === 'function') populateBaseGroupDropdowns();
+  if (typeof initQuickLaunchCommandBar === 'function') initQuickLaunchCommandBar();
 }
 
 function mountGeoPickers() {
@@ -2335,7 +2336,8 @@ async function saveBuilderToQueue({ keepForDuplicate = false } = {}) {
       }
       resetBuilderForm();
     }
-  } catch (e) { showErrorBanner(e.message); }
+    return itemsToStage;
+  } catch (e) { showErrorBanner(e.message); return null; }
 }
 
 async function saveBuilderAndDuplicate() {
@@ -4739,6 +4741,151 @@ async function pushPanelSelected() {
 }
 
 // ── PANEL CASCADING AUDIENCE & TARGETING EDITOR ──
+function uiFormatJoinedIgTag(rawIg) {
+  const s = String(rawIg || '').trim();
+  if (!s || /^broad$/i.test(s)) return 'Broad';
+  const parts = s.split('+').map(x => x.trim()).filter(Boolean);
+  if (parts.length === 1 && s.includes(',') && s.length > 22) return 'CustomIG';
+  const normPart = p => {
+    const clean = String(p || '').trim();
+    if (/^ig\s*[-_]?\s*/i.test(clean)) return clean.replace(/^ig\s*[-_]?\s*/i, '').replace(/\s+/g, '');
+    if (/^\d+\s*(?:old|new)$/i.test(clean)) return clean.replace(/\s+/g, '');
+    return clean.replace(/\s+/g, '');
+  };
+  if (parts.length > 1) {
+    const joined = parts.map(normPart).filter(Boolean).join('+');
+    return /^ig/i.test(joined) ? joined : `IG${joined}`;
+  }
+  const clean = s.replace(/\s+/g, '');
+  if (/^(?:MT|P\d+|NEW\d+|SP\d+|Luxury|IG\w+)/i.test(clean)) return clean;
+  if (/^\d+/.test(clean)) return `IG${clean}`;
+  return s.split(/[-–—(]/)[0].trim();
+}
+
+function uiReplaceCampaignIgInName(campName, newIgRaw) {
+  const rawName = String(campName || '').trim();
+  if (!rawName) return rawName;
+  const newTag = uiFormatJoinedIgTag(newIgRaw);
+  if (!newTag) return rawName;
+  const protectedRe = /^(?:7-?1-?1|1-?1-?1|abo|cbo|cpt|roas|camp\s*\d+|state|arjuna\s*tea|milk\s*tea|mt|at|new|copy)$/i;
+  const explicitIgRe = /\b(?:IG\s*[-_]?\s*(?:1\s*Old|1\s*New|3D|9[ab]|P\s*\d+|NEW\s*\d+|SP\d+|Luxury(?:\s+Affluent)?|\d+[a-z]*)(?:\s*\+\s*(?:IG\s*)?(?:1\s*Old|1\s*New|3D|9[ab]|P\s*\d+|NEW\s*\d+|SP\d+|\d+[a-z]*))*|IG\s+(?:Broad|Luxury)|\bBroad\b)/i;
+  if (explicitIgRe.test(rawName)) {
+    return rawName.replace(explicitIgRe, newTag).replace(/\s+/g, ' ').trim();
+  }
+  const plusChainRe = /\b(?:1\s*Old|1\s*New|3D|9[ab]|P\s*\d+|NEW\s*\d+|SP\d+|\d+[a-z]{0,3})(?:\s*\+\s*(?:1\s*Old|1\s*New|3D|9[ab]|P\s*\d+|NEW\s*\d+|SP\d+|\d+[a-z]{0,3}))+\b/i;
+  if (plusChainRe.test(rawName)) {
+    return rawName.replace(plusChainRe, newTag).replace(/\s+/g, ' ').trim();
+  }
+  const presetNames = Array.from(new Set(
+    (STATE.igPresets || [])
+      .map(p => String((p && p.name) || '').trim())
+      .filter(n => n && !protectedRe.test(n) && n.length >= 2)
+  )).sort((a, b) => b.length - a.length);
+  for (const pn of presetNames) {
+    if (/^\d+$/.test(pn)) continue;
+    const escRe = pn.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+    const rx = new RegExp(`(^|[\\s_\\-|])(${escRe})(?=$|[\\s_\\-|])`, 'i');
+    if (rx.test(rawName)) {
+      return rawName.replace(rx, `$1${newTag}`).replace(/\s+/g, ' ').trim();
+    }
+  }
+  if (/\bCamp\s*\d+/i.test(rawName)) {
+    return rawName.replace(/\b(Camp\s*\d+)/i, `${newTag} $1`).replace(/\s+/g, ' ').trim();
+  }
+  if (/\b(ABO|CBO|CPT|ROAS|7-?1-?1|1-?1-?1)\b/i.test(rawName)) {
+    return rawName.replace(/\b(ABO|CBO|CPT|ROAS|7-?1-?1|1-?1-?1)\b/i, `${newTag} $1`).replace(/\s+/g, ' ').trim();
+  }
+  return `${rawName} ${newTag}`.replace(/\s+/g, ' ').trim();
+}
+
+function getPtSelectedIgParts() {
+  const raw = String(document.getElementById('ptIgCustom')?.value || '').trim();
+  if (!raw || raw.includes(',')) return [];
+  return raw.split('+').map(x => x.trim().toLowerCase().replace(/^ig\s*[-_]?\s*/i, '')).filter(Boolean);
+}
+
+function renderPtIgChips() {
+  const wrap = document.getElementById('ptIgChips');
+  if (!wrap) return;
+  const activeParts = new Set(getPtSelectedIgParts());
+  const presets = (STATE.igPresets || []).filter(x => x && x.name && !/broad/i.test(x.name));
+  wrap.innerHTML = presets.map(ig => {
+    const cleanKey = String(ig.name).trim().toLowerCase().replace(/^ig\s*[-_]?\s*/i, '');
+    const on = activeParts.has(cleanKey) || activeParts.has(String(ig.name).trim().toLowerCase());
+    return `<button type="button" onclick="togglePtIgChip('${esc(ig.name)}')" title="${esc(ig.notes || ig.name)}" class="px-2 py-1 rounded-lg border text-[11px] font-bold transition ${on ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm' : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-indigo-50'}">${on ? '✓ ' : '+ '}${esc(ig.name)}</button>`;
+  }).join('');
+}
+
+function togglePtIgChip(igName) {
+  const customEl = document.getElementById('ptIgCustom');
+  if (!customEl) return;
+  const cur = String(customEl.value || '').trim();
+  const list = (cur && !cur.includes(',')) ? cur.split('+').map(x => x.trim()).filter(Boolean) : [];
+  const norm = s => s.toLowerCase().replace(/^ig\s*[-_]?\s*/i, '').replace(/\s+/g, '');
+  const idx = list.findIndex(x => norm(x) === norm(igName));
+  if (idx >= 0) list.splice(idx, 1);
+  else list.push(igName);
+  customEl.value = list.join('+');
+  const sel = document.getElementById('ptIgSelect');
+  if (sel) sel.value = list.length === 1 ? list[0] : '';
+  renderPtIgChips();
+  updatePtCampaignRenamePreview();
+}
+
+function clearPtIgSelections() {
+  const customEl = document.getElementById('ptIgCustom');
+  if (customEl) customEl.value = '';
+  const sel = document.getElementById('ptIgSelect');
+  if (sel) sel.value = '';
+  renderPtIgChips();
+  updatePtCampaignRenamePreview();
+}
+
+function onPtIgSelectChange() {
+  const sel = document.getElementById('ptIgSelect');
+  const customEl = document.getElementById('ptIgCustom');
+  if (sel && customEl && sel.value) {
+    customEl.value = sel.value;
+    renderPtIgChips();
+    updatePtCampaignRenamePreview();
+  }
+}
+
+function onPtIgCustomInput() {
+  const customEl = document.getElementById('ptIgCustom');
+  const sel = document.getElementById('ptIgSelect');
+  if (sel && customEl) {
+    const val = customEl.value.trim();
+    sel.value = Array.from(sel.options).some(o => o.value === val) ? val : '';
+  }
+  renderPtIgChips();
+  updatePtCampaignRenamePreview();
+}
+
+function updatePtCampaignRenamePreview() {
+  const prevEl = document.getElementById('ptRenameCampaignPreview');
+  if (!prevEl) return;
+  const igM = document.getElementById('ptIgMode')?.value || 'keep';
+  const renameOn = !!document.getElementById('ptRenameCampaign')?.checked;
+  const ctx = STATE.panelTargetingCtx;
+  if (!renameOn || igM === 'keep' || !ctx || !ctx.rows.length) {
+    prevEl.classList.add('hidden');
+    return;
+  }
+  const newIg = igM === 'broad' ? 'Broad' : String(document.getElementById('ptIgCustom')?.value || document.getElementById('ptIgSelect')?.value || '').trim();
+  if (!newIg) {
+    prevEl.classList.add('hidden');
+    return;
+  }
+  const sampleRow = ctx.rows[0];
+  const srcCampName = sampleRow._panelLevel === 'campaigns' ? sampleRow.name : (sampleRow.campaignName || sampleRow.name || '');
+  const nextCampName = uiReplaceCampaignIgInName(srcCampName, newIg);
+  prevEl.textContent = ctx.rows.length === 1 && srcCampName
+    ? `Preview: "${srcCampName}" → "${nextCampName}"`
+    : `Preview on ${ctx.rows.length} selected item(s): campaign IG tag → "${uiFormatJoinedIgTag(newIg)}"`;
+  prevEl.classList.remove('hidden');
+}
+
 function openPanelTargetingModalForTicked() {
   const ticked = getTickedPanelRowsAll();
   if (!ticked.length) return showErrorBanner('Tick at least one Campaign, Ad Set, or Ad row first.');
@@ -4757,6 +4904,8 @@ function togglePtStepPanels() {
   document.getElementById('ptAgeInputs')?.classList.toggle('hidden', ageM === 'keep');
   document.getElementById('ptGenderInputWrap')?.classList.toggle('hidden', genM === 'keep');
   document.getElementById('ptIgWrap')?.classList.toggle('hidden', igM !== 'set');
+  document.getElementById('ptRenameCampWrap')?.classList.toggle('hidden', igM === 'keep');
+  updatePtCampaignRenamePreview();
 }
 
 async function openPanelTargetingModal(ids) {
@@ -4793,8 +4942,13 @@ async function openPanelTargetingModal(ids) {
   }
   const igSel = document.getElementById('ptIgSelect');
   if (igSel) {
-    igSel.innerHTML = (STATE.igPresets || []).filter(x => !/broad/i.test(x.name)).map(ig => `<option value="${esc(ig.name)}">${esc(ig.name)}${ig.notes ? ' — ' + esc(ig.notes) : ''}</option>`).join('');
+    igSel.innerHTML = `<option value="">-- Quick pick single IG preset --</option>` + (STATE.igPresets || []).filter(x => !/broad/i.test(x.name)).map(ig => `<option value="${esc(ig.name)}">${esc(ig.name)}${ig.notes ? ' — ' + esc(ig.notes) : ''}</option>`).join('');
   }
+  const ptIgCust = document.getElementById('ptIgCustom');
+  if (ptIgCust) ptIgCust.value = '';
+  const renameChk = document.getElementById('ptRenameCampaign');
+  if (renameChk) renameChk.checked = true;
+  renderPtIgChips();
 
   ['ptIncludeMode', 'ptExcludeMode', 'ptAgeMode', 'ptGenderMode', 'ptIgMode'].forEach(id => {
     const el = document.getElementById(id);
@@ -4841,6 +4995,10 @@ async function submitPanelTargetingUpdate() {
   if (includeMode === 'keep' && excludeMode === 'keep' && ageMode === 'keep' && genderMode === 'keep' && igMode === 'keep') {
     return showErrorBanner('Change at least one dropdown from "Keep Current" first.');
   }
+  const igVal = String(document.getElementById('ptIgCustom')?.value || document.getElementById('ptIgSelect')?.value || '').trim();
+  if (igMode === 'set' && !igVal) {
+    return showErrorBanner('Select, join (`+`), or type an IG preset / custom keywords first.');
+  }
   const geoPicked = (window.GeoPicker && GeoPicker.value('ptGeoPicker')) || {};
   const patch = {
     includeMode,
@@ -4854,18 +5012,56 @@ async function submitPanelTargetingUpdate() {
     genderMode,
     gender: document.getElementById('ptGender')?.value || 'ALL',
     igMode,
-    ig: document.getElementById('ptIgSelect')?.value || '',
+    ig: igVal,
+    renameCampaign: !!document.getElementById('ptRenameCampaign')?.checked,
     includePausedAdsets: !!document.getElementById('ptIncludePausedAdsets')?.checked
   };
-  const items = ctx.rows.map(r => ({ id: r.id, adsetId: r.adsetId || '', account: r.account, level: r._panelLevel || ctx.level, name: r.name }));
+  const items = ctx.rows.map(r => ({
+    id: r.id,
+    adsetId: r.adsetId || '',
+    campaignId: r._panelLevel === 'campaigns' ? r.id : (r.campaignId || ''),
+    campaignName: r._panelLevel === 'campaigns' ? r.name : (r.campaignName || ''),
+    account: r.account,
+    level: r._panelLevel || ctx.level,
+    name: r.name
+  }));
   closeModal('modalPanelTargeting');
   await withBusyAction('panel_targeting', `Updating Targeting (${items.length})...`, 'Updating Meta Ad Set targeting cleanly...', 'btnApplyPanelTargeting', async () => {
     try {
       const res = await api('/api/panel/targeting/update', { method: 'POST', body: JSON.stringify({ items, patch }) });
+      const renamedCamps = new Map();
       (res.results || []).forEach(out => {
         const row = findPanelRowAny(out.id);
-        if (row) row.resultMsg = (out.ok ? '✅ ' : '❌ ') + out.message;
+        if (row) {
+          row.resultMsg = (out.ok ? '✅ ' : '❌ ') + out.message;
+          if (out.ok && out.newCampaignName) {
+            if (row._panelLevel === 'campaigns') {
+              row.name = out.newCampaignName;
+              row.newName = out.newCampaignName;
+            } else {
+              row.campaignName = out.newCampaignName;
+            }
+          }
+        }
+        if (out.ok && out.campaignId && out.newCampaignName) {
+          renamedCamps.set(String(out.campaignId), out.newCampaignName);
+        }
       });
+      if (renamedCamps.size) {
+        const patchList = list => (list || []).forEach(r => {
+          if (r && r._panelLevel === 'campaigns' && renamedCamps.has(String(r.id))) {
+            r.name = renamedCamps.get(String(r.id));
+            r.newName = r.name;
+          } else if (r && r.campaignId && renamedCamps.has(String(r.campaignId))) {
+            r.campaignName = renamedCamps.get(String(r.campaignId));
+          }
+        });
+        patchList(STATE.panelRows);
+        patchList(STATE.panelCache?.campaigns);
+        patchList(STATE.panelCache?.adsets);
+        patchList(STATE.panelCache?.ads);
+        Object.values(STATE.panelCampAdsets || {}).forEach(patchList);
+      }
       renderPanelTable();
       showToast(`Targeting updated on ${res.okCount}/${items.length} item(s).`, res.failCount ? 'warn' : 'success');
     } catch (e) { showErrorBanner(e.message); }
@@ -5112,6 +5308,9 @@ function openPanelDuplicateCampaignModalForList(rows) {
     igSel.innerHTML = `<option value="">Keep Same IG</option><option value="Broad">Broad (No Interest)</option>${igOpts}`;
     igSel.value = '';
   }
+  const dupIgCust = document.getElementById('panelDupIgCustom');
+  if (dupIgCust) dupIgCust.value = '';
+  renderPanelDupIgChips();
   const locSel = document.getElementById('panelDupLocation');
   if (locSel) {
     const seenLocs = new Set();
@@ -5137,6 +5336,54 @@ function getSelectedPanelDupAccounts() {
   return Array.from(document.querySelectorAll('.panel-dup-acct-chk:checked')).map(el => el.value);
 }
 
+function renderPanelDupIgChips() {
+  const wrap = document.getElementById('panelDupIgChips');
+  if (!wrap) return;
+  const raw = String(document.getElementById('panelDupIgCustom')?.value || '').trim();
+  const active = new Set((raw && !raw.includes(',')) ? raw.split('+').map(x => x.trim().toLowerCase().replace(/^ig\s*[-_]?\s*/i, '')) : []);
+  const presets = (STATE.igPresets || []).filter(x => x && x.name && !/broad/i.test(x.name));
+  wrap.innerHTML = presets.map(ig => {
+    const k = String(ig.name).trim().toLowerCase().replace(/^ig\s*[-_]?\s*/i, '');
+    const on = active.has(k) || active.has(String(ig.name).trim().toLowerCase());
+    return `<button type="button" onclick="togglePanelDupIgChip('${esc(ig.name)}')" class="px-1.5 py-0.5 rounded border text-[10px] font-bold ${on ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-slate-700 border-slate-200 hover:bg-indigo-50'}">${on ? '✓ ' : '+ '}${esc(ig.name)}</button>`;
+  }).join('');
+}
+
+function togglePanelDupIgChip(igName) {
+  const custEl = document.getElementById('panelDupIgCustom');
+  if (!custEl) return;
+  const cur = String(custEl.value || '').trim();
+  const list = (cur && !cur.includes(',')) ? cur.split('+').map(x => x.trim()).filter(Boolean) : [];
+  const norm = s => s.toLowerCase().replace(/^ig\s*[-_]?\s*/i, '').replace(/\s+/g, '');
+  const idx = list.findIndex(x => norm(x) === norm(igName));
+  if (idx >= 0) list.splice(idx, 1);
+  else list.push(igName);
+  custEl.value = list.join('+');
+  const sel = document.getElementById('panelDupIg');
+  if (sel) sel.value = list.length === 1 ? list[0] : '';
+  renderPanelDupIgChips();
+  onPanelDupTargetChange();
+}
+
+function onPanelDupIgSelectChange() {
+  const sel = document.getElementById('panelDupIg');
+  const custEl = document.getElementById('panelDupIgCustom');
+  if (sel && custEl) custEl.value = sel.value || '';
+  renderPanelDupIgChips();
+  onPanelDupTargetChange();
+}
+
+function onPanelDupIgCustomInput() {
+  const custEl = document.getElementById('panelDupIgCustom');
+  const sel = document.getElementById('panelDupIg');
+  if (sel && custEl) {
+    const v = custEl.value.trim();
+    sel.value = Array.from(sel.options).some(o => o.value === v) ? v : '';
+  }
+  renderPanelDupIgChips();
+  onPanelDupTargetChange();
+}
+
 function onPanelDupTargetChange() {
   const list = STATE.panelDupCampaigns || (STATE.panelDupRow ? [STATE.panelDupRow] : []);
   const tgts = getSelectedPanelDupAccounts();
@@ -5155,11 +5402,13 @@ function onPanelDupTargetChange() {
 
   const nameLbl = document.getElementById('panelDupNameLabel');
   const nameEl = document.getElementById('panelDupNewName');
+  const igOverrideVal = String(document.getElementById('panelDupIgCustom')?.value || document.getElementById('panelDupIg')?.value || '').trim();
   if (totalCopies === 1 && list.length === 1 && tgts.length === 1) {
     if (nameLbl) nameLbl.textContent = 'New Campaign Name';
     if (nameEl) {
       nameEl.placeholder = 'Enter campaign name';
-      nameEl.value = tgts[0] === list[0].account ? `${list[0].name} (Copy)` : `${list[0].name} (${tgts[0]})`;
+      const baseCampName = igOverrideVal ? uiReplaceCampaignIgInName(list[0].name, igOverrideVal) : list[0].name;
+      nameEl.value = tgts[0] === list[0].account ? `${baseCampName} (Copy)` : `${baseCampName} (${tgts[0]})`;
     }
   } else {
     if (nameLbl) nameLbl.textContent = 'Optional Name Suffix / Tag (applied to each copy)';
@@ -5187,7 +5436,7 @@ async function confirmPanelDuplicateCampaign() {
   const bidOverrideRs = (Number.isFinite(bidVal) && bidVal > 0) ? bidVal : null;
   const roasVal = parseFloat(document.getElementById('panelDupRoas')?.value || '');
   const roasOverride = (Number.isFinite(roasVal) && roasVal > 0) ? roasVal : null;
-  const igOverride = String(document.getElementById('panelDupIg')?.value || '').trim();
+  const igOverride = String(document.getElementById('panelDupIgCustom')?.value || document.getElementById('panelDupIg')?.value || '').trim();
   const locationOverride = String(document.getElementById('panelDupLocation')?.value || '').trim();
 
   closeModal('modalPanelDuplicate');
@@ -11324,6 +11573,506 @@ function applyBaseGroupToBuilder(explicitId = null, switchToLaunch = false) {
   updateNamePreview();
   if (switchToLaunch) switchMode('launch');
   showToast(`Loaded Base Group "${g.name}" (${STATE.builderAdSets.length} Ad Sets) into Campaign Launch.`, 'success');
+}
+
+// ── QUICK SAY / COMMAND BASE GROUP CAMPAIGN LAUNCHER ──
+function initQuickLaunchCommandBar() {
+  const pillsWrap = document.getElementById('quickCmdBasePills');
+  if (pillsWrap) {
+    const bgs = (STATE.baseGroups || []).slice(0, 5);
+    const topAdsPill = `<button type="button" onclick="pickQuickCmdTopAds()" class="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-300 hover:bg-amber-100 text-[10px] font-bold text-amber-900">🏆 Top Ads</button>`;
+    pillsWrap.innerHTML = topAdsPill + bgs.map(g =>
+      `<button type="button" onclick="pickQuickCmdBase('${esc(g.name)}')" class="px-2 py-0.5 rounded-full bg-white border border-indigo-200 hover:bg-indigo-100 text-[10px] font-bold text-indigo-800">${esc(g.name)}</button>`
+    ).join('');
+  }
+  const micBtn = document.getElementById('btnQuickCmdMic');
+  if (micBtn) {
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    micBtn.classList.toggle('hidden', !SpeechRec);
+  }
+}
+
+function pickQuickCmdTopAds() {
+  const inp = document.getElementById('quickCmdLaunchInput');
+  if (!inp) return;
+  const curAcct = document.getElementById('fAccount')?.value || 'MA1';
+  const curState = locNameLabel(document.getElementById('fState')?.value || 'Maharashtra');
+  inp.value = `Launch ${curState} in ${curAcct} with Top Ads`;
+  previewQuickLaunchCommand();
+  inp.focus();
+}
+
+function pickQuickCmdBase(baseName) {
+  const inp = document.getElementById('quickCmdLaunchInput');
+  if (!inp) return;
+  const curAcct = document.getElementById('fAccount')?.value || 'MA1';
+  inp.value = `Launch campaign in ${curAcct} with ${baseName}`;
+  previewQuickLaunchCommand();
+  inp.focus();
+}
+
+function startQuickLaunchVoice() {
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRec) return showToast('Voice speech recognition is not supported in this browser.', 'warn');
+  const micBtn = document.getElementById('btnQuickCmdMic');
+  const inp = document.getElementById('quickCmdLaunchInput');
+  const rec = new SpeechRec();
+  rec.lang = 'en-IN';
+  rec.interimResults = false;
+  rec.maxAlternatives = 1;
+  if (micBtn) micBtn.textContent = '🔴 Listening...';
+  rec.onresult = ev => {
+    const transcript = (ev.results && ev.results[0] && ev.results[0][0] && ev.results[0][0].transcript) || '';
+    if (inp && transcript) {
+      inp.value = transcript.trim();
+      previewQuickLaunchCommand();
+      if (/\blaunch\b/i.test(transcript) && /\bnow\b|\bimmediately\b/i.test(transcript)) {
+        runQuickLaunchCommand('launch');
+      }
+    }
+  };
+  rec.onerror = ev => showToast(`Mic error: ${ev.error || 'cancelled'}`, 'warn');
+  rec.onend = () => { if (micBtn) micBtn.textContent = '🎤 Say'; };
+  try { rec.start(); } catch {}
+}
+
+function matchBaseGroupFromText(rawText) {
+  const groups = STATE.baseGroups || [];
+  if (!groups.length) return null;
+  const low = String(rawText || '').toLowerCase();
+  const clean = low.replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  const stateAliases = {
+    mh: 'maharashtra', up: 'uttar pradesh', gj: 'gujarat', rj: 'rajasthan',
+    wb: 'west bengal', ka: 'karnataka', tn: 'tamil nadu', kl: 'kerala',
+    mp: 'madhya pradesh', hr: 'haryana', pb: 'punjab', br: 'bihar',
+    apts: 'apts', dl: 'delhi'
+  };
+  let best = null;
+  let bestScore = 0;
+  for (const g of groups) {
+    const gName = String(g.name || '').toLowerCase().trim();
+    const gState = String(g.state || '').toLowerCase().trim();
+    const gProd = String(g.product || '').toLowerCase().trim();
+    let score = 0;
+    if (gName && low.includes(gName)) score += 100 + gName.length;
+    const gTokens = gName.replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(t => t.length >= 2 && !['base', 'group', 'set', 'sets', 'camp', 'the', 'with'].includes(t));
+    for (const tk of gTokens) {
+      if (new RegExp(`\\b${tk}\\b`, 'i').test(clean)) score += 20;
+    }
+    if (gState && clean.includes(gState)) score += 25;
+    for (const [abbr, full] of Object.entries(stateAliases)) {
+      if (new RegExp(`\\b${abbr}\\b`, 'i').test(clean) && (gName.includes(full) || gState.includes(full) || gName.includes(abbr))) {
+        score += 18;
+      }
+    }
+    if (gProd && new RegExp(`\\b${gProd}\\b`, 'i').test(clean)) score += 6;
+    if (score > bestScore) { bestScore = score; best = g; }
+  }
+  return bestScore >= 18 ? best : null;
+}
+
+function matchLocationFromText(rawText) {
+  const low = String(rawText || '').toLowerCase();
+  if (/\bdelhi[\s\-_()]*up\b/i.test(rawText) || /\bdelhi\s+uttar\s*pradesh\b/i.test(rawText)) {
+    const hit = (STATE.locations || []).find(l => /^delhi\s*up$/i.test(l.name));
+    if (hit) return hit.name;
+  }
+  if (/\bdelhi[\s\-_()]*hr\b/i.test(rawText) || /\bdelhi\s+haryana\b/i.test(rawText)) {
+    const hit = (STATE.locations || []).find(l => /^delhi\s*hr$/i.test(l.name));
+    if (hit) return hit.name;
+  }
+  if (/\bdelhi[\s\-_()]*(?:main|ncr)?\b/i.test(rawText)) {
+    const hit = (STATE.locations || []).find(l => /^delhi\s*main$/i.test(l.name)) || (STATE.locations || []).find(l => /^delhi$/i.test(l.name));
+    if (hit) return hit.name;
+  }
+  const abbrs = { mh: 'Maharashtra', up: 'Uttar Pradesh', apts: 'APTS', gj: 'Gujarat', rj: 'Rajasthan', wb: 'West Bengal', ka: 'Karnataka', tn: 'Tamil Nadu', kl: 'Kerala', mp: 'Madhya Pradesh', hr: 'Haryana', pb: 'Punjab', br: 'Bihar' };
+  const sortedLocs = (STATE.locations || []).slice().sort((a, b) => String(b.name || '').length - String(a.name || '').length);
+  for (const loc of sortedLocs) {
+    const n = String(loc.name || '').trim();
+    if (n && new RegExp(`\\b${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(low)) return n;
+  }
+  for (const [abbr, targetName] of Object.entries(abbrs)) {
+    if (new RegExp(`\\b${abbr}\\b`, 'i').test(low)) {
+      const hit = (STATE.locations || []).find(l => String(l.name || '').toLowerCase() === targetName.toLowerCase());
+      if (hit) return hit.name;
+    }
+  }
+  return '';
+}
+
+function parseQuickLaunchCommand(rawText) {
+  const txt = String(rawText || '').trim();
+  if (!txt) return null;
+
+  // 1. Accounts
+  const acctNames = (STATE.accounts || []).map(a => a.name);
+  let accounts = [];
+  if (/\ball\s+(?:8\s+)?accounts\b/i.test(txt)) accounts = acctNames.slice();
+  else if (/\ball\s+ma\b/i.test(txt)) accounts = acctNames.filter(n => /^MA/i.test(n));
+  else if (/\ball\s+fa\b/i.test(txt)) accounts = acctNames.filter(n => /^FA/i.test(n));
+  else {
+    const hits = txt.toUpperCase().match(/\b(?:MA|FA)\s*\d+\b/g) || [];
+    for (const h of hits) {
+      const clean = h.replace(/\s+/g, '');
+      if (acctNames.includes(clean) && !accounts.includes(clean)) accounts.push(clean);
+    }
+  }
+
+  // 2. Base Group
+  const baseGroup = matchBaseGroupFromText(txt);
+
+  // 3. Product & State
+  let product = '';
+  if (/\b(?:MT|milk\s*tea)\b/i.test(txt)) product = 'MT';
+  else if (/\b(?:AT|arjuna(?:\s*tea)?)\b/i.test(txt)) product = 'AT';
+  else if (baseGroup && baseGroup.product) product = baseGroup.product;
+
+  const state = matchLocationFromText(txt) || (baseGroup && baseGroup.state) || '';
+
+  // 4. Budget Mode & Budget ₹
+  let budgetMode = '';
+  if (/\bCBO\b/i.test(txt)) budgetMode = 'CBO';
+  else if (/\bABO\b/i.test(txt)) budgetMode = 'ABO';
+
+  let budget = null;
+  const bgtM = txt.match(/\b(?:abo|cbo|budget|rs|₹)\s*[:=]?\s*(\d{2,6})\b/i) || txt.match(/₹\s*(\d{2,6})\b/i);
+  if (bgtM) budget = parseFloat(bgtM[1]);
+
+  // 5. Bid Strategy & Bid/ROAS
+  let bidStrategy = '';
+  let bid = null;
+  const roasM = txt.match(/\broas\s*[:=]?\s*(\d+(?:\.\d+)?)\s*x?\b/i);
+  const costCapM = txt.match(/\bcost\s*cap\s*[:=]?\s*(\d+(?:\.\d+)?)\b/i);
+  const bidCapM = txt.match(/\bbid\s*(?:cap)?\s*[:=]?\s*(\d+(?:\.\d+)?)\b/i);
+  if (roasM) { bidStrategy = 'ROAS'; bid = parseFloat(roasM[1]); }
+  else if (/\broas\b/i.test(txt)) { bidStrategy = 'ROAS'; }
+  else if (costCapM) { bidStrategy = 'Cost Cap'; bid = parseFloat(costCapM[1]); }
+  else if (bidCapM) { bidStrategy = 'Bid Cap'; bid = parseFloat(bidCapM[1]); }
+  else if (/\bhighest\s*volume\b/i.test(txt)) { bidStrategy = 'Highest Volume'; bid = 0; }
+
+  // 6. Attribution & Partnership
+  let attribution = '';
+  if (/\b1[\s\-]?1[\s\-]?1\b/.test(txt)) attribution = '1-1-1';
+  else if (/\b7[\s\-]?1[\s\-]?1\b/.test(txt)) attribution = '7-1-1';
+
+  let partnership = '';
+  if (/\bpartner(?:ship)?\s*on\b/i.test(txt)) partnership = 'ON';
+  else if (/\bpartner(?:ship)?\s*off\b/i.test(txt)) partnership = 'OFF';
+
+  // 7. IG(s) — supports joined "+" and multi-camp "/"
+  let igSpec = '';
+  if (/\bbroad\b/i.test(txt)) {
+    igSpec = 'Broad';
+  } else {
+    const igExplicit = txt.match(/\bIG\s*[:=]?\s*([A-Za-z0-9+/\s\-]+?)(?=\s*(?:,|abo|cbo|budget|cost|bid|roas|7-?1-?1|1-?1-?1|camp|partner|with|in|top\s*ads|best\s*ads|₹|$))/i);
+    if (igExplicit) {
+      igSpec = igExplicit[1].trim().replace(/\s*\+\s*/g, '+').replace(/\s*\/\s*/g, '/');
+    } else {
+      const plusIg = txt.match(/\b(?:IG\s*)?(?:1\s*Old|1\s*New|3D|9[ab]|P\s*\d+|NEW\s*\d+|SP\d+|\d+[a-z]*)(?:\s*\+\s*(?:IG\s*)?(?:1\s*Old|1\s*New|3D|9[ab]|P\s*\d+|NEW\s*\d+|SP\d+|\d+[a-z]*))+\b/i);
+      if (plusIg) igSpec = plusIg[0].trim();
+    }
+  }
+
+  // 8. Top Ads / Best Ad Sets detection + optional counts
+  const useTopAds = /\b(?:top\s*ads?|best\s*ads?|top\s*ad\s*sets?|best\s*ad\s*sets?|best\s*sets?)\b/i.test(txt);
+  const setCntM = txt.match(/(\d{1,2})\s*(?:top|best)?\s*(?:ad\s*sets?|sets?)\b/i);
+  const adCntM = txt.match(/(\d{1,2})\s*(?:top|best)?\s*ads?(?:\s*per\s*set)?\b/i);
+  const adsetCount = setCntM ? Math.max(1, Math.min(20, parseInt(setCntM[1], 10))) : 6;
+  const adsPerSet = adCntM ? Math.max(1, Math.min(20, parseInt(adCntM[1], 10))) : 6;
+  const topScopeStateOnly = /\b(?:state\s*only|over\s*state|same\s*state)\b/i.test(txt);
+
+  return { raw: txt, accounts, baseGroup, useTopAds, adsetCount, adsPerSet, topScopeStateOnly, product, state, budgetMode, budget, bidStrategy, bid, attribution, partnership, igSpec };
+}
+
+function resolveBuilderIgValue(rawIgSpec) {
+  const clean = String(rawIgSpec || '').trim();
+  if (!clean) return '';
+  if (/^broad$/i.test(clean)) {
+    const bOpt = (STATE.igPresets || []).find(p => /broad/i.test(p.name));
+    return bOpt ? bOpt.name : 'Broad';
+  }
+  const norm = s => s.toLowerCase().replace(/^ig\s*[-_]?\s*/i, '').replace(/\s+/g, '');
+  const exact = (STATE.igPresets || []).find(p => norm(p.name) === norm(clean));
+  if (exact) return exact.name;
+  // Joined "+" preset chain
+  const parts = clean.split('+').map(p => {
+    const hit = (STATE.igPresets || []).find(x => norm(x.name) === norm(p));
+    return hit ? hit.name : p.trim();
+  }).filter(Boolean);
+  return parts.join('+');
+}
+
+function ensureBuilderIgOptionAndSelect(igVal) {
+  const fIg = document.getElementById('fIG');
+  if (!fIg || !igVal) return;
+  if (!Array.from(fIg.options).some(o => o.value === igVal)) {
+    const opt = document.createElement('option');
+    opt.value = igVal;
+    opt.textContent = `${igVal} (Joined)`;
+    fIg.appendChild(opt);
+  }
+  fIg.value = igVal;
+  onBuilderIGChange();
+}
+
+function previewQuickLaunchCommand() {
+  const txt = document.getElementById('quickCmdLaunchInput')?.value || '';
+  const prevEl = document.getElementById('quickCmdPreview');
+  if (!prevEl) return;
+  if (!txt.trim()) { prevEl.classList.add('hidden'); return; }
+  const p = parseQuickLaunchCommand(txt);
+  const acctsLabel = p.accounts.length ? p.accounts.join(', ') : (document.getElementById('fAccount')?.value || 'Current');
+  const sourceLabel = p.useTopAds
+    ? (p.baseGroup ? `${p.baseGroup.name} + Top Ads` : `🏆 Top Ads (${p.adsetCount} best sets × ${p.adsPerSet} ads${p.topScopeStateOnly ? ', State Only' : ''})`)
+    : (p.baseGroup ? `${p.baseGroup.name} (${(p.baseGroup.adsets || []).length} sets)` : 'None matched (keeps current Ad Sets)');
+  const parts = [
+    `Acct: ${acctsLabel}`,
+    `Source: ${sourceLabel}`,
+    p.state ? `State: ${p.state}` : '',
+    p.product ? `Prod: ${p.product}` : '',
+    p.igSpec ? `IG: ${p.igSpec}` : '',
+    p.budgetMode ? p.budgetMode : '',
+    p.budget ? `₹${p.budget}` : '',
+    p.bidStrategy ? `${p.bidStrategy}${p.bid ? ' ' + p.bid : ''}` : '',
+    p.attribution ? p.attribution : ''
+  ].filter(Boolean);
+  prevEl.textContent = parts.join(' · ');
+  prevEl.classList.remove('hidden');
+}
+
+async function buildTopAdsSetsForQuickCommand({ product, state, adsetCount = 6, adsPerSet = 6, stateOnly = false, defBudget = 500, defBidStrat = 'Cost Cap', defBid = 0 }) {
+  if (!STATE.topAdsData || !Array.isArray(STATE.topAdsData.ads) || !STATE.topAdsData.ads.length) {
+    try {
+      const cached = await api('/api/top-ads/cache');
+      if (cached && Array.isArray(cached.ads) && cached.ads.length) {
+        STATE.topAdsData = cached;
+      } else {
+        showToast('Scanning live Top Ads across accounts first...', 'info');
+        const scanned = await api('/api/top-ads/scan', { method: 'POST', body: JSON.stringify({ accounts: ['ALL'], maxCpt: 250 }) });
+        if (scanned && Array.isArray(scanned.ads)) STATE.topAdsData = scanned;
+      }
+    } catch (e) {
+      throw new Error(`Could not load Top Ads: ${e.message}`);
+    }
+  }
+  const data = STATE.topAdsData || {};
+  const allAds = [...(Array.isArray(data.ads) ? data.ads : []), ...(Array.isArray(data.backupAds) ? data.backupAds : [])];
+  const maxCpt = 250;
+  const backupCpt = 350;
+  const targetProd = String(product || 'AT').toUpperCase();
+  const targetStatesSet = stateOnly ? canonBestSetsStates(state) : null;
+
+  const scoped = allAds.filter(a => {
+    if (String(a.product || 'AT').toUpperCase() !== targetProd) return false;
+    const lang = uiLangOrHindi(a.lang || '');
+    if (!isLangAllowedForStateUi(lang, state)) return false;
+    if (targetStatesSet) {
+      const adStates = canonBestSetsStates(a.state || '');
+      if (!adStates) return false;
+      let hit = false;
+      for (const s of adStates) { if (targetStatesSet.has(s)) { hit = true; break; } }
+      if (!hit) return false;
+    }
+    return true;
+  });
+
+  const byKey = new Map();
+  const seenUid = new Set();
+  for (const a of scoped) {
+    const uidKey = String(a.uid || a.adId);
+    if (seenUid.has(uidKey)) continue;
+    seenUid.add(uidKey);
+    const cpt = Number(a.cpt || 999999);
+    const sales = Number(a.sales || 0);
+    const isRank1 = cpt > 0 && cpt <= maxCpt;
+    const isRank2 = !isRank1 && cpt > 0 && cpt <= backupCpt && sales >= 1;
+    if (!isRank1 && !isRank2) continue;
+    const offer = String(a.offer || '').trim() || 'General';
+    const lang = uiLangOrHindi(a.lang || '');
+    const key = `${targetProd}::${offer.toLowerCase()}::${lang.toLowerCase()}`;
+    if (!byKey.has(key)) {
+      byKey.set(key, { product: targetProd, offer, lang, rank1Ads: [], rank2Ads: [], totalSpend: 0, totalSales: 0, bestCpt: cpt });
+    }
+    const g = byKey.get(key);
+    if (isRank1) g.rank1Ads.push(a);
+    else g.rank2Ads.push(a);
+    g.totalSpend += Number(a.spend || 0);
+    g.totalSales += sales;
+    if (cpt < g.bestCpt) g.bestCpt = cpt;
+  }
+
+  const groups = Array.from(byKey.values()).map(g => {
+    g.rank1Ads.sort((a, b) => compareTopPerf(a.sales, a.cpt, b.sales, b.cpt, maxCpt) || (Number(b.spend) - Number(a.spend)));
+    g.rank2Ads.sort((a, b) => compareTopPerf(a.sales, a.cpt, b.sales, b.cpt, maxCpt) || (Number(b.spend) - Number(a.spend)));
+    g.ads = [...g.rank1Ads, ...g.rank2Ads];
+    g.tierRank = g.rank1Ads.length > 0 ? 1 : 2;
+    g.avgCpt = g.totalSales > 0 ? Math.round(g.totalSpend / g.totalSales) : g.bestCpt;
+    return g;
+  }).sort((a, b) => (a.tierRank - b.tierRank) || compareTopPerf(a.totalSales, a.avgCpt || a.bestCpt, b.totalSales, b.avgCpt || b.bestCpt, maxCpt));
+
+  return groups.slice(0, adsetCount).map(g => {
+    const picked = g.ads.slice(0, adsPerSet).map(a => String(a.uid));
+    return {
+      product: g.product,
+      offer: g.offer,
+      lang: g.lang,
+      budget: defBudget,
+      bidStrategy: defBidStrat,
+      bid: defBid,
+      adsCount: Math.max(adsPerSet, picked.length),
+      driveStartNum: 1,
+      mediaSource: 'top_ads',
+      maxCpt,
+      backupCpt,
+      backupMinSales: 1,
+      topAdIds: picked,
+      asName: `${g.product} ${g.offer} ${g.lang} Series 1`
+    };
+  });
+}
+
+async function runQuickLaunchCommand(mode = 'load') {
+  const raw = (document.getElementById('quickCmdLaunchInput')?.value || '').trim();
+  if (!raw) return showToast('Type or say a launch instruction first (e.g. "Launch Maharashtra in MA1 with Top Ads" or "with Maharashtra Base").', 'warn');
+  const p = parseQuickLaunchCommand(raw);
+  if (!p.useTopAds && !p.baseGroup && (!STATE.builderAdSets || !STATE.builderAdSets.length)) {
+    return showErrorBanner('Say "with Top Ads" or include a Base Group name (or click one of the pills above).');
+  }
+
+  // Accounts setup
+  if (p.accounts.length > 1) {
+    STATE.builderMultiMode = true;
+    STATE.builderMultiAccounts = p.accounts.slice();
+    document.getElementById('fAccount').value = p.accounts[0];
+    onBuilderAccountChange();
+  } else if (p.accounts.length === 1) {
+    STATE.builderMultiMode = false;
+    STATE.builderMultiAccounts = [p.accounts[0]];
+    document.getElementById('fAccount').value = p.accounts[0];
+    onBuilderAccountChange();
+  }
+  renderBuilderMultiAcctUi();
+
+  if (p.product && document.getElementById('fProduct')) document.getElementById('fProduct').value = p.product;
+  if (p.state && document.getElementById('fState')) {
+    document.getElementById('fState').value = p.state;
+    if (window.LocMulti) LocMulti.set('fState', p.state, true);
+    onBuilderStateChange();
+  }
+
+  if (p.baseGroup) {
+    applyBaseGroupToBuilder(p.baseGroup.id, false);
+  }
+  if (p.product && document.getElementById('fProduct')) document.getElementById('fProduct').value = p.product;
+  if (p.state && document.getElementById('fState')) {
+    document.getElementById('fState').value = p.state;
+    if (window.LocMulti) LocMulti.set('fState', p.state, true);
+    onBuilderStateChange();
+  }
+
+  if (p.igSpec) {
+    const igList = p.igSpec.split('/').map(resolveBuilderIgValue).filter(Boolean);
+    const cntEl = document.getElementById('fCampCount');
+    if (igList.length > 1 && cntEl) {
+      cntEl.value = String(Math.min(5, igList.length));
+      onBuilderCampCountChange();
+      igList.slice(0, 5).forEach((igVal, idx) => {
+        const multiEl = document.getElementById(`fIGMulti_${idx}`);
+        if (multiEl) {
+          if (!Array.from(multiEl.options).some(o => o.value === igVal)) {
+            const o = document.createElement('option'); o.value = igVal; o.textContent = `${igVal} (Joined)`; multiEl.appendChild(o);
+          }
+          multiEl.value = igVal;
+        }
+      });
+    } else if (igList[0]) {
+      if (cntEl) { cntEl.value = '1'; onBuilderCampCountChange(); }
+      ensureBuilderIgOptionAndSelect(igList[0]);
+    }
+  }
+
+  if (p.budgetMode && document.getElementById('fBudgetMode')) {
+    document.getElementById('fBudgetMode').value = p.budgetMode;
+    onBudgetModeChange();
+  }
+  if (p.budget && document.getElementById('fBudget')) {
+    document.getElementById('fBudget').value = p.budget;
+    onBuilderGlobalBudgetOrBidChange('budget');
+  }
+  if (p.bidStrategy && document.getElementById('fBidStrategy')) {
+    document.getElementById('fBidStrategy').value = p.bidStrategy;
+    onBidStrategyChange();
+  }
+  if (p.bid != null && document.getElementById('fBid')) {
+    document.getElementById('fBid').value = p.bid;
+    onBuilderGlobalBudgetOrBidChange('bid');
+  }
+  if (p.attribution && document.getElementById('fAttribution')) {
+    document.getElementById('fAttribution').value = p.attribution;
+  }
+  if (p.partnership && document.getElementById('fPartnership')) {
+    document.getElementById('fPartnership').value = p.partnership;
+  }
+
+  if (p.useTopAds) {
+    if (p.baseGroup && STATE.builderAdSets.length) {
+      STATE.builderAdSets.forEach(as => {
+        as.mediaSource = 'top_ads';
+        as.maxCpt = 250;
+        as.backupCpt = 350;
+        as.backupMinSales = 1;
+      });
+      await applyBestToAllBuilderRows();
+    } else {
+      const targetProd = document.getElementById('fProduct')?.value || 'AT';
+      const targetState = document.getElementById('fState')?.value || 'PAN India';
+      const defBudget = parseFloat(document.getElementById('fBudget')?.value) || 500;
+      const defBidStrat = document.getElementById('fBidStrategy')?.value || 'Cost Cap';
+      const defBid = defBidStrat === 'Highest Volume' ? 0 : (parseFloat(document.getElementById('fBid')?.value) || 0);
+      try {
+        const builtSets = await buildTopAdsSetsForQuickCommand({
+          product: targetProd,
+          state: targetState,
+          adsetCount: p.adsetCount || 6,
+          adsPerSet: p.adsPerSet || 6,
+          stateOnly: !!p.topScopeStateOnly,
+          defBudget,
+          defBidStrat,
+          defBid
+        });
+        if (!builtSets.length) {
+          return showErrorBanner(`No winning Top Ads matched ${targetProd} + ${locNameLabel(targetState)} allowed languages.`);
+        }
+        STATE.builderAdSets = builtSets;
+        const cntEl = document.getElementById('fAdsetCount');
+        if (cntEl) cntEl.value = builtSets.length;
+        renderBuilderAdSets();
+      } catch (e) {
+        return showErrorBanner(e.message);
+      }
+    }
+  }
+
+  STATE.campNameManual = false;
+  updateNamePreview();
+
+  if (mode === 'load') {
+    showToast(`Filled Campaign Builder${p.useTopAds ? ` with ${STATE.builderAdSets.length} Top Ads Set(s)` : (p.baseGroup ? ` from "${p.baseGroup.name}"` : '')}!`, 'success');
+    return;
+  }
+
+  const stagedItems = await saveBuilderToQueue();
+  if (!stagedItems || !stagedItems.length) return;
+
+  if (mode === 'launch') {
+    const newUids = new Set(stagedItems.map(x => String(x.uid)));
+    (STATE.queue || []).forEach(q => { q.selected = newUids.has(String(q.uid)); });
+    renderQueue();
+    await confirmLaunchExecution();
+    showToast(`Launching ${stagedItems.length} campaign(s) built from "${p.useTopAds ? 'Top Ads' : ((p.baseGroup && p.baseGroup.name) || 'Command')}"!`, 'success');
+  } else {
+    showToast(`Added ${stagedItems.length} campaign(s) to Staging Queue!`, 'success');
+  }
 }
 
 function applyBaseGroupToAsl(explicitId = null, switchToAsl = false) {
