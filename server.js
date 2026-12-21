@@ -41,6 +41,7 @@ const {
 } = require('./lib/store');
 const {
   parseDriveFolderId,
+  parseAdNumbersList,
   getEffectiveDriveRoot,
   getRootsForProduct,
   getLanguagesForOffer,
@@ -316,13 +317,18 @@ function normalizeBaseGroupAdSet(raw = {}, fallbackProd = 'AT') {
     ? srcRaw
     : (/multi/.test(srcRaw) ? 'multi_lang' : (/top|best/.test(srcRaw) ? 'top_ads' : 'drive'));
   const langRaw = String(raw.lang || raw.language || '').trim();
+  const driveAdNumbers = parseAdNumbersList(raw.driveAdNumbers || raw.driveAdNumbersText || raw.adNumbers || '');
   return {
     product: prod,
     offer: String(raw.offer || raw.root || '').trim(),
     lang: mediaSource === 'multi_lang' ? '' : (langRaw ? (canonLang(langRaw) || langRaw) : ''),
     mediaSource,
-    adsCount: Math.max(1, Math.min(50, parseInt(raw.adsCount || raw.ads, 10) || (mediaSource === 'multi_lang' ? 3 : 6))),
-    driveStartNum: Math.max(1, parseInt(raw.driveStartNum || raw.startNum, 10) || 1),
+    adsCount: driveAdNumbers.length
+      ? Math.min(50, driveAdNumbers.length)
+      : Math.max(1, Math.min(50, parseInt(raw.adsCount || raw.ads, 10) || (mediaSource === 'multi_lang' ? 3 : 6))),
+    driveStartNum: driveAdNumbers.length ? driveAdNumbers[0] : Math.max(1, parseInt(raw.driveStartNum || raw.startNum, 10) || 1),
+    driveAdNumbers,
+    driveAdNumbersText: driveAdNumbers.join(', '),
     maxCpt: Math.max(10, parseInt(raw.maxCpt, 10) || 250),
     multiLangMode: raw.multiLangMode === 'strict_num' ? 'strict_num' : 'auto',
     customName: String(raw.customName || raw.asName || '').trim(),
@@ -553,8 +559,9 @@ async function handleValidateQueue(items, session) {
       const prod = String(as.product || item.product || 'AT').toUpperCase();
       const offer = String(as.offer || '').trim();
       const lang = String(as.lang || '').trim();
-      const startNum = parseInt(as.driveStartNum, 10) || 1;
-      const adsCount = parseInt(as.adsCount || item.adsCount, 10) || 6;
+      const driveAdNumbers = parseAdNumbersList(as.driveAdNumbers || as.driveAdNumbersText || '');
+      const startNum = driveAdNumbers.length ? driveAdNumbers[0] : (parseInt(as.driveStartNum, 10) || 1);
+      const adsCount = driveAdNumbers.length ? Math.min(50, driveAdNumbers.length) : (parseInt(as.adsCount || item.adsCount, 10) || 6);
 
       let found = [];
       let reason = 'OK';
@@ -569,16 +576,21 @@ async function handleValidateQueue(items, session) {
           if (x.adId) byUid.set(String(x.adId), x);
         }
         const wantIds = Array.isArray(as.topAdIds) ? as.topAdIds.map(String) : [];
-        const pool = wantIds.length
+        let pool = wantIds.length
           ? wantIds.map(id => byUid.get(id)).filter(Boolean)
           : queryCachedTopAds({ product: prod, offer, lang, maxCpt: as.maxCpt || 250, includeBackups: true, backupCpt: as.backupCpt || 350, minBackupSales: as.backupMinSales || 1 });
+        if (!wantIds.length && driveAdNumbers.length) {
+          const wantNumSet = new Set(driveAdNumbers);
+          const filteredByNum = pool.filter(x => wantNumSet.has(Number(x.num) || adNumberFromName(x.adName)));
+          if (filteredByNum.length) pool = filteredByNum;
+        }
         const topPicked = pool.slice(0, adsCount);
         const needDrive = Math.max(0, adsCount - topPicked.length);
         let driveFill = [];
         let driveReason = '';
         if (needDrive > 0 && offer && lang) {
           const usedNums = new Set(topPicked.map(x => Number(x.num) || adNumberFromName(x.adName)).filter(n => n > 0));
-          const driveRes = await listFilesInDriveFolder(prod, offer, lang, 1).catch(e => ({ files: [], reason: e.message }));
+          const driveRes = await listFilesInDriveFolder(prod, offer, lang, 1, { adNumbers: driveAdNumbers }).catch(e => ({ files: [], reason: e.message }));
           driveFill = (driveRes.files || []).filter(g => !usedNums.has(Number(g.num))).slice(0, needDrive);
           driveReason = driveRes.reason || '';
         }
@@ -596,6 +608,7 @@ async function handleValidateQueue(items, session) {
             offer,
             state: item.state || 'PAN India',
             driveStartNum: startNum,
+            driveAdNumbers,
             adsCount,
             multiLangMode: as.multiLangMode || 'auto'
           });
@@ -605,8 +618,8 @@ async function handleValidateQueue(items, session) {
       } else if (!offer || !lang) {
         reason = !offer ? 'Missing Drive Root folder' : `No Language subfolder selected under "${offer}"`;
       } else {
-        const driveRes = await listFilesInDriveFolder(prod, offer, lang, startNum);
-        found = (driveRes.files || []).slice(0, adsCount);
+        const driveRes = await listFilesInDriveFolder(prod, offer, lang, startNum, { adNumbers: driveAdNumbers });
+        found = driveAdNumbers.length ? (driveRes.files || []) : (driveRes.files || []).slice(0, adsCount);
         reason = driveRes.reason;
       }
 
@@ -716,6 +729,7 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
     };
 
     const preparedAdsets = await Promise.all(rawAdsets.map(async (as, aIdx) => {
+      const driveAdNumbers = parseAdNumbersList(as.driveAdNumbers || as.driveAdNumbersText || '');
       const subSpec = {
         ...campSpec,
         product: String(as.product || campSpec.product).toUpperCase(),
@@ -724,8 +738,9 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
         budget: parseFloat(as.budget || campSpec.budget) || 500,
         bidStrategy: String(as.bidStrategy || campSpec.bidStrategy),
         bid: parseFloat(as.bid !== undefined && as.bid !== '' ? as.bid : campSpec.bid) || 0,
-        adsCount: parseInt(as.adsCount || storedItem.adsCount, 10) || 6,
-        driveStartNum: parseInt(as.driveStartNum, 10) || 1,
+        adsCount: driveAdNumbers.length ? Math.min(50, driveAdNumbers.length) : (parseInt(as.adsCount || storedItem.adsCount, 10) || 6),
+        driveStartNum: driveAdNumbers.length ? driveAdNumbers[0] : (parseInt(as.driveStartNum, 10) || 1),
+        driveAdNumbers,
         mediaSource: as.mediaSource || 'drive',
         multiLangMode: as.multiLangMode || 'auto',
         localFiles: as.localFiles || [],
@@ -1826,8 +1841,9 @@ const server = http.createServer(async (req, res) => {
       const mediaSource = reqUrl.searchParams.get('mediaSource') || 'drive';
       const state = reqUrl.searchParams.get('state') || 'PAN India';
       const multiLangMode = reqUrl.searchParams.get('multiLangMode') || 'auto';
-      const start = parseInt(reqUrl.searchParams.get('start') || '1', 10) || 1;
-      const count = parseInt(reqUrl.searchParams.get('count') || '6', 10) || 6;
+      const adNumbers = parseAdNumbersList(reqUrl.searchParams.get('adNums') || '');
+      const start = adNumbers.length ? adNumbers[0] : (parseInt(reqUrl.searchParams.get('start') || '1', 10) || 1);
+      const count = adNumbers.length ? adNumbers.length : (parseInt(reqUrl.searchParams.get('count') || '6', 10) || 6);
 
       if (mediaSource === 'multi_lang') {
         if (!offer) {
@@ -1843,6 +1859,7 @@ const server = http.createServer(async (req, res) => {
           offer,
           state,
           driveStartNum: start,
+          driveAdNumbers: adNumbers,
           adsCount: count,
           multiLangMode
         });
@@ -1879,8 +1896,8 @@ const server = http.createServer(async (req, res) => {
         });
       }
 
-      const driveRes = await listFilesInDriveFolder(prod, offer, lang, start);
-      const slice = (driveRes.files || []).slice(0, count);
+      const driveRes = await listFilesInDriveFolder(prod, offer, lang, start, { adNumbers });
+      const slice = adNumbers.length ? (driveRes.files || []) : (driveRes.files || []).slice(0, count);
       let pairedCount = 0;
       let videoCount = 0;
       let singleCount = 0;
@@ -2829,7 +2846,8 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const data = await previewSheetActions({
         sheetUrl: body.sheetUrl || '',
-        pastedText: body.pastedText || ''
+        pastedText: body.pastedText || '',
+        runGsheetsCli
       });
       return sendJson(res, 200, data);
     }
@@ -2886,35 +2904,6 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
-    if (req.method === 'POST' && pathname === '/api/panel/sheet-preview') {
-      const body = await readJsonBody(req);
-      const data = await previewSheetActions({
-        sheetUrl: body.sheetUrl || '',
-        pastedText: body.pastedText || ''
-      });
-      return sendJson(res, 200, data);
-    }
-
-    if (req.method === 'POST' && pathname === '/api/panel/sheet-apply') {
-      const body = await readJsonBody(req);
-      const rows = Array.isArray(body.rows) ? body.rows : [];
-      if (!rows.length) return sendJson(res, 400, { ok: false, error: 'Run Preview first and keep at least one valid row.' });
-      const accts = Array.from(new Set(rows.map(r => String(r.account || '').toUpperCase()).filter(Boolean)));
-      const preflight = preFlightCheckAccounts(accts, rows.length * 4, { allowBusyQueue: true });
-      if (!preflight.ok) return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
-      const job = registerJob({ owner: session.username, task: 'Panel Sheet Bulk Apply', accounts: accts });
-      try {
-        const data = await executeSheetActions({
-          rows,
-          userName: session.displayName,
-          jobId: job.jobId
-        });
-        return sendJson(res, 200, data);
-      } finally {
-        finishJob(job.jobId);
-      }
-    }
-
     if (req.method === 'POST' && pathname === '/api/panel/duplicate') {
       const body = await readJsonBody(req);
       const dupType = body.type === 'campaign' ? 'campaign' : (body.type === 'ad' ? 'ad' : 'adset');
@@ -2943,35 +2932,6 @@ const server = http.createServer(async (req, res) => {
           igOverride: body.igOverride || '',
           locationOverride: body.locationOverride || '',
           statusOption: body.statusOption || 'PAUSED',
-          userName: session.displayName,
-          jobId: job.jobId
-        });
-        return sendJson(res, 200, data);
-      } finally {
-        finishJob(job.jobId);
-      }
-    }
-
-    if (req.method === 'POST' && pathname === '/api/panel/sheet-preview') {
-      const body = await readJsonBody(req);
-      const data = await previewSheetActions({
-        sheetUrl: body.sheetUrl || '',
-        pastedText: body.pastedText || ''
-      });
-      return sendJson(res, 200, data);
-    }
-
-    if (req.method === 'POST' && pathname === '/api/panel/sheet-apply') {
-      const body = await readJsonBody(req);
-      const rows = Array.isArray(body.rows) ? body.rows : [];
-      if (!rows.length) return sendJson(res, 400, { ok: false, error: 'Run Preview first and keep at least one valid row.' });
-      const accts = Array.from(new Set(rows.map(r => String(r.account || '').toUpperCase()).filter(Boolean)));
-      const preflight = preFlightCheckAccounts(accts, rows.length * 4, { allowBusyQueue: true });
-      if (!preflight.ok) return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
-      const job = registerJob({ owner: session.username, task: 'Panel Sheet Bulk Apply', accounts: accts });
-      try {
-        const data = await executeSheetActions({
-          rows,
           userName: session.displayName,
           jobId: job.jobId
         });
@@ -3636,35 +3596,6 @@ const server = http.createServer(async (req, res) => {
       const job = registerJob({ owner: session.username, task: 'Ads Trimmer Cleanup', accounts: accts });
       try {
         const data = await pauseTrimmedAds({ items, userName: session.displayName, jobId: job.jobId });
-        return sendJson(res, 200, data);
-      } finally {
-        finishJob(job.jobId);
-      }
-    }
-
-    if (req.method === 'POST' && pathname === '/api/panel/sheet-preview') {
-      const body = await readJsonBody(req);
-      const data = await previewSheetActions({
-        sheetUrl: body.sheetUrl || '',
-        pastedText: body.pastedText || ''
-      });
-      return sendJson(res, 200, data);
-    }
-
-    if (req.method === 'POST' && pathname === '/api/panel/sheet-apply') {
-      const body = await readJsonBody(req);
-      const rows = Array.isArray(body.rows) ? body.rows : [];
-      if (!rows.length) return sendJson(res, 400, { ok: false, error: 'Run Preview first and keep at least one valid row.' });
-      const accts = Array.from(new Set(rows.map(r => String(r.account || '').toUpperCase()).filter(Boolean)));
-      const preflight = preFlightCheckAccounts(accts, rows.length * 4, { allowBusyQueue: true });
-      if (!preflight.ok) return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
-      const job = registerJob({ owner: session.username, task: 'Panel Sheet Bulk Apply', accounts: accts });
-      try {
-        const data = await executeSheetActions({
-          rows,
-          userName: session.displayName,
-          jobId: job.jobId
-        });
         return sendJson(res, 200, data);
       } finally {
         finishJob(job.jobId);

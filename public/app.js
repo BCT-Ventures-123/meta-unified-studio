@@ -1066,6 +1066,12 @@ function populateDropdowns() {
     ['fState', 'aslState', 'fExcludeState', 'aslExcludeState'].forEach(id => LocMulti.refresh(id));
   }
   preserveSelect('aslIG', igHtml);
+  if (window.IgMulti) {
+    IgMulti.enhance('fIG');
+    IgMulti.enhance('aslIG', { compact: true });
+    IgMulti.refresh('fIG');
+    IgMulti.refresh('aslIG');
+  }
   const allVrNames = Array.from(new Set(['None', ...STATE.accounts.flatMap(a => Array.isArray(a.valueRules) ? a.valueRules : [])]));
   preserveSelect('aslValueRule', allVrNames.map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join(''), 'None');
 
@@ -1680,11 +1686,23 @@ function onBuilderStateChange() {
 }
 
 function onBuilderIGChange() {
-  const ig = STATE.igMap[document.getElementById('fIG').value];
-  if (!ig) return;
-  const kws = igKeywordsToArray(ig.keywords);
-  document.getElementById('fIgKeywordCount').textContent = kws.length ? `${kws.length} keywords` : 'Broad';
-  document.getElementById('fIgKeywordsPreview').textContent = kws.length ? kws.join(', ') : 'Broad targeting (no interest restrictions).';
+  const val = String(document.getElementById('fIG')?.value || '').trim();
+  const parts = val.split('+').map(s => s.trim()).filter(Boolean);
+  const kws = [];
+  const seenKw = new Set();
+  for (const part of parts) {
+    const ig = STATE.igMap[part]
+      || Object.values(STATE.igMap || {}).find(x => String(x.name || '').toLowerCase() === part.toLowerCase());
+    if (!ig) continue;
+    for (const kw of igKeywordsToArray(ig.keywords)) {
+      const kLow = kw.toLowerCase();
+      if (!seenKw.has(kLow)) { seenKw.add(kLow); kws.push(kw); }
+    }
+  }
+  const cntEl = document.getElementById('fIgKeywordCount');
+  const prevEl = document.getElementById('fIgKeywordsPreview');
+  if (cntEl) cntEl.textContent = kws.length ? `${kws.length} keywords${parts.length > 1 ? ` · ${parts.length} IGs` : ''}` : 'Broad';
+  if (prevEl) prevEl.textContent = kws.length ? kws.join(', ') : 'Broad targeting (no interest restrictions).';
   updateNamePreview();
 }
 
@@ -1780,6 +1798,46 @@ async function rescanDriveQuick() {
   btn.disabled = false;
 }
 
+function parseClientAdNumbers(raw) {
+  if (Array.isArray(raw)) {
+    const seen = new Set();
+    const out = [];
+    for (const x of raw) {
+      const n = parseInt(String(x || '').replace(/[^0-9]/g, ''), 10);
+      if (Number.isFinite(n) && n > 0 && !seen.has(n)) {
+        seen.add(n);
+        out.push(n);
+      }
+    }
+    return out;
+  }
+  const s = String(raw || '').trim();
+  if (!s) return [];
+  const seen = new Set();
+  const out = [];
+  for (const part of s.split(/[\s,;|\n]+/)) {
+    const clean = part.replace(/^#+/, '').trim();
+    if (!clean) continue;
+    const rangeM = clean.match(/^(\d+)\s*-\s*(\d+)$/);
+    if (rangeM) {
+      const a = parseInt(rangeM[1], 10);
+      const b = parseInt(rangeM[2], 10);
+      if (a > 0 && b >= a && (b - a) <= 50) {
+        for (let k = a; k <= b; k++) {
+          if (!seen.has(k)) { seen.add(k); out.push(k); }
+        }
+        continue;
+      }
+    }
+    const n = parseInt(clean, 10);
+    if (Number.isFinite(n) && n > 0 && !seen.has(n)) {
+      seen.add(n);
+      out.push(n);
+    }
+  }
+  return out;
+}
+
 function addBuilderAdSet(preset = {}) {
   const prod = preset.product || document.getElementById('fProduct').value || 'AT';
   const offers = STATE.offersByProduct[prod] || [];
@@ -1788,12 +1846,15 @@ function addBuilderAdSet(preset = {}) {
   const chosenLang = preset.lang !== undefined
     ? preset.lang
     : (Array.isArray(cachedLangs) ? (cachedLangs[0] || '') : '');
+  const adNums = parseClientAdNumbers(preset.driveAdNumbers || preset.driveAdNumbersText || '');
   STATE.builderAdSets.push({
     product: prod,
     offer: chosenOffer,
     lang: chosenLang,
-    adsCount: preset.adsCount || 6,
-    driveStartNum: preset.driveStartNum || 1,
+    adsCount: adNums.length ? Math.min(50, adNums.length) : (preset.adsCount || 6),
+    driveStartNum: adNums.length ? adNums[0] : (preset.driveStartNum || 1),
+    driveAdNumbers: adNums,
+    driveAdNumbersText: adNums.join(', '),
     mediaSource: preset.mediaSource || 'drive',
     localFiles: preset.localFiles || [],
     topAdIds: Array.isArray(preset.topAdIds) ? preset.topAdIds : [],
@@ -1828,6 +1889,18 @@ function removeBuilderAdSet(idx) {
 function updateBuilderAdSetField(idx, field, val) {
   const as = STATE.builderAdSets[idx];
   if (!as) return;
+  if (field === 'driveAdNumbersText') {
+    const nums = parseClientAdNumbers(val);
+    as.driveAdNumbers = nums;
+    as.driveAdNumbersText = nums.join(', ');
+    if (nums.length) {
+      as.adsCount = Math.min(50, nums.length);
+      as.driveStartNum = nums[0];
+    }
+    renderBuilderAdSets();
+    updateNamePreview();
+    return;
+  }
   as[field] = val;
   if (field === 'mediaSource' && val === 'multi_lang') {
     if (!as.multiLangMode) as.multiLangMode = 'auto';
@@ -1885,6 +1958,9 @@ function renderBuilderAdSets() {
     const src = as.mediaSource || 'drive';
     const pickedCnt = Array.isArray(as.topAdIds) ? as.topAdIds.length : 0;
     const mlMode = as.multiLangMode || 'auto';
+    const adNumsList = parseClientAdNumbers(as.driveAdNumbers || as.driveAdNumbersText || '');
+    const adNumsTxt = as.driveAdNumbersText !== undefined ? as.driveAdNumbersText : adNumsList.join(', ');
+    const hasAdNums = adNumsList.length > 0;
     return `
       <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-2 text-xs">
         <div class="flex flex-wrap items-center justify-between gap-1.5">
@@ -1896,7 +1972,7 @@ function renderBuilderAdSets() {
               <option value="top_ads" ${src === 'top_ads' ? 'selected' : ''}>Top Ads (&le; ₹${as.maxCpt || 250})</option>
               <option value="local" ${src === 'local' ? 'selected' : ''}>Local Files</option>
             </select>` : ''}
-            ${(src === 'drive' || src === 'multi_lang') ? `<button type="button" onclick="previewAdSetDrive(${idx})" class="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] font-semibold text-[#1877F2] hover:bg-blue-50">Preview</button>` : ''}
+            ${(src === 'drive' || src === 'multi_lang') ? `<button type="button" onclick="previewAdSetDrive(${idx}, 'camp')" class="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] font-semibold text-[#1877F2] hover:bg-blue-50">Preview</button>` : ''}
             ${!locked ? `<button type="button" onclick="useBestAdsForRow('camp', ${idx})" class="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-[11px] font-bold text-amber-800 hover:bg-amber-100" title="Fetch best winning ads from cached 7-day Top Ads">⭐ Best</button>` : ''}
             ${src === 'top_ads' ? `<button type="button" onclick="openPickTopAdsModal('camp', ${idx})" class="px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-[11px] font-semibold text-rose-700 hover:bg-rose-100">Pick Top Ads (${pickedCnt || 'Auto'}${pickedCnt && (Number(as.adsCount) || 0) > pickedCnt ? ` + ${Number(as.adsCount) - pickedCnt} Drive` : ''})</button>` : ''}
             ${!locked ? `<label class="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] font-semibold text-slate-600 cursor-pointer hover:bg-slate-100">
@@ -1920,8 +1996,14 @@ function renderBuilderAdSets() {
           </div>
           ${src === 'top_ads'
             ? `<input ${disAttr} type="number" min="10" step="10" value="${as.maxCpt || 250}" onchange="updateBuilderAdSetField(${idx}, 'maxCpt', Number(this.value)); renderBuilderAdSets();" title="Max CPT (₹)" class="col-span-2 rounded-lg border border-rose-300 ${lockCls} px-1.5 py-1 text-center font-semibold text-rose-700" />`
-            : `<input ${disAttr} type="number" min="1" value="${as.driveStartNum}" onchange="updateBuilderAdSetField(${idx}, 'driveStartNum', Number(this.value))" title="Start from Drive file #" class="col-span-2 rounded-lg border border-slate-300 ${lockCls} px-1.5 py-1 text-center font-semibold" />`}
+            : `<input ${disAttr || (hasAdNums ? 'disabled' : '')} type="number" min="1" value="${as.driveStartNum}" onchange="updateBuilderAdSetField(${idx}, 'driveStartNum', Number(this.value))" title="${hasAdNums ? 'Overridden by Ad #s below' : 'Start from Drive file #'}" class="col-span-2 rounded-lg border border-slate-300 ${hasAdNums ? 'opacity-50 bg-slate-100' : lockCls} px-1.5 py-1 text-center font-semibold" />`}
         </div>
+        ${(src === 'drive' || src === 'multi_lang') ? `
+        <div class="flex items-center gap-1.5">
+          <span class="text-[10px] font-bold text-slate-500 uppercase shrink-0">Ad #s</span>
+          <input ${disAttr} type="text" value="${esc(adNumsTxt)}" onchange="updateBuilderAdSetField(${idx}, 'driveAdNumbersText', this.value)" placeholder="Comma-separated ad #s (e.g. 1, 3, 5, 12) — optional" title="Comma-separated Drive ad numbers to launch" class="flex-1 rounded-lg border border-slate-300 ${lockCls} px-2 py-1 font-mono text-[11px] font-semibold" />
+          ${hasAdNums ? `<span class="px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 text-[10px] font-bold shrink-0">${adNumsList.length} exact</span>` : ''}
+        </div>` : ''}
         ${langWarn}
         ${src === 'multi_lang' ? `<p class="text-[11px] text-indigo-700 font-semibold">Multi-Lang (${esc(curStateVal || 'State')}): ${esc(mlUi.active.join(' + '))} inside each Ad${mlUi.skipped.length ? ` · <span class="text-amber-700">${esc(mlUi.skipped.join(', '))} skipped (no Meta locale)</span>` : ''}.</p>` : ''}
         ${src === 'top_ads' ? `<p class="text-[11px] text-rose-700 font-semibold">${pickedCnt ? `${pickedCnt} specific Top Ad(s) picked` : `Auto top ${as.adsCount} winning ads (&le; ₹${as.maxCpt || 250}) for ${esc(as.offer || 'Root')} / ${esc(as.lang || 'Lang')}`}.</p>` : ''}
@@ -1930,14 +2012,19 @@ function renderBuilderAdSets() {
   }).join('');
 }
 
-async function previewAdSetDrive(idx) {
-  const as = STATE.builderAdSets[idx];
+async function previewAdSetDrive(idx, targetKind = 'camp') {
+  const arr = targetKind === 'asl' ? STATE.aslAdSets : STATE.builderAdSets;
+  const as = arr[idx];
   if (!as) return;
   try {
-    const stateVal = document.getElementById('fState')?.value || 'PAN India';
+    const stateVal = targetKind === 'asl'
+      ? (document.getElementById('aslState')?.value || 'PAN India')
+      : (document.getElementById('fState')?.value || 'PAN India');
+    const adNums = parseClientAdNumbers(as.driveAdNumbers || as.driveAdNumbersText || '');
+    const adNumsParam = adNums.length ? `&adNums=${encodeURIComponent(adNums.join(','))}` : '';
     const url = as.mediaSource === 'multi_lang'
-      ? `/api/drive/preview?mediaSource=multi_lang&product=${encodeURIComponent(as.product)}&offer=${encodeURIComponent(as.offer)}&state=${encodeURIComponent(stateVal)}&multiLangMode=${encodeURIComponent(as.multiLangMode || 'auto')}&start=${as.driveStartNum}&count=${as.adsCount}`
-      : `/api/drive/preview?product=${encodeURIComponent(as.product)}&offer=${encodeURIComponent(as.offer)}&lang=${encodeURIComponent(as.lang)}&start=${as.driveStartNum}&count=${as.adsCount}`;
+      ? `/api/drive/preview?mediaSource=multi_lang&product=${encodeURIComponent(as.product)}&offer=${encodeURIComponent(as.offer)}&state=${encodeURIComponent(stateVal)}&multiLangMode=${encodeURIComponent(as.multiLangMode || 'auto')}&start=${as.driveStartNum}&count=${as.adsCount}${adNumsParam}`
+      : `/api/drive/preview?product=${encodeURIComponent(as.product)}&offer=${encodeURIComponent(as.offer)}&lang=${encodeURIComponent(as.lang)}&start=${as.driveStartNum}&count=${as.adsCount}${adNumsParam}`;
     const d = await api(url);
     document.getElementById('previewModalMeta').textContent = as.mediaSource === 'multi_lang'
       ? `${as.product} / ${as.offer} (${stateVal}) — ${d.selectedCount} multi-lang ad(s): ${d.reason}`
@@ -1987,6 +2074,14 @@ function renderBuilderMultiIgRows() {
   const rowsEl = document.getElementById('builderMultiIgRows');
   if (!singleWrap || !multiWrap || !rowsEl) return;
 
+  const prevSelected = Array.from({ length: 5 }, (_, idx) => {
+    const el = document.getElementById(`fMultiIg_${idx}`);
+    return el ? el.value : '';
+  });
+  for (let i = 0; i < 5; i++) {
+    if (window.IgMulti) IgMulti.destroy(`fMultiIg_${i}`);
+  }
+
   if (count <= 1) {
     singleWrap.classList.remove('hidden');
     multiWrap.classList.add('hidden');
@@ -2001,7 +2096,7 @@ function renderBuilderMultiIgRows() {
   const baseIg = document.getElementById('fIG')?.value || (presets[0] && presets[0].name) || 'IG 1';
 
   rowsEl.innerHTML = Array.from({ length: count }, (_, idx) => {
-    const prevSel = document.getElementById(`fMultiIg_${idx}`)?.value;
+    const prevSel = prevSelected[idx];
     const defaultIg = prevSel || (presets[idx] && presets[idx].name) || baseIg;
     const optsHtml = presets.map(ig => `<option value="${esc(ig.name)}" ${ig.name === defaultIg ? 'selected' : ''}>${esc(ig.name)}${ig.notes ? ' — ' + esc(ig.notes) : ''}</option>`).join('');
     return `
@@ -2010,6 +2105,14 @@ function renderBuilderMultiIgRows() {
         <select id="fMultiIg_${idx}" onchange="updateNamePreview()" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs outline-none focus:border-indigo-500">${optsHtml}</select>
       </div>`;
   }).join('');
+
+  if (window.IgMulti) {
+    for (let idx = 0; idx < count; idx++) {
+      const def = prevSelected[idx] || (presets[idx] && presets[idx].name) || baseIg;
+      IgMulti.enhance(`fMultiIg_${idx}`, { compact: true });
+      IgMulti.set(`fMultiIg_${idx}`, def, true);
+    }
+  }
 }
 
 function onBuilderCampCountChange() {
@@ -2148,6 +2251,8 @@ function resetBuilderForm() {
   addBuilderAdSet();
   onBuilderAccountChange({ forceUrl: true });
   onBuilderStateChange();
+  const firstIg = (STATE.igPresets && STATE.igPresets[0]) ? STATE.igPresets[0].name : '';
+  if (firstIg && window.IgMulti) IgMulti.set('fIG', firstIg, true);
   onBuilderIGChange();
   onBuilderCampCountChange();
   onBidStrategyChange();
@@ -2373,6 +2478,7 @@ function duplicateQueueItem(uid) {
   if (cntEl) { cntEl.value = '1'; cntEl.disabled = false; }
   document.getElementById('fBudgetMode').value = q.budgetMode;
   document.getElementById('fIG').value = q.ig;
+  if (window.IgMulti) IgMulti.set('fIG', q.ig, true);
   onBuilderCampCountChange();
   document.getElementById('fCampNum').value = nextCampNumOption(q.accountName, q.product, q.state, q.ig, q.budgetMode, q.campNum || 'Camp 1');
   document.getElementById('fBudget').value = q.budget;
@@ -2681,6 +2787,7 @@ function editQueueItem(uid) {
   document.getElementById('fBudgetMode').value = q.budgetMode;
   document.getElementById('fCampNum').value = q.campNum || 'Camp 1';
   document.getElementById('fIG').value = q.ig;
+  if (window.IgMulti) IgMulti.set('fIG', q.ig, true);
   document.getElementById('fBudget').value = q.budget;
   onBudgetModeChange();
   document.getElementById('fBidStrategy').value = q.bidStrategy;
@@ -8580,6 +8687,8 @@ async function setRowMaxAds(targetKind, idx) {
       as.topAdIds = list.slice(0, as.adsCount).map(x => x.uid);
       showToast(`Set Max Ads to ${as.adsCount} Top Ads (${list.length} available)`, 'success');
     } else {
+      as.driveAdNumbers = [];
+      as.driveAdNumbersText = '';
       const d = await api(`/api/drive/preview?product=${encodeURIComponent(as.product)}&offer=${encodeURIComponent(as.offer)}&lang=${encodeURIComponent(as.lang)}&start=${as.driveStartNum || 1}&count=100`);
       const avail = Number(d.totalAvailable || 0);
       if (!avail) return showErrorBanner(d.reason || `No files found from #${as.driveStartNum || 1}.`);
@@ -9253,12 +9362,15 @@ function addAslAdSet(preset = {}) {
   const offer = preset.offer !== undefined ? preset.offer : (offers[0] || '');
   const cached = STATE.langsByOfferCache[langsCacheKey(prod, offer)];
   const lang = preset.lang !== undefined ? preset.lang : (Array.isArray(cached) ? (cached[0] || '') : '');
+  const adNums = parseClientAdNumbers(preset.driveAdNumbers || preset.driveAdNumbersText || '');
   STATE.aslAdSets.push({
     product: prod,
     offer,
     lang,
-    adsCount: preset.adsCount || 6,
-    driveStartNum: preset.driveStartNum || 1,
+    adsCount: adNums.length ? Math.min(50, adNums.length) : (preset.adsCount || 6),
+    driveStartNum: adNums.length ? adNums[0] : (preset.driveStartNum || 1),
+    driveAdNumbers: adNums,
+    driveAdNumbersText: adNums.join(', '),
     mediaSource: preset.mediaSource || 'drive',
     localFiles: preset.localFiles || [],
     topAdIds: [],
@@ -9277,6 +9389,17 @@ function removeAslAdSet(idx) {
 function updateAslAdSetField(idx, field, val) {
   const as = STATE.aslAdSets[idx];
   if (!as) return;
+  if (field === 'driveAdNumbersText') {
+    const nums = parseClientAdNumbers(val);
+    as.driveAdNumbers = nums;
+    as.driveAdNumbersText = nums.join(', ');
+    if (nums.length) {
+      as.adsCount = Math.min(50, nums.length);
+      as.driveStartNum = nums[0];
+    }
+    renderAslAdSets();
+    return;
+  }
   as[field] = val;
   if (field === 'mediaSource' && val === 'multi_lang') {
     if (!as.multiLangMode) as.multiLangMode = 'auto';
@@ -9341,6 +9464,9 @@ function renderAslAdSets() {
     const src = as.mediaSource || 'drive';
     const pickedCnt = Array.isArray(as.topAdIds) ? as.topAdIds.length : 0;
     const mlMode = as.multiLangMode || 'auto';
+    const adNumsList = parseClientAdNumbers(as.driveAdNumbers || as.driveAdNumbersText || '');
+    const adNumsTxt = as.driveAdNumbersText !== undefined ? as.driveAdNumbersText : adNumsList.join(', ');
+    const hasAdNums = adNumsList.length > 0;
     return `
       <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-2 text-xs">
         <div class="flex flex-wrap items-center justify-between gap-1.5">
@@ -9352,6 +9478,7 @@ function renderAslAdSets() {
               <option value="top_ads" ${src === 'top_ads' ? 'selected' : ''}>Top Ads (&le; ₹${as.maxCpt || 250})</option>
               <option value="local" ${src === 'local' ? 'selected' : ''}>Local Files</option>
             </select>
+            ${(src === 'drive' || src === 'multi_lang') ? `<button type="button" onclick="previewAdSetDrive(${idx}, 'asl')" class="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] font-semibold text-[#1877F2] hover:bg-blue-50">Preview</button>` : ''}
             <button type="button" onclick="useBestAdsForRow('asl', ${idx})" class="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-[11px] font-bold text-amber-800 hover:bg-amber-100" title="Fetch best winning ads from cached 7-day Top Ads">⭐ Best</button>
             ${src === 'top_ads' ? `<button type="button" onclick="openPickTopAdsModal('asl', ${idx})" class="px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-[11px] font-semibold text-rose-700 hover:bg-rose-100">Pick Top Ads (${pickedCnt || 'Auto'})</button>` : ''}
             <label class="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] font-semibold text-slate-600 cursor-pointer hover:bg-slate-100">
@@ -9375,8 +9502,14 @@ function renderAslAdSets() {
           </div>
           ${src === 'top_ads'
             ? `<input type="number" min="10" step="10" value="${as.maxCpt || 250}" onchange="updateAslAdSetField(${idx}, 'maxCpt', Number(this.value)); renderAslAdSets();" title="Max CPT ₹" class="col-span-2 rounded-lg border border-rose-300 bg-white px-1.5 py-1 text-center font-semibold text-rose-700" />`
-            : `<input type="number" min="1" value="${as.driveStartNum}" onchange="updateAslAdSetField(${idx}, 'driveStartNum', Number(this.value))" title="Start file #" class="col-span-2 rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-center font-semibold" />`}
+            : `<input ${hasAdNums ? 'disabled' : ''} type="number" min="1" value="${as.driveStartNum}" onchange="updateAslAdSetField(${idx}, 'driveStartNum', Number(this.value))" title="${hasAdNums ? 'Overridden by Ad #s below' : 'Start file #'}" class="col-span-2 rounded-lg border border-slate-300 ${hasAdNums ? 'opacity-50 bg-slate-100' : 'bg-white'} px-1.5 py-1 text-center font-semibold" />`}
         </div>
+        ${(src === 'drive' || src === 'multi_lang') ? `
+        <div class="flex items-center gap-1.5">
+          <span class="text-[10px] font-bold text-slate-500 uppercase shrink-0">Ad #s</span>
+          <input type="text" value="${esc(adNumsTxt)}" onchange="updateAslAdSetField(${idx}, 'driveAdNumbersText', this.value)" placeholder="Comma-separated ad #s (e.g. 1, 3, 5, 12) — optional" title="Comma-separated Drive ad numbers to launch" class="flex-1 rounded-lg border border-slate-300 bg-white px-2 py-1 font-mono text-[11px] font-semibold" />
+          ${hasAdNums ? `<span class="px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 text-[10px] font-bold shrink-0">${adNumsList.length} exact</span>` : ''}
+        </div>` : ''}
         ${src === 'multi_lang' ? `<p class="text-[11px] text-indigo-700 font-semibold">Auto-matches each target campaign's state languages (${as.adsCount} multi-lang ad(s)/set).</p>` : ''}
         ${src === 'top_ads' ? `<p class="text-[11px] text-rose-700 font-semibold">${pickedCnt ? `${pickedCnt} specific Top Ad(s) picked` : `Auto top ${as.adsCount} winning ads (&le; ₹${as.maxCpt || 250})`}</p>` : ''}
         ${src === 'local' && as.localFiles.length ? `<p class="text-[11px] text-emerald-700 font-semibold">Using ${as.localFiles.length} local file(s)</p>` : ''}
@@ -12441,6 +12574,11 @@ function resolveBuilderIgValue(rawIgSpec) {
 function ensureBuilderIgOptionAndSelect(igVal) {
   const fIg = document.getElementById('fIG');
   if (!fIg || !igVal) return;
+  if (window.IgMulti) {
+    IgMulti.set('fIG', igVal, true);
+    onBuilderIGChange();
+    return;
+  }
   if (!Array.from(fIg.options).some(o => o.value === igVal)) {
     const opt = document.createElement('option');
     opt.value = igVal;
@@ -12613,12 +12751,17 @@ async function runQuickLaunchCommand(mode = 'load') {
       cntEl.value = String(Math.min(5, igList.length));
       onBuilderCampCountChange();
       igList.slice(0, 5).forEach((igVal, idx) => {
-        const multiEl = document.getElementById(`fIGMulti_${idx}`);
+        const multiId = document.getElementById(`fMultiIg_${idx}`) ? `fMultiIg_${idx}` : `fIGMulti_${idx}`;
+        const multiEl = document.getElementById(multiId);
         if (multiEl) {
-          if (!Array.from(multiEl.options).some(o => o.value === igVal)) {
-            const o = document.createElement('option'); o.value = igVal; o.textContent = `${igVal} (Joined)`; multiEl.appendChild(o);
+          if (window.IgMulti) {
+            IgMulti.set(multiId, igVal, true);
+          } else {
+            if (!Array.from(multiEl.options).some(o => o.value === igVal)) {
+              const o = document.createElement('option'); o.value = igVal; o.textContent = `${igVal} (Joined)`; multiEl.appendChild(o);
+            }
+            multiEl.value = igVal;
           }
-          multiEl.value = igVal;
         }
       });
     } else if (igList[0]) {
@@ -12947,13 +13090,13 @@ function openSheetLaunchModal() {
 }
 
 function copySheetLaunchTemplate() {
-  const header = ['Account', 'Campaign Name', 'State', 'Product', 'IG', 'Budget Mode', 'Budget', 'Bid Strategy', 'Bid / ROAS', 'Attribution', 'Partnership', 'Source', 'Root', 'Language', 'Ads', 'Start #', 'Status'].join('\t');
-  const row1 = ['MA1', 'MH | IG 16 | ABO 711 | Camp 1', 'Maharashtra', 'AT', 'IG 16', 'ABO', '500', 'Cost Cap', '140', '7-1-1', 'Auto', 'drive', 'SWAP', 'Hindi', '6', '1', 'ACTIVE'].join('\t');
-  const row2 = ['MA1', 'MH | IG 16 | ABO 711 | Camp 1', 'Maharashtra', 'AT', 'IG 16', 'ABO', '500', 'Cost Cap', '140', '7-1-1', 'Auto', 'drive', 'DR 1ST', 'Marathi', '6', '1', 'ACTIVE'].join('\t');
+  const header = ['Account', 'Campaign Name', 'State', 'Product', 'IG', 'Budget Mode', 'Budget', 'Bid Strategy', 'Bid / ROAS', 'Attribution', 'Partnership', 'Source', 'Root', 'Language', 'Ad #', 'Ads', 'Start #', 'Status'].join('\t');
+  const row1 = ['MA1', 'MH | IG 16 | ABO 711 | Camp 1', 'Maharashtra', 'AT', 'IG 16', 'ABO', '500', 'Cost Cap', '140', '7-1-1', 'Auto', 'drive', 'SWAP', 'Hindi', '1,2,4,7', '4', '1', 'ACTIVE'].join('\t');
+  const row2 = ['MA1', 'MH | IG 16 | ABO 711 | Camp 1', 'Maharashtra', 'AT', 'IG 16', 'ABO', '500', 'Cost Cap', '140', '7-1-1', 'Auto', 'drive', 'DR 1ST', 'Marathi', '', '6', '1', 'ACTIVE'].join('\t');
   const tpl = `${header}\n${row1}\n${row2}`;
   navigator.clipboard?.writeText(tpl).then(
-    () => showToast('Copied Google Sheet format (headers + 2 sample rows) — paste straight into A1 of your Google Sheet!', 'success'),
-    () => showToast('Use columns: Account, Campaign Name, State, Product, IG, Budget Mode, Budget, Bid Strategy, Bid / ROAS, Attribution, Partnership, Source, Root, Language, Ads, Start #, Status', 'info')
+    () => showToast('Copied Google Sheet format (with Ad # column after Root & Language) — paste into A1 of your Google Sheet!', 'success'),
+    () => showToast('Use columns: Account, Campaign Name, State, Product, IG, Budget Mode, Budget, Bid Strategy, Bid / ROAS, Attribution, Partnership, Source, Root, Language, Ad #, Ads, Start #, Status', 'info')
   );
 }
 
@@ -13010,7 +13153,12 @@ function renderSheetLaunchPreview() {
     const bidInfo = c.bidStrategy === 'ROAS'
       ? `ROAS ${c.minRoas || 0}x`
       : (c.bidStrategy === 'Highest Volume' ? 'Highest Volume' : `${c.bidStrategy} ₹${c.bid || 0}`);
-    const setsTxt = (c.adsets || []).map(a => `${a.offer}${a.lang ? `/${a.lang}` : ''} [${a.mediaSource}, ${a.adsCount}ads]`).join(' · ');
+    const setsTxt = (c.adsets || []).map(a => {
+      const nums = Array.isArray(a.driveAdNumbers) && a.driveAdNumbers.length
+        ? `#${a.driveAdNumbers.join(',')}`
+        : `${a.adsCount}ads (from #${a.driveStartNum || 1})`;
+      return `${a.offer}${a.lang ? `/${a.lang}` : ''} [${a.mediaSource}, ${nums}]`;
+    }).join(' · ');
     return `
     <tr class="hover:bg-slate-50/70">
       <td class="p-2.5"><input type="checkbox" ${c.selected ? 'checked' : ''} onchange="toggleSheetLaunchRow(${idx}, this.checked)" /></td>
@@ -13048,34 +13196,42 @@ async function commitSheetLaunch(mode = 'queue') {
   const selected = (STATE.sheetLaunchCampaigns || []).filter(c => c.selected);
   if (!selected.length) return showErrorBanner('Select at least one campaign from the Sheet preview.');
   const stOverride = document.getElementById('sheetLaunchStatusOverride')?.value || 'SHEET';
-  const itemsToStage = selected.map(c => ({
+  const baseTs = Date.now().toString(36);
+  const itemsToStage = selected.map((c, idx) => ({
     ...c,
-    uid: `q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    uid: `q_${baseTs}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
     selected: true,
     launchStatus: stOverride === 'SHEET' ? (c.launchStatus || 'ACTIVE') : stOverride
   }));
 
-  try {
-    let lastRes = null;
-    for (let i = itemsToStage.length - 1; i >= 0; i--) {
-      lastRes = await api('/api/queue/item', { method: 'POST', body: JSON.stringify({ item: itemsToStage[i] }) });
-    }
-    STATE.queue = (lastRes && lastRes.stagedQueue) || STATE.queue;
-    closeModal('modalSheetLaunch');
+  const btnId = mode === 'launch' ? 'btnSheetLaunchNow' : 'btnSheetStageQueue';
+  await withBusyAction('sheet_launch_commit', mode === 'launch' ? `Launching ${itemsToStage.length} Sheet Campaign(s)...` : `Adding ${itemsToStage.length} Sheet Campaign(s) to Queue...`, 'Staging campaigns and starting Meta launch pipeline...', btnId, async () => {
+    try {
+      let lastRes = null;
+      for (let i = itemsToStage.length - 1; i >= 0; i--) {
+        lastRes = await api('/api/queue/item', { method: 'POST', body: JSON.stringify({ item: itemsToStage[i] }) });
+      }
+      STATE.queue = (lastRes && lastRes.stagedQueue) || STATE.queue;
+      closeModal('modalSheetLaunch');
 
-    if (mode === 'launch') {
-      const newUids = new Set(itemsToStage.map(x => String(x.uid)));
-      (STATE.queue || []).forEach(q => { q.selected = newUids.has(String(q.uid)); });
-      renderQueue();
-      const chosenStatus = stOverride === 'SHEET' ? (itemsToStage[0].launchStatus || 'ACTIVE') : stOverride;
-      await api('/api/launch', {
-        method: 'POST',
-        body: JSON.stringify({ items: itemsToStage, launchStatus: chosenStatus })
-      });
-      showToast(`Launching ${itemsToStage.length} campaign(s) from Google Sheet!`, 'success');
-    } else {
-      renderQueue();
-      showToast(`Added ${itemsToStage.length} campaign(s) from Sheet to Staging Queue!`, 'success');
+      if (mode === 'launch') {
+        const newUids = new Set(itemsToStage.map(x => String(x.uid)));
+        (STATE.queue || []).forEach(q => { q.selected = newUids.has(String(q.uid)); });
+        renderQueue();
+        const chosenStatus = stOverride === 'SHEET' ? (itemsToStage[0].launchStatus || 'ACTIVE') : stOverride;
+        showLiveBanner(8, `Starting Sheet Launch for ${itemsToStage.length} campaign(s)...`);
+        await api('/api/launch', {
+          method: 'POST',
+          body: JSON.stringify({ items: itemsToStage, launchStatus: chosenStatus })
+        });
+        showToast(`Launching ${itemsToStage.length} campaign(s) from Google Sheet!`, 'success');
+      } else {
+        renderQueue();
+        showToast(`Added ${itemsToStage.length} campaign(s) from Sheet to Staging Queue!`, 'success');
+      }
+    } catch (e) {
+      hideLiveBanner();
+      showErrorBanner(e.message);
     }
-  } catch (e) { showErrorBanner(e.message); }
+  });
 }

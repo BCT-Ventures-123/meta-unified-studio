@@ -3071,7 +3071,7 @@
       <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
         <div>
           <h3 class="text-sm sm:text-base font-bold text-slate-900">📄 Launch Campaigns from Google Sheet or Pasted Table</h3>
-          <p class="text-[11px] text-slate-500">Paste a Google Sheet URL (shared as <strong>Anyone with link can view</strong>) or copy rows directly from Google Sheets/Excel. Rows with the same <strong>Account + Campaign Name</strong> group into one multi-adset campaign.</p>
+          <p class="text-[11px] text-slate-500">Paste a Google Sheet URL (shared as <strong>Anyone with link can view</strong>) or copy rows directly from Google Sheets/Excel. Put comma-separated ad numbers (e.g. <code>1,2,4,7</code>) in <strong>Ad #</strong> right after Root &amp; Language, or use <strong>Ads</strong> + <strong>Start #</strong>.</p>
         </div>
         <button onclick="closeModal('modalSheetLaunch')" class="p-1 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
       </div>
@@ -3090,7 +3090,7 @@
       <details class="rounded-xl border border-slate-200 bg-slate-50/60 p-2.5">
         <summary class="cursor-pointer font-bold text-slate-700 select-none">Or Paste Google Sheets / CSV Rows Directly (Optional — takes priority if filled)</summary>
         <div class="mt-2 space-y-2">
-          <textarea id="sheetLaunchPastedInput" rows="4" placeholder="Account&#9;Campaign Name&#9;State&#9;Product&#9;IG&#9;Budget Mode&#9;Budget&#9;Bid Strategy&#9;Bid / ROAS&#9;Attribution&#9;Partnership&#9;Source&#9;Root&#9;Language&#9;Ads&#9;Start #&#9;Status&#10;MA1&#9;MH | IG 16 | ABO 711 | Camp 1&#9;Maharashtra&#9;AT&#9;IG 16&#9;ABO&#9;500&#9;Cost Cap&#9;140&#9;7-1-1&#9;Auto&#9;drive&#9;SWAP&#9;Hindi&#9;6&#9;1&#9;ACTIVE" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-[11px] outline-none focus:border-[#1877F2]"></textarea>
+          <textarea id="sheetLaunchPastedInput" rows="4" placeholder="Account&#9;Campaign Name&#9;State&#9;Product&#9;IG&#9;Budget Mode&#9;Budget&#9;Bid Strategy&#9;Bid / ROAS&#9;Attribution&#9;Partnership&#9;Source&#9;Root&#9;Language&#9;Ad #&#9;Ads&#9;Start #&#9;Status&#10;MA1&#9;MH | IG 16 | ABO 711 | Camp 1&#9;Maharashtra&#9;AT&#9;IG 16&#9;ABO&#9;500&#9;Cost Cap&#9;140&#9;7-1-1&#9;Auto&#9;drive&#9;SWAP&#9;Hindi&#9;1,2,4,7&#9;4&#9;1&#9;ACTIVE" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-[11px] outline-none focus:border-[#1877F2]"></textarea>
         </div>
       </details>
 
@@ -3480,7 +3480,7 @@
 
       <div class="rounded-xl bg-slate-50 border border-slate-200 p-2.5 text-[11px] space-y-1">
         <div class="font-bold text-slate-700">Exact Column Pattern: <code class="font-mono text-indigo-700">Account | Target ID | Action | Budget | Bid / ROAS | Rename | IG | Include Location | Exclude Location | Age | Gender</code></div>
-        <div class="text-slate-500">Examples: Action = <code>PAUSED</code> or <code>ACTIVE</code> · Budget = <code>600</code>, <code>+20%</code>, <code>-40%</code> · Bid/ROAS = <code>130</code> or <code>1.5x</code> · Include Location = <code>Maharashtra</code> (or <code>+Gujarat</code> to add) · Exclude = <code>Hyderabad, Pune</code> (or <code>clear</code>) · IG = <code>IG9b</code> or <code>Broad</code> · Age = <code>25-55</code> · Gender = <code>Male</code>/<code>Female</code>/<code>All</code></div>
+        <div class="text-slate-500">Examples: Action = <code>PAUSED</code>, <code>ACTIVE</code>, or <code>LAUNCH</code> · Budget = <code>600</code>, <code>+20%</code>, <code>-40%</code> · Bid/ROAS = <code>130</code> or <code>1.5x</code> · Include Location = <code>Maharashtra</code> (or <code>+Gujarat</code> to add) · Exclude = <code>Hyderabad, Pune</code> (or <code>clear</code>) · IG = <code>IG9b</code> or <code>Broad</code> · Age = <code>25-55</code> · Gender = <code>Male</code>/<code>Female</code>/<code>All</code></div>
       </div>
 
       <div class="grid grid-cols-1 md:grid-cols-4 gap-2">
@@ -3541,6 +3541,7 @@
   <script src="/acct-multi.js"></script>
   <script src="/state-multi.js"></script>
   <script src="/loc-multi.js"></script>
+  <script src="/ig-multi.js"></script>
   <script src="/geo-picker.js"></script>
   <script src="/app.js"></script>
   <script src="/logs.js"></script>
