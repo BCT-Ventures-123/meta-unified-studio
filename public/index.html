@@ -3490,6 +3490,47 @@
 
       <textarea id="panelSheetPaste" rows="3" placeholder="OR paste rows directly from Google Sheets / Excel here (Tab or Comma separated)..." class="w-full rounded-xl border border-slate-300 px-3 py-2 text-[11px] font-mono"></textarea>
 
+      <!-- PICK ANY TARGET ID (CAMPAIGN, AD SET, AD) DIRECTLY INTO SHEET TABLE -->
+      <details id="panelSheetIdPickerDetails" class="rounded-xl border border-indigo-200 bg-indigo-50/40 p-2.5">
+        <summary class="cursor-pointer font-bold text-indigo-900 select-none flex flex-wrap items-center justify-between gap-2">
+          <span>🎯 Choose Target IDs (Campaigns, Ad Sets, Ads) — click to pick IDs without leaving modal</span>
+          <span id="panelSheetPickerBadge" class="text-[10px] font-semibold text-indigo-700 bg-white border border-indigo-200 rounded-full px-2 py-0.5">0 selected</span>
+        </summary>
+        <div class="mt-2.5 space-y-2">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <select id="panelSheetPickLevel" onchange="loadPanelSheetIdPicker(false)" class="rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-semibold">
+              <option value="campaigns">Campaigns</option>
+              <option value="adsets" selected>Ad Sets</option>
+              <option value="ads">Ads</option>
+            </select>
+            <select id="panelSheetPickAcct" onchange="renderPanelSheetIdPicker()" class="rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-semibold">
+              <option value="ALL">All Accounts</option>
+            </select>
+            <input id="panelSheetPickSearch" type="text" oninput="renderPanelSheetIdPicker()" placeholder="Search name or paste Camp/AdSet/Ad ID..." class="flex-1 min-w-[180px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5" />
+            <button type="button" id="btnPanelSheetFetchIds" onclick="loadPanelSheetIdPicker(true)" class="px-2.5 py-1.5 rounded-lg bg-indigo-600 text-white font-bold hover:bg-indigo-700">Fetch IDs</button>
+            <button type="button" onclick="addTickedPanelRowsToSheet()" id="btnPanelSheetUseTicked" class="px-2.5 py-1.5 rounded-lg bg-white border border-indigo-300 text-indigo-800 font-bold hover:bg-indigo-100">Load Ticked Panel Rows (0)</button>
+          </div>
+          <div id="panelSheetPickList" class="max-h-40 overflow-y-auto thin-scroll border border-slate-200 rounded-lg bg-white divide-y divide-slate-100 text-[11px]">
+            <div class="p-3 text-center text-slate-400">Click <strong>Fetch IDs</strong> (or paste numeric ID(s) in search &amp; click Fetch IDs) to list Campaigns, Ad Sets, or Ads.</div>
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-1.5">
+              <button type="button" onclick="toggleAllPanelSheetPickIds(true)" class="px-2 py-1 rounded bg-white border border-slate-300 font-semibold hover:bg-slate-100">Select All Visible</button>
+              <button type="button" onclick="toggleAllPanelSheetPickIds(false)" class="px-2 py-1 rounded bg-white border border-slate-300 font-semibold hover:bg-slate-100">Clear</button>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <span class="text-[11px] font-semibold text-slate-600">Default Action:</span>
+              <select id="panelSheetPickAction" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold">
+                <option value="PAUSED">PAUSED</option>
+                <option value="ACTIVE">ACTIVE</option>
+                <option value="">(Leave Action Blank)</option>
+              </select>
+              <button type="button" onclick="appendPickedIdsToSheetTable()" class="px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-bold hover:bg-emerald-700">➕ Add Selected IDs &amp; Preview</button>
+            </div>
+          </div>
+        </div>
+      </details>
+
       <div id="panelSheetPreviewWrap" class="flex-1 overflow-y-auto thin-scroll border border-slate-200 rounded-xl bg-slate-50/50">
         <p class="p-6 text-center text-slate-400">Paste a Google Sheet URL or rows above and click <strong>Preview Changes</strong> to inspect every row before applying to Meta.</p>
       </div>

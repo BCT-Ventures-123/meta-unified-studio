@@ -5191,7 +5191,166 @@ function openPanelSheetModal() {
   const urlEl = document.getElementById('panelSheetUrl');
   if (urlEl && !urlEl.value && savedUrl) urlEl.value = savedUrl;
   STATE.panelSheetPreviewRows = [];
+  STATE.panelSheetPickedIds = new Set();
+  const acctSel = document.getElementById('panelSheetPickAcct');
+  if (acctSel) {
+    acctSel.innerHTML = '<option value="ALL">All Accounts</option>'
+      + (STATE.accounts || []).map(a => `<option value="${esc(a.name)}">${esc(a.name)}</option>`).join('');
+  }
+  const lvlSel = document.getElementById('panelSheetPickLevel');
+  if (lvlSel && ['campaigns', 'adsets', 'ads'].includes(STATE.panelMode)) lvlSel.value = STATE.panelMode;
+  const ticked = typeof getTickedPanelRowsAll === 'function' ? getTickedPanelRowsAll() : [];
+  const tickedBtn = document.getElementById('btnPanelSheetUseTicked');
+  if (tickedBtn) tickedBtn.textContent = `Load Ticked Panel Rows (${ticked.length})`;
   document.getElementById('modalPanelSheet').classList.remove('hidden');
+  loadPanelSheetIdPicker(false);
+}
+
+function getPanelSheetPickerPool() {
+  const level = document.getElementById('panelSheetPickLevel')?.value || 'adsets';
+  const cached = (STATE.panelCache && Array.isArray(STATE.panelCache[level])) ? STATE.panelCache[level] : [];
+  const tree = typeof getAllExpandedTreeRows === 'function'
+    ? getAllExpandedTreeRows().filter(r => (r._panelLevel || '') === level)
+    : [];
+  const byId = new Map();
+  for (const r of [...cached, ...tree]) {
+    if (r && r.id && !byId.has(String(r.id))) byId.set(String(r.id), r);
+  }
+  return Array.from(byId.values());
+}
+
+function getFilteredPanelSheetPickerRows() {
+  const acct = document.getElementById('panelSheetPickAcct')?.value || 'ALL';
+  const q = String(document.getElementById('panelSheetPickSearch')?.value || '').trim().toLowerCase();
+  const terms = q ? q.split(',').map(s => s.trim()).filter(Boolean) : [];
+  return getPanelSheetPickerPool().filter(r => {
+    if (acct !== 'ALL' && r.account !== acct) return false;
+    if (!terms.length) return true;
+    const hay = `${r.account} ${r.name} ${r.id} ${r.campaignName || ''} ${r.adsetName || ''}`.toLowerCase();
+    return terms.some(t => hay.includes(t));
+  });
+}
+
+function renderPanelSheetIdPicker() {
+  const wrap = document.getElementById('panelSheetPickList');
+  const badge = document.getElementById('panelSheetPickerBadge');
+  const picked = STATE.panelSheetPickedIds || (STATE.panelSheetPickedIds = new Set());
+  if (badge) badge.textContent = `${picked.size} selected`;
+  if (!wrap) return;
+  const rows = getFilteredPanelSheetPickerRows();
+  const level = document.getElementById('panelSheetPickLevel')?.value || 'adsets';
+  if (!rows.length) {
+    wrap.innerHTML = `<div class="p-3 text-center text-slate-400">No ${esc(level)} cached yet for this filter — click <strong>Fetch IDs</strong> to load from Meta.</div>`;
+    return;
+  }
+  const lvlTag = level === 'campaigns' ? 'CAMP' : (level === 'ads' ? 'AD' : 'ADSET');
+  wrap.innerHTML = rows.slice(0, 200).map(r => {
+    const id = String(r.id);
+    const chk = picked.has(id) ? 'checked' : '';
+    const stCls = r.status === 'ACTIVE' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700';
+    return `<label class="flex items-center gap-2 px-2.5 py-1.5 hover:bg-slate-50 cursor-pointer">
+      <input type="checkbox" ${chk} onchange="togglePanelSheetPickId('${esc(id)}', this.checked)" class="rounded border-slate-300" />
+      <span class="px-1.5 py-0.5 rounded bg-slate-900 text-white text-[10px] font-bold shrink-0">${esc(r.account)}</span>
+      <span class="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-bold shrink-0">${lvlTag}</span>
+      <span class="px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 ${stCls}">${esc(r.status || r.effectiveStatus || '')}</span>
+      <span class="font-semibold text-slate-800 truncate flex-1" title="${esc(r.name)}">${esc(r.name)}</span>
+      <span class="font-mono text-[10px] text-slate-500 shrink-0">${esc(id)}</span>
+    </label>`;
+  }).join('') + (rows.length > 200 ? `<div class="p-2 text-center text-[10px] text-slate-400">Showing first 200 of ${rows.length} — narrow with Search above.</div>` : '');
+}
+
+function togglePanelSheetPickId(id, on) {
+  const picked = STATE.panelSheetPickedIds || (STATE.panelSheetPickedIds = new Set());
+  if (on) picked.add(String(id)); else picked.delete(String(id));
+  const badge = document.getElementById('panelSheetPickerBadge');
+  if (badge) badge.textContent = `${picked.size} selected`;
+}
+
+function toggleAllPanelSheetPickIds(checked) {
+  const picked = STATE.panelSheetPickedIds || (STATE.panelSheetPickedIds = new Set());
+  const vis = getFilteredPanelSheetPickerRows();
+  vis.forEach(r => {
+    if (checked) picked.add(String(r.id));
+    else picked.delete(String(r.id));
+  });
+  renderPanelSheetIdPicker();
+}
+
+async function loadPanelSheetIdPicker(fetchLive = true) {
+  if (!fetchLive) {
+    renderPanelSheetIdPicker();
+    return;
+  }
+  const level = document.getElementById('panelSheetPickLevel')?.value || 'adsets';
+  const acctVal = document.getElementById('panelSheetPickAcct')?.value || 'ALL';
+  const accounts = acctVal === 'ALL' ? ['ALL'] : [acctVal];
+  const q = String(document.getElementById('panelSheetPickSearch')?.value || '').trim();
+  const datePayload = typeof getPanelDatePayload === 'function' ? getPanelDatePayload() : { datePreset: 'today' };
+  const btn = document.getElementById('btnPanelSheetFetchIds');
+  if (btn) { btn.disabled = true; btn.textContent = 'Loading...'; }
+  try {
+    let res;
+    if (/\d{6,}/.test(q)) {
+      res = await api('/api/panel/lookup', { method: 'POST', body: JSON.stringify({ query: q, view: level, accounts, ...datePayload }) });
+    } else {
+      res = await api('/api/panel/data', { method: 'POST', body: JSON.stringify({ view: level, accounts, includePaused: true, ...datePayload }) });
+    }
+    const mapped = (res.rows || []).map(r => mapClientPanelRow(r, level));
+    STATE.panelCache = STATE.panelCache || {};
+    const prev = Array.isArray(STATE.panelCache[level]) ? STATE.panelCache[level] : [];
+    const merged = new Map(prev.map(r => [String(r.id), r]));
+    mapped.forEach(r => merged.set(String(r.id), r));
+    STATE.panelCache[level] = Array.from(merged.values());
+    renderPanelSheetIdPicker();
+    if (!mapped.length) showToast(`No ${level} found for this filter.`, 'warn');
+  } catch (e) {
+    showErrorBanner(e.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Fetch IDs'; }
+  }
+}
+
+function appendSheetPickerRowsToTextarea(rowsToAppend) {
+  const ta = document.getElementById('panelSheetPaste');
+  if (!ta) return;
+  const action = document.getElementById('panelSheetPickAction')?.value || '';
+  const curLines = String(ta.value || '').trim() ? String(ta.value).trim().split(/\r?\n/) : [];
+  if (!curLines.length) curLines.push(PANEL_SHEET_HEADERS.join('\t'));
+  const existingIds = new Set(curLines.map(l => (l.match(/\d{6,}/) || [])[0]).filter(Boolean));
+  let added = 0;
+  for (const r of rowsToAppend) {
+    const id = String(r.id || '').trim();
+    if (!id || existingIds.has(id)) continue;
+    existingIds.add(id);
+    curLines.push([r.account || '', id, action, '', '', '', '', '', '', '', ''].join('\t'));
+    added++;
+  }
+  ta.value = curLines.join('\n');
+  return added;
+}
+
+function appendPickedIdsToSheetTable() {
+  const picked = STATE.panelSheetPickedIds || new Set();
+  if (!picked.size) return showErrorBanner('Tick at least one Campaign, Ad Set, or Ad ID first.');
+  const allPools = ['campaigns', 'adsets', 'ads'].flatMap(lvl => (STATE.panelCache && Array.isArray(STATE.panelCache[lvl])) ? STATE.panelCache[lvl] : []);
+  const tree = typeof getAllExpandedTreeRows === 'function' ? getAllExpandedTreeRows() : [];
+  const byId = new Map([...allPools, ...tree].filter(r => r && r.id).map(r => [String(r.id), r]));
+  const chosen = Array.from(picked).map(id => byId.get(String(id))).filter(Boolean);
+  const added = appendSheetPickerRowsToTextarea(chosen);
+  STATE.panelSheetPickedIds.clear();
+  renderPanelSheetIdPicker();
+  if (added) {
+    previewPanelSheet();
+  } else {
+    showToast('Selected ID(s) are already in the sheet box.', 'info');
+  }
+}
+
+function addTickedPanelRowsToSheet() {
+  const ticked = typeof getTickedPanelRowsAll === 'function' ? getTickedPanelRowsAll() : [];
+  if (!ticked.length) return showErrorBanner('Tick one or more rows in Panel Control first, or use "Fetch IDs" here.');
+  appendSheetPickerRowsToTextarea(ticked);
+  previewPanelSheet();
 }
 
 function copyPanelSheetPattern() {
