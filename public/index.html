@@ -2948,12 +2948,12 @@
         <div id="topDeployLimitWrap">
           <label class="block font-semibold mb-1">Ads Count Mode</label>
           <select id="topDeployLimitMode" onchange="renderTopDeployTargetOptions()" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-semibold">
+            <option value="cap_total" selected>Match Total Active Ads (Cap)</option>
             <option value="max_push">Max Ads to Push</option>
-            <option value="cap_total">Cap Total Active Ads</option>
           </select>
         </div>
         <div>
-          <label id="topDeployMaxAdsLabel" class="block font-semibold mb-1">Max Ads to Push</label>
+          <label id="topDeployMaxAdsLabel" class="block font-semibold mb-1">Target Active Ads (Cap)</label>
           <input id="topDeployMaxAds" type="number" value="6" min="1" max="50" oninput="renderTopDeployTargetOptions()" class="w-full rounded-lg border border-slate-300 px-2 py-1.5 font-bold" />
         </div>
       </div>
