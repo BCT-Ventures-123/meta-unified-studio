@@ -216,6 +216,12 @@ const {
   pauseTrimmedAds,
   logCleanupDryRun
 } = require('./lib/cleanup_tools');
+const {
+  parseTabularText,
+  matchOfferFolderName,
+  readLaunchSheetRows,
+  parseLaunchSheetRows
+} = require('./lib/sheet_launch');
 
 const PORT = process.env.PORT || 3000;
 const HOST = process.env.HOST || undefined;
@@ -322,47 +328,6 @@ function normalizeBaseGroupAdSet(raw = {}, fallbackProd = 'AT') {
     customName: String(raw.customName || raw.asName || '').trim(),
     topAdIds: Array.isArray(raw.topAdIds) ? raw.topAdIds.map(String) : []
   };
-}
-
-function parseTabularText(rawText) {
-  const text = String(rawText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
-  if (!text) return [];
-  const lines = text.split('\n').filter(l => l.trim());
-  const first = lines[0] || '';
-  const delim = (first.split('\t').length > first.split(',').length) ? '\t' : ',';
-  const parseLine = (line) => {
-    if (delim === '\t') return line.split('\t').map(c => c.trim());
-    const out = [];
-    let cur = '';
-    let inQ = false;
-    for (let i = 0; i < line.length; i++) {
-      const ch = line[i];
-      if (ch === '"') {
-        if (inQ && line[i + 1] === '"') { cur += '"'; i++; }
-        else inQ = !inQ;
-      } else if (ch === ',' && !inQ) {
-        out.push(cur.trim());
-        cur = '';
-      } else {
-        cur += ch;
-      }
-    }
-    out.push(cur.trim());
-    return out;
-  };
-  return lines.map(parseLine).filter(r => r.some(c => c !== ''));
-}
-
-function matchOfferFolderName(rawOffer, knownOffers = []) {
-  const want = String(rawOffer || '').trim();
-  if (!want) return '';
-  if (!Array.isArray(knownOffers) || !knownOffers.length) return want;
-  const clean = s => String(s || '').toLowerCase().replace(/^(at|mt)[_\s-]+/i, '').replace(/[^a-z0-9]/g, '');
-  const exact = knownOffers.find(o => o.toLowerCase() === want.toLowerCase());
-  if (exact) return exact;
-  const wc = clean(want);
-  const fuzzy = knownOffers.find(o => clean(o) === wc) || knownOffers.find(o => wc && (clean(o).includes(wc) || wc.includes(clean(o))));
-  return fuzzy || want;
 }
 
 function rowsToBaseGroups(rows, { defaultState = '', defaultProduct = 'AT', defaultGroupName = '', sheetTabTitle = '', offersByProduct = {} } = {}) {
@@ -720,7 +685,7 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
     const existingCp = (storedItem && storedItem.launchCheckpoint && storedItem.launchCheckpoint.campaignId && !storedItem.launchCheckpoint.completed)
       ? storedItem.launchCheckpoint
       : null;
-    const effLaunchStatus = (existingCp && existingCp.launchStatus) ? existingCp.launchStatus : launchStatus;
+    const effLaunchStatus = (existingCp && existingCp.launchStatus) ? existingCp.launchStatus : (storedItem.launchStatus || launchStatus);
 
     const campSpec = {
       accountName: acctName,
@@ -2541,6 +2506,34 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const resData = await handleValidateQueue(body.items || [], session);
       return sendJson(res, 200, resData);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/launch/sheet-preview') {
+      const body = await readJsonBody(req);
+      const { rows, sheetTitle } = await readLaunchSheetRows({
+        sheetUrl: body.sheetUrl || '',
+        pastedText: body.pastedText || '',
+        runGsheetsCli
+      });
+      const [atOffers, mtOffers] = await Promise.all([
+        getRootsForProduct('AT', true).catch(() => []),
+        getRootsForProduct('MT', true).catch(() => [])
+      ]);
+      const parsed = parseLaunchSheetRows(rows, {
+        store: loadStore(),
+        offersByProduct: { AT: atOffers, MT: mtOffers },
+        queryCachedTopAds
+      });
+      return sendJson(res, 200, {
+        ok: true,
+        sheetTitle,
+        totalRows: parsed.totalRows,
+        totalCampaigns: parsed.campaigns.length,
+        totalAdSets: parsed.campaigns.reduce((s, c) => s + (c.adsets ? c.adsets.length : 0), 0),
+        campaigns: parsed.campaigns,
+        rowErrors: parsed.rowErrors,
+        warnings: parsed.warnings
+      });
     }
 
     if (req.method === 'POST' && pathname === '/api/launch') {

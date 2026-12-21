@@ -12938,3 +12938,144 @@ function renderQueueListModalBody() {
   }
   body.innerHTML = blocks.join('');
 }
+
+// ── LAUNCH CAMPAIGNS FROM GOOGLE SHEET / CSV ──────────────────────────────────
+function openSheetLaunchModal() {
+  STATE.sheetLaunchCampaigns = STATE.sheetLaunchCampaigns || [];
+  document.getElementById('modalSheetLaunch')?.classList.remove('hidden');
+  renderSheetLaunchPreview();
+}
+
+function copySheetLaunchTemplate() {
+  const header = ['Account', 'Campaign Name', 'State', 'Product', 'IG', 'Budget Mode', 'Budget', 'Bid Strategy', 'Bid / ROAS', 'Attribution', 'Partnership', 'Source', 'Root', 'Language', 'Ads', 'Start #', 'Status'].join('\t');
+  const row1 = ['MA1', 'MH | IG 16 | ABO 711 | Camp 1', 'Maharashtra', 'AT', 'IG 16', 'ABO', '500', 'Cost Cap', '140', '7-1-1', 'Auto', 'drive', 'SWAP', 'Hindi', '6', '1', 'ACTIVE'].join('\t');
+  const row2 = ['MA1', 'MH | IG 16 | ABO 711 | Camp 1', 'Maharashtra', 'AT', 'IG 16', 'ABO', '500', 'Cost Cap', '140', '7-1-1', 'Auto', 'drive', 'DR 1ST', 'Marathi', '6', '1', 'ACTIVE'].join('\t');
+  const tpl = `${header}\n${row1}\n${row2}`;
+  navigator.clipboard?.writeText(tpl).then(
+    () => showToast('Copied Google Sheet format (headers + 2 sample rows) — paste straight into A1 of your Google Sheet!', 'success'),
+    () => showToast('Use columns: Account, Campaign Name, State, Product, IG, Budget Mode, Budget, Bid Strategy, Bid / ROAS, Attribution, Partnership, Source, Root, Language, Ads, Start #, Status', 'info')
+  );
+}
+
+async function previewSheetLaunchRows() {
+  const sheetUrl = document.getElementById('sheetLaunchUrlInput')?.value.trim() || '';
+  const pastedText = document.getElementById('sheetLaunchPastedInput')?.value.trim() || '';
+  if (!sheetUrl && !pastedText) return showErrorBanner('Paste a Google Sheet URL or spreadsheet rows first.');
+  await withBusyAction('sheet_launch_preview', 'Reading Launch Sheet...', 'Parsing campaigns, ad sets, roots, and Drive/Top Ads settings.', 'btnSheetLaunchPreview', async () => {
+    try {
+      const res = await api('/api/launch/sheet-preview', {
+        method: 'POST',
+        body: JSON.stringify({ sheetUrl, pastedText })
+      });
+      STATE.sheetLaunchCampaigns = (res.campaigns || []).map(c => ({ ...c, selected: true }));
+      const alertsEl = document.getElementById('sheetLaunchAlerts');
+      if (alertsEl) {
+        const lines = [
+          ...(res.rowErrors || []).map(e => `<div class="text-rose-700 font-semibold">❌ ${esc(e)}</div>`),
+          ...(res.warnings || []).map(w => `<div class="text-amber-800 font-semibold">⚠️ ${esc(w)}</div>`)
+        ];
+        if (lines.length) {
+          alertsEl.innerHTML = lines.join('');
+          alertsEl.className = `rounded-xl border p-3 text-[11px] space-y-1 ${(res.rowErrors || []).length ? 'border-rose-200 bg-rose-50/70' : 'border-amber-200 bg-amber-50/70'}`;
+          alertsEl.classList.remove('hidden');
+        } else {
+          alertsEl.classList.add('hidden');
+        }
+      }
+      renderSheetLaunchPreview();
+      showToast(`Parsed ${res.totalCampaigns || 0} campaign(s) & ${res.totalAdSets || 0} ad set(s) from "${res.sheetTitle || 'Sheet'}".`, res.totalCampaigns ? 'success' : 'warn');
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+
+function renderSheetLaunchPreview() {
+  const list = STATE.sheetLaunchCampaigns || [];
+  const body = document.getElementById('sheetLaunchPreviewBody');
+  const pill = document.getElementById('sheetLaunchSummaryPill');
+  const selEl = document.getElementById('sheetLaunchSelCount');
+  const master = document.getElementById('sheetLaunchMasterChk');
+  const selCount = list.filter(c => c.selected).length;
+  const totalSets = list.reduce((s, c) => s + ((c.adsets && c.adsets.length) || 0), 0);
+  if (pill) pill.textContent = list.length ? `${list.length} Campaign(s) · ${totalSets} Ad Set(s)` : 'Paste a Google Sheet URL or rows and click Preview Sheet';
+  if (selEl) selEl.textContent = `${selCount} of ${list.length} campaign(s) selected`;
+  if (master) master.checked = list.length > 0 && selCount === list.length;
+  if (!body) return;
+  if (!list.length) {
+    body.innerHTML = '<tr><td colspan="7" class="p-6 text-center text-slate-400">No valid campaigns loaded yet.</td></tr>';
+    return;
+  }
+  const stOverride = document.getElementById('sheetLaunchStatusOverride')?.value || 'SHEET';
+  body.innerHTML = list.map((c, idx) => {
+    const effStatus = stOverride === 'SHEET' ? (c.launchStatus || 'ACTIVE') : stOverride;
+    const bidInfo = c.bidStrategy === 'ROAS'
+      ? `ROAS ${c.minRoas || 0}x`
+      : (c.bidStrategy === 'Highest Volume' ? 'Highest Volume' : `${c.bidStrategy} ₹${c.bid || 0}`);
+    const setsTxt = (c.adsets || []).map(a => `${a.offer}${a.lang ? `/${a.lang}` : ''} [${a.mediaSource}, ${a.adsCount}ads]`).join(' · ');
+    return `
+    <tr class="hover:bg-slate-50/70">
+      <td class="p-2.5"><input type="checkbox" ${c.selected ? 'checked' : ''} onchange="toggleSheetLaunchRow(${idx}, this.checked)" /></td>
+      <td class="p-2.5 font-bold text-slate-900">${esc(c.accountName)}</td>
+      <td class="p-2.5 font-bold text-slate-900 max-w-[220px] truncate" title="${esc(c.campName)}">${esc(c.campName)}</td>
+      <td class="p-2.5">
+        <div class="font-semibold text-indigo-700">${esc(locNameLabel(c.state))}${c.excludeState ? ` <span class="text-rose-600">(excl ${esc(c.excludeState)})</span>` : ''}</div>
+        <div class="text-[11px] text-slate-500">${esc(c.ig)}</div>
+      </td>
+      <td class="p-2.5 whitespace-nowrap">
+        <div class="font-semibold text-slate-800">${esc(c.budgetMode)} ₹${c.budget} · ${esc(bidInfo)}</div>
+        <div class="text-[11px] text-slate-500">${esc(c.attribution)} · Partner ${esc(c.partnership)}</div>
+      </td>
+      <td class="p-2.5 max-w-[260px]">
+        <span class="font-bold text-slate-700">${(c.adsets || []).length} set(s):</span>
+        <span class="text-[11px] text-slate-600">${esc(setsTxt)}</span>
+      </td>
+      <td class="p-2.5"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${effStatus === 'ACTIVE' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">${esc(effStatus)}</span></td>
+    </tr>`;
+  }).join('');
+}
+
+function toggleSheetLaunchRow(idx, checked) {
+  const c = (STATE.sheetLaunchCampaigns || [])[idx];
+  if (c) c.selected = !!checked;
+  renderSheetLaunchPreview();
+}
+
+function toggleAllSheetLaunchRows(checked) {
+  (STATE.sheetLaunchCampaigns || []).forEach(c => { c.selected = !!checked; });
+  renderSheetLaunchPreview();
+}
+
+async function commitSheetLaunch(mode = 'queue') {
+  const selected = (STATE.sheetLaunchCampaigns || []).filter(c => c.selected);
+  if (!selected.length) return showErrorBanner('Select at least one campaign from the Sheet preview.');
+  const stOverride = document.getElementById('sheetLaunchStatusOverride')?.value || 'SHEET';
+  const itemsToStage = selected.map(c => ({
+    ...c,
+    uid: `q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    selected: true,
+    launchStatus: stOverride === 'SHEET' ? (c.launchStatus || 'ACTIVE') : stOverride
+  }));
+
+  try {
+    let lastRes = null;
+    for (let i = itemsToStage.length - 1; i >= 0; i--) {
+      lastRes = await api('/api/queue/item', { method: 'POST', body: JSON.stringify({ item: itemsToStage[i] }) });
+    }
+    STATE.queue = (lastRes && lastRes.stagedQueue) || STATE.queue;
+    closeModal('modalSheetLaunch');
+
+    if (mode === 'launch') {
+      const newUids = new Set(itemsToStage.map(x => String(x.uid)));
+      (STATE.queue || []).forEach(q => { q.selected = newUids.has(String(q.uid)); });
+      renderQueue();
+      const chosenStatus = stOverride === 'SHEET' ? (itemsToStage[0].launchStatus || 'ACTIVE') : stOverride;
+      await api('/api/launch', {
+        method: 'POST',
+        body: JSON.stringify({ items: itemsToStage, launchStatus: chosenStatus })
+      });
+      showToast(`Launching ${itemsToStage.length} campaign(s) from Google Sheet!`, 'success');
+    } else {
+      renderQueue();
+      showToast(`Added ${itemsToStage.length} campaign(s) from Sheet to Staging Queue!`, 'success');
+    }
+  } catch (e) { showErrorBanner(e.message); }
+}

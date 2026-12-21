@@ -351,6 +351,9 @@
             </div>
           </div>
           <div id="launchCampTopActions" class="flex items-center gap-2 flex-wrap">
+            <button onclick="openSheetLaunchModal()" id="btnOpenSheetLaunch" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 transition shadow-sm" title="Create &amp; launch campaigns directly from a Google Sheet or pasted table">
+              <span>📄 Launch from Sheet</span>
+            </button>
             <button onclick="handleValidateAll()" id="btnValidate" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white text-slate-700 border border-slate-300 hover:bg-slate-50 transition shadow-sm">
               <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-600"></i>
               <span>Validate Selected</span>
@@ -3058,6 +3061,75 @@
       <div class="flex justify-end gap-2 pt-2">
         <button onclick="closeModal('modalPanelDuplicate')" class="px-4 py-2 rounded-xl font-semibold bg-slate-100">Cancel</button>
         <button onclick="confirmPanelDuplicateCampaign()" id="btnConfirmPanelDup" class="px-4 py-2 rounded-xl font-semibold bg-[#1877F2] text-white hover:bg-[#1565D8]">Duplicate Campaign(s)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- LAUNCH CAMPAIGNS FROM GOOGLE SHEET / CSV MODAL -->
+  <div id="modalSheetLaunch" class="hidden fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+    <div class="w-full max-w-5xl max-h-[94vh] overflow-y-auto thin-scroll bg-white rounded-2xl shadow-2xl border border-slate-200 p-5 space-y-3 text-xs">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
+        <div>
+          <h3 class="text-sm sm:text-base font-bold text-slate-900">📄 Launch Campaigns from Google Sheet or Pasted Table</h3>
+          <p class="text-[11px] text-slate-500">Paste a Google Sheet URL (shared as <strong>Anyone with link can view</strong>) or copy rows directly from Google Sheets/Excel. Rows with the same <strong>Account + Campaign Name</strong> group into one multi-adset campaign.</p>
+        </div>
+        <button onclick="closeModal('modalSheetLaunch')" class="p-1 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <input id="sheetLaunchUrlInput" type="text" placeholder="Paste Google Sheet URL (https://docs.google.com/spreadsheets/d/...) or Spreadsheet ID..." class="flex-1 min-w-[240px] rounded-xl border border-slate-300 px-3 py-2 font-mono outline-none focus:border-[#1877F2]" />
+        <select id="sheetLaunchStatusOverride" onchange="renderSheetLaunchPreview()" class="rounded-xl border border-slate-300 bg-white px-2.5 py-2 font-semibold" title="Override status from sheet or follow each row">
+          <option value="SHEET">Status: Follow Sheet Row</option>
+          <option value="ACTIVE">Force All ACTIVE</option>
+          <option value="PAUSED">Force All PAUSED</option>
+        </select>
+        <button type="button" onclick="copySheetLaunchTemplate()" class="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold" title="Copy exact column headers + sample rows for Google Sheets">📋 Copy Sheet Format</button>
+        <button type="button" onclick="previewSheetLaunchRows()" id="btnSheetLaunchPreview" class="px-4 py-2 rounded-xl bg-[#1877F2] hover:bg-[#1565D8] text-white font-bold">Preview Sheet</button>
+      </div>
+
+      <details class="rounded-xl border border-slate-200 bg-slate-50/60 p-2.5">
+        <summary class="cursor-pointer font-bold text-slate-700 select-none">Or Paste Google Sheets / CSV Rows Directly (Optional — takes priority if filled)</summary>
+        <div class="mt-2 space-y-2">
+          <textarea id="sheetLaunchPastedInput" rows="4" placeholder="Account&#9;Campaign Name&#9;State&#9;Product&#9;IG&#9;Budget Mode&#9;Budget&#9;Bid Strategy&#9;Bid / ROAS&#9;Attribution&#9;Partnership&#9;Source&#9;Root&#9;Language&#9;Ads&#9;Start #&#9;Status&#10;MA1&#9;MH | IG 16 | ABO 711 | Camp 1&#9;Maharashtra&#9;AT&#9;IG 16&#9;ABO&#9;500&#9;Cost Cap&#9;140&#9;7-1-1&#9;Auto&#9;drive&#9;SWAP&#9;Hindi&#9;6&#9;1&#9;ACTIVE" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-[11px] outline-none focus:border-[#1877F2]"></textarea>
+        </div>
+      </details>
+
+      <div id="sheetLaunchAlerts" class="hidden rounded-xl border p-3 text-[11px] space-y-1"></div>
+
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span id="sheetLaunchSummaryPill" class="px-3 py-1 rounded-full bg-slate-100 font-semibold text-slate-600">Paste a Google Sheet URL or rows and click Preview Sheet</span>
+        <div class="flex items-center gap-2">
+          <button type="button" onclick="toggleAllSheetLaunchRows(true)" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Select All</button>
+          <button type="button" onclick="toggleAllSheetLaunchRows(false)" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Clear</button>
+        </div>
+      </div>
+
+      <div class="overflow-x-auto border border-slate-200 rounded-xl max-h-72 overflow-y-auto thin-scroll">
+        <table class="w-full text-left text-xs">
+          <thead class="bg-slate-50 text-slate-600 border-b border-slate-200 sticky top-0">
+            <tr>
+              <th class="p-2.5 w-8"><input type="checkbox" id="sheetLaunchMasterChk" onchange="toggleAllSheetLaunchRows(this.checked)" /></th>
+              <th class="p-2.5 font-semibold">Account</th>
+              <th class="p-2.5 font-semibold">Campaign Name</th>
+              <th class="p-2.5 font-semibold">State / IG</th>
+              <th class="p-2.5 font-semibold">Budget · Bid · Attr · Partner</th>
+              <th class="p-2.5 font-semibold">Ad Sets (Root / Lang / Src / Ads)</th>
+              <th class="p-2.5 font-semibold">Status</th>
+            </tr>
+          </thead>
+          <tbody id="sheetLaunchPreviewBody" class="divide-y divide-slate-100">
+            <tr><td colspan="7" class="p-6 text-center text-slate-400">No sheet loaded yet. Click <strong>📋 Copy Sheet Format</strong> to copy the headers for your Google Sheet, then click <strong>Preview Sheet</strong>.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+        <span id="sheetLaunchSelCount" class="text-[11px] font-semibold text-slate-600">0 campaign(s) selected</span>
+        <div class="flex items-center gap-2">
+          <button type="button" onclick="closeModal('modalSheetLaunch')" class="px-4 py-2 rounded-xl font-semibold bg-slate-100">Cancel</button>
+          <button type="button" onclick="commitSheetLaunch('queue')" id="btnSheetStageQueue" class="px-4 py-2 rounded-xl font-semibold bg-indigo-600 hover:bg-indigo-700 text-white">Add Selected to Queue</button>
+          <button type="button" onclick="commitSheetLaunch('launch')" id="btnSheetLaunchNow" class="px-4 py-2 rounded-xl font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm">⚡ Launch Selected Now</button>
+        </div>
       </div>
     </div>
   </div>
