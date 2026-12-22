@@ -2609,7 +2609,8 @@ const server = http.createServer(async (req, res) => {
       const parseOpts = {
         store: loadStore(),
         offersByProduct: { AT: atOffers, MT: mtOffers },
-        queryCachedTopAds
+        queryCachedTopAds,
+        mode: body.mode || 'campaign'
       };
       const parsed = Array.isArray(workbookSheets)
         ? parseLaunchWorkbookAllTabs(workbookSheets, parseOpts)
@@ -2643,6 +2644,7 @@ const server = http.createServer(async (req, res) => {
         launchStatus: body.launchStatus || 'ACTIVE',
         userName: session.displayName,
         jobId: job.jobId,
+        existingOnly: !!body.existingOnly,
         onLog: (msg, type = 'info') => broadcast('log', { jobId: job.jobId, owner: session.username, type, msg })
       })
         .then(resData => broadcast('sheet_sync_done', { ...resData, jobId: job.jobId, owner: session.username }))

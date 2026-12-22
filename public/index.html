@@ -396,8 +396,11 @@
             </div>
           </div>
           <div id="launchCampTopActions" class="flex items-center gap-2 flex-wrap">
-            <button onclick="openSheetLaunchModal()" id="btnOpenSheetLaunch" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 transition shadow-sm" title="Create &amp; launch campaigns directly from a Google Sheet or pasted table">
-              <span>📄 Launch from Sheet</span>
+            <button onclick="openSheetLaunchModal('campaign')" id="btnOpenSheetLaunch" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 transition shadow-sm" title="Create &amp; launch NEW campaigns from an Excel or Google Sheet">
+              <span>🚀 Launch New Camps (Sheet)</span>
+            </button>
+            <button onclick="openSheetLaunchModal('adset')" id="btnOpenSheetAdsetLaunchFromCamp" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 transition shadow-sm" title="Launch NEW Ad Sets into EXISTING campaigns (auto-copies IG, Geo &amp; Attribution from live/paused ad sets when blank; uses Sheet Budget &amp; Bid)">
+              <span>➕ Ad Sets in Existing Camp (Sheet)</span>
             </button>
             <button onclick="handleValidateAll()" id="btnValidate" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white text-slate-700 border border-slate-300 hover:bg-slate-50 transition shadow-sm">
               <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-600"></i>
@@ -409,6 +412,9 @@
             </button>
           </div>
           <div id="launchAdsetTopActions" class="hidden flex items-center gap-2 flex-wrap">
+            <button onclick="openSheetLaunchModal('adset')" id="btnOpenSheetAdsetLaunch" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 transition shadow-sm" title="Launch NEW Ad Sets into EXISTING campaigns from Excel or Google Sheet (copies IG/Geo/Attribution from live/paused ad sets if blank; uses Sheet Budget &amp; Bid)">
+              <span>➕ Launch Ad Sets from Sheet</span>
+            </button>
             <button onclick="loadExistingCampaignsForAdsetLaunch()" id="btnAslLoadCamps" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 transition shadow-sm">
               <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
               <span>Load Existing Campaigns</span>
@@ -1144,7 +1150,7 @@
             <button onclick="applyPanelQuickStatus('ACTIVE')" class="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 font-semibold hover:bg-slate-200">Set ACTIVE</button>
             <button onclick="applyPanelQuickStatus('PAUSED')" class="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 font-semibold hover:bg-rose-100">Set PAUSED</button>
             <button onclick="openPanelTargetingModalForTicked()" class="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 font-bold hover:bg-indigo-100" title="Edit Location (Include & Exclude), Age, Gender, or IG Group across ticked Campaigns, Ad Sets, or Ads">🎯 Edit Targeting (Ticked)</button>
-            <button onclick="openPanelSheetModal()" class="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold hover:bg-emerald-100" title="Run Bulk Pause, Budget, Bid/ROAS, IG, Location, Age, Gender updates from a Google Sheet or pasted table">📄 Sheet Bulk Actions</button>
+            <button onclick="openPanelSheetModal()" class="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold hover:bg-emerald-100" title="Edit or Pause EXISTING Campaigns, Ad Sets, or Ads from a Google Sheet / Excel (NOT for launching new ad sets)">✏️ Sheet Bulk Edits / Pause</button>
             <span id="panelMetaSummary" class="ml-auto text-xs font-medium text-slate-500">Click "Load Live" to fetch campaigns</span>
           </div>
         </div>
@@ -3214,10 +3220,13 @@
     <div class="w-full max-w-5xl max-h-[94vh] overflow-y-auto thin-scroll bg-white rounded-2xl shadow-2xl border border-slate-200 p-5 space-y-3 text-xs">
       <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
         <div>
-          <h3 class="text-sm sm:text-base font-bold text-slate-900">📄 Launch Campaigns from Excel / Google Sheet</h3>
-          <p class="text-[11px] text-slate-500">Upload an <strong>Excel (<code>.xlsx</code>, <code>.xls</code>, <code>.csv</code>)</strong> file from your computer, paste a Google Sheet URL (<strong>Anyone with link can view</strong>), or paste rows. Supports short codes (<code>MA1–MA4, FA1–FA5</code>) AND Meta account names (<code>Jadoo Diet</code>, <code>DBC 2</code>, <code>Dr.Bimal's</code>, etc.).</p>
+          <h3 id="sheetLaunchModalTitle" class="text-sm sm:text-base font-bold text-slate-900">🚀 Launch New Campaigns from Excel / Google Sheet</h3>
+          <p id="sheetLaunchModalSubtitle" class="text-[11px] text-slate-500">Upload an <strong>Excel (<code>.xlsx</code>, <code>.xls</code>, <code>.csv</code>)</strong> file from your computer, paste a Google Sheet URL (<strong>Anyone with link can view</strong>), or paste rows. Supports short codes (<code>MA1–MA4, FA1–FA5</code>) AND Meta account names (<code>Jadoo Diet</code>, <code>DBC 2</code>, <code>Dr.Bimal's</code>, etc.).</p>
         </div>
         <button onclick="closeModal('modalSheetLaunch')" class="p-1 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+      <div id="sheetLaunchAdsetPatternBanner" class="hidden rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] text-amber-950">
+        <strong>➕ Existing Campaign Ad Set Mode:</strong> Required: <code>Account</code>, <code>Campaign ID</code> (or <code>Campaign Name</code>), <code>Budget</code>, <code>Bid Strategy</code>, <code>Bid / ROAS</code>, <code>Root</code>, <code>Language</code>, <code>Ad #</code> / <code>Ads</code>. Optional: <code>IG</code>, <code>State</code>, <code>Attribution</code>, <code>Placements</code> — <strong>if left blank, copies IG/Geo/Placements/Attribution from live (ACTIVE) ad sets first, or PAUSED ad sets if none are live</strong> (always uses Sheet Budget &amp; Bid).
       </div>
 
       <div class="flex flex-wrap items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50/50 p-2">
@@ -3236,7 +3245,7 @@
           <option value="PAUSED">Force All PAUSED</option>
         </select>
         <input id="sheetLaunchScheduleTime" type="text" oninput="renderSheetLaunchPreview()" placeholder="⏰ Timer 24h (e.g. 14:30)" class="w-40 rounded-xl border border-slate-300 bg-white px-2.5 py-2 font-mono font-semibold outline-none focus:border-[#1877F2]" title="Optional 24-hour IST timer override for all selected campaigns (when saving to Draft/Queue)" />
-        <button type="button" onclick="copySheetLaunchTemplate()" class="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold" title="Copy exact column headers + sample rows for Google Sheets">📋 Copy Sheet Format</button>
+        <button type="button" id="btnCopySheetLaunchTpl" onclick="copySheetLaunchTemplate()" class="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold" title="Copy exact column headers + sample rows for Google Sheets">📋 Copy Sheet Format</button>
         <button type="button" onclick="previewSheetLaunchRows()" id="btnSheetLaunchPreview" class="px-4 py-2 rounded-xl bg-[#1877F2] hover:bg-[#1565D8] text-white font-bold">Preview Sheet</button>
       </div>
 
@@ -3280,6 +3289,7 @@
         <span id="sheetLaunchSelCount" class="text-[11px] font-semibold text-slate-600">0 campaign(s) selected</span>
         <div class="flex items-center gap-2">
           <button type="button" onclick="closeModal('modalSheetLaunch')" class="px-4 py-2 rounded-xl font-semibold bg-slate-100">Cancel</button>
+          <button type="button" onclick="commitSheetLaunch('adset_existing')" id="btnSheetAdsetLaunchNow" class="hidden px-4 py-2 rounded-xl font-bold bg-amber-600 hover:bg-amber-700 text-white shadow-sm" title="Launch new Ad Sets into the specified Existing Campaign IDs/Names (copies IG/Geo/Attribution from live or paused ad set when blank; uses Sheet Budget &amp; Bid)">➕ Launch Ad Sets into Existing Campaigns</button>
           <button type="button" onclick="commitSheetLaunch('sync')" id="btnSheetSyncExisting" class="px-4 py-2 rounded-xl font-bold bg-amber-600 hover:bg-amber-700 text-white shadow-sm" title="Check live Meta without duplicating existing campaigns: add missing ad sets, push missing Ad # / Top Ads, and pause extras above target (6)">🔧 Sync / Fix Existing (Keep 6)</button>
           <button type="button" onclick="commitSheetLaunch('queue')" id="btnSheetStageQueue" class="px-4 py-2 rounded-xl font-semibold bg-indigo-600 hover:bg-indigo-700 text-white">Add Selected to Queue</button>
           <button type="button" onclick="commitSheetLaunch('launch')" id="btnSheetLaunchNow" class="px-4 py-2 rounded-xl font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm">⚡ Launch Selected Now</button>
@@ -3622,8 +3632,8 @@
     <div class="w-full max-w-5xl bg-white rounded-2xl shadow-2xl border border-slate-200 p-5 space-y-3 text-xs max-h-[90vh] flex flex-col">
       <div class="flex flex-wrap items-start justify-between gap-2 border-b border-slate-200 pb-3">
         <div>
-          <h3 class="text-sm sm:text-base font-bold text-slate-900">📄 Excel / Google Sheet Bulk Actions (Cross-Check Before Push)</h3>
-          <p class="text-[11px] text-slate-500">Upload an <strong>Excel workbook (<code>.xlsx</code>, <code>.xls</code>, <code>.csv</code>)</strong> from your computer, paste a Google Sheet link, or paste rows. Automatically maps account names (<code>Jadoo Diet → MA1</code>, <code>DBC 2 → MA2</code>, <code>Dr Bimal's → MA4</code>, <code>RS NPD → FA2</code>, <code>Flank Acc 3 → FA3</code>, <code>RS AT 2 → FA5</code>) &amp; looks up IDs or Campaign/Ad Set Names — review the full list before pushing.</p>
+          <h3 class="text-sm sm:text-base font-bold text-slate-900">✏️ Sheet Bulk Edits / Pause Existing Entities (Cross-Check Before Push)</h3>
+          <p class="text-[11px] text-slate-500">For <strong>editing or pausing EXISTING</strong> Campaigns, Ad Sets, or Ads (by Target ID / Name). <span class="text-amber-800 font-semibold">Want to launch NEW Ad Sets into existing campaigns? Use Launch Studio → ➕ Ad Sets in Existing Camp (Sheet).</span></p>
         </div>
         <div class="flex items-center gap-1.5">
           <button type="button" onclick="copyPanelSheetPattern()" class="px-2.5 py-1.5 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 font-semibold hover:bg-indigo-100">📋 Copy Pattern Headers</button>
