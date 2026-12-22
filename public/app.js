@@ -14299,7 +14299,7 @@ function renderSheetLaunchPreview() {
     <tr class="hover:bg-slate-50/70">
       <td class="p-2.5"><input type="checkbox" ${c.selected ? 'checked' : ''} onchange="toggleSheetLaunchRow(${idx}, this.checked)" /></td>
       <td class="p-2.5 font-bold text-slate-900">${esc(c.accountName)}</td>
-      <td class="p-2.5 font-bold text-slate-900 max-w-[220px] truncate" title="${esc(c.campName)}">${esc(c.campName)}</td>
+      <td class="p-2.5 font-bold text-slate-900 max-w-[220px]" title="${esc(c.campName)}"><div class="truncate">${esc(c.campName)}</div>${c.campaignId ? `<div class="text-[10px] font-mono font-normal text-indigo-600">ID: ${esc(c.campaignId)}</div>` : ''}</td>
       <td class="p-2.5">
         <div class="font-semibold text-indigo-700">${esc(locNameLabel(c.state))}${c.excludeState ? ` <span class="text-rose-600">(excl ${esc(c.excludeState)})</span>` : ''}</div>
         <div class="text-[11px] text-slate-500">${esc(c.ig)}</div>
