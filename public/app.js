@@ -595,12 +595,21 @@ function connectSSE() {
     }
   });
 
+  let queueRenderTimer = null;
+  const scheduleRenderQueue = () => {
+    if (queueRenderTimer) return;
+    queueRenderTimer = setTimeout(() => {
+      queueRenderTimer = null;
+      renderQueue();
+    }, 120);
+  };
+
   es.addEventListener('item_update', e => {
     const patch = JSON.parse(e.data || '{}');
     const idx = STATE.queue.findIndex(q => q.uid === patch.uid);
     if (idx >= 0) {
       STATE.queue[idx] = { ...STATE.queue[idx], ...patch };
-      renderQueue();
+      scheduleRenderQueue();
     }
   });
 

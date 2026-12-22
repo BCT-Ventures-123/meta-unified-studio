@@ -52,7 +52,9 @@ const {
 } = require('./lib/drive');
 const {
   getMediaCacheStats,
-  clearAllMediaCaches
+  clearAllMediaCaches,
+  hasDriveTempFile,
+  getCachedAccountAsset
 } = require('./lib/media_cache');
 const {
   verifyAccountHealth,
@@ -703,7 +705,7 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
   const uniqueDriveFiles = new Map();
   let totalBatchAdsets = 0;
 
-  await runBoundedPool(list, 6, async item => {
+  await runBoundedPool(list, 10, async item => {
     const acctName = String(item.accountName || '').trim().toUpperCase();
     const acct = st.accounts[acctName] || {};
     const storedItem = (st.stagedQueue || []).find(q => q.uid === item.uid) || item;
@@ -854,8 +856,12 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
             });
           }
           for (const f of filesToWarm) {
-            if (f && f.id && f.source !== 'local' && !f.local && !uniqueDriveFiles.has(String(f.id))) {
-              uniqueDriveFiles.set(String(f.id), f);
+            if (!f || !f.id || f.source === 'local' || f.local) continue;
+            const fid = String(f.id);
+            const assetKind = f.type === 'video' ? 'vid' : 'img';
+            const alreadyInMetaAcct = !!getCachedAccountAsset(acctName, assetKind, fid);
+            if (!alreadyInMetaAcct && !hasDriveTempFile(fid) && !uniqueDriveFiles.has(fid)) {
+              uniqueDriveFiles.set(fid, f);
             }
           }
         }
@@ -866,12 +872,12 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
     preparedMap.set(item.uid, { storedItem, rawAdsets, existingCp, campSpec, validEntries, skippedAdsets });
   });
 
-  // Pre-warm unique Drive files into Tier 1 disk cache once so parallel accounts never double-download
+  // Pre-warm only uncached Drive files (bounded to 2 in RAM & first 12 files so launch starts immediately without OOM spikes)
   if (uniqueDriveFiles.size > 0 && !shouldStop()) {
-    const driveList = Array.from(uniqueDriveFiles.values());
+    const driveList = Array.from(uniqueDriveFiles.values()).slice(0, 12);
     let dlDone = 0;
-    broadcast('log', { jobId, owner: session.username, type: 'info', msg: `💾 Pre-warming ${driveList.length} unique Drive media file(s) into Tier-1 temp disk cache...` });
-    await runBoundedPool(driveList, 4, async fObj => {
+    broadcast('log', { jobId, owner: session.username, type: 'info', msg: `💾 Pre-warming ${driveList.length} new Drive media file(s)${uniqueDriveFiles.size > 12 ? ` (${uniqueDriveFiles.size - 12} more stream on-demand)` : ''} into Tier-1 temp disk cache...` });
+    await runBoundedPool(driveList, 2, async fObj => {
       if (shouldStop()) return;
       try {
         await downloadMediaBuffer(fObj);
@@ -885,7 +891,7 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
     });
   }
 
-  // Group items by account so 4 accounts launch in parallel while holding per-account locks
+  // Group items by account so up to 5 independent-token accounts launch in parallel while holding per-account locks
   const byAcct = new Map();
   for (const item of list) {
     const acctName = String(item.accountName || '').trim().toUpperCase();
@@ -911,12 +917,12 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
   try {
     broadcast('progress', { jobId, owner: session.username, pct: 10, label: `${resumeMode ? 'Resuming' : 'Starting'} ${list.length} campaign(s) · ${effectiveTotalAdsets} Ad Set(s) [${launchStatus}]...` });
 
-    // Smart Parallel Account Queue: 2 unblocked accounts simultaneously (skipping any locked/cooldown account first and returning cleanly when unlocked)
+    // Smart Parallel Account Queue: up to 5 unblocked independent-token accounts simultaneously
     await runAccountQueue({
       accts: targetAccts,
       itemsByAcct: byAcct,
       jobId,
-      concurrency: 2,
+      concurrency: Math.min(5, Math.max(1, targetAccts.length)),
       lockInfo: (acct, n) => ({ holder: session.displayName, task: resumeMode ? 'Resuming' : 'Launching', detail: `${n} campaign(s)` }),
       shouldStop,
       say: msg => broadcast('log', { jobId, owner: session.username, type: 'info', msg }),
@@ -968,8 +974,9 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
           const skippedAdsets = [...(prep.skippedAdsets || [])];
           let totalAds = 0;
 
-          const updateItemState = (patch) => {
-            updateQueueItemPatch(item.uid, patch);
+          const updateItemState = (patch, saveOpts = null) => {
+            const isTransientTick = !saveOpts && patch && patch.status === 'launching' && !patch.launchCheckpoint;
+            updateQueueItemPatch(item.uid, patch, saveOpts || (isTransientTick ? { defer: true } : {}));
             broadcast('item_update', { uid: item.uid, ...patch });
           };
 
@@ -1155,13 +1162,13 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
               result: { ok: false, partial: true, campaignId: targetCampId, campaignName: campSpec.campName, adsManagerUrl, totalAds, adsets: createdAdsets.map(({ _raw, ...rest }) => rest) }
             });
 
-            // Launch remaining valid Ad Sets in parallel (2 at a time) inside each campaign
+            // Launch remaining valid Ad Sets in parallel (3 at a time) inside each campaign
             let stoppedMidway = false;
             const pendingSlots = validEntries
               .map((entry, slot) => ({ entry, slot }))
               .filter(({ entry }) => !doneByAIdx.has(entry.aIdx));
 
-            await runBoundedPool(pendingSlots, 2, async ({ entry, slot }) => {
+            await runBoundedPool(pendingSlots, 3, async ({ entry, slot }) => {
               if (shouldStop()) {
                 stoppedMidway = true;
                 return;
@@ -1202,7 +1209,7 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
                   status: 'launching',
                   statusText: `Launching (${cp.completedAdsets.length}/${validEntries.length} · ${subSpec.asName})...`,
                   launchCheckpoint: cp
-                });
+                }, { defer: true });
                 broadcast('log', { jobId, owner: session.username, type: 'success', msg: `✅ AdSet Created! "${subSpec.asName}" (ID: ${adsetId})` });
 
                 let adIds = [];
@@ -1530,6 +1537,7 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
               detail: `${msg}${hasPartial ? ` — Saved ${createdAdsets.length} completed Ad Set(s); click Continue to resume.` : ''}`
             });
             broadcast('log', { jobId, owner: session.username, type: 'error', msg: `❌ Launch failed for "${item.campName}": ${msg}` });
+            if (!isTransientLaunchError(msg)) ctx.markDone(item);
             launchResults.push({ ok: false, uid: item.uid, error: msg, skippedAdsets });
             return { ok: false, error: msg };
           } finally {
