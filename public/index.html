@@ -2218,17 +2218,17 @@
           </div>
         </div>
 
-        <!-- SECTION B: DELETE OLDEST PAUSED ADS (FREE 51K ACCOUNT QUOTA) -->
+        <!-- SECTION B: DELETE OLDEST PAUSED ADS / AD SETS (FREE 51K ADS & 10K AD SETS QUOTA) -->
         <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 class="text-sm sm:text-base font-bold text-slate-900">2. Free Account Ad Quota (Delete Oldest Paused Ads)</h2>
-              <p class="text-xs text-slate-500">Frees up Meta's 51,000 ad object limit safely. Only deletes ads inside strictly <strong>PAUSED</strong> campaigns (oldest first) — never deletes active ads or campaigns.</p>
+              <h2 class="text-sm sm:text-base font-bold text-slate-900">2. Free Account Quota (Delete Oldest Paused Ads &amp; Ad Sets)</h2>
+              <p class="text-xs text-slate-500">Frees up Meta's <strong>51,000 Ads</strong> (<code>[1359036]</code>) and <strong>10,000 Ad Sets</strong> (<code>[1359133]</code>) quota safely. Only deletes paused items inside strictly <strong>PAUSED</strong> campaigns (oldest first) — never deletes active items or campaigns.</p>
             </div>
             <div class="flex flex-wrap items-center gap-2 text-xs">
               <select id="cleanupQuotaAccount" class="rounded-xl border border-slate-300 bg-white px-3 py-2 font-bold"></select>
               <div class="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5">
-                <span class="text-slate-500 font-semibold">Ads to Delete:</span>
+                <span class="text-slate-500 font-semibold">Count to Delete:</span>
                 <input id="cleanupQuotaCount" type="number" min="1" max="5000" step="1" value="100" placeholder="e.g. 500" class="w-24 font-bold text-slate-900 outline-none" />
               </div>
               <div class="inline-flex items-center gap-1">
@@ -2237,7 +2237,8 @@
                 <button type="button" onclick="setCleanupQuotaCount(500)" class="px-2 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold">500</button>
                 <button type="button" onclick="setCleanupQuotaCount(1000)" class="px-2 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold">1000</button>
               </div>
-              <button type="button" onclick="runCleanupQuotaTool()" id="btnCleanupFreeQuota" class="px-4 py-2 rounded-xl bg-amber-600 text-white font-semibold hover:bg-amber-700 admin-lockable">🗑️ Delete Oldest Paused Ads</button>
+              <button type="button" onclick="runCleanupQuotaTool('ads')" id="btnCleanupFreeQuota" class="px-3.5 py-2 rounded-xl bg-amber-600 text-white font-semibold hover:bg-amber-700 admin-lockable" title="Deletes oldest paused ads (51,000 limit) inside PAUSED campaigns">🗑️ Delete Oldest Paused Ads</button>
+              <button type="button" onclick="runCleanupQuotaTool('adsets')" id="btnCleanupFreeAdsetQuota" class="px-3.5 py-2 rounded-xl bg-rose-600 text-white font-semibold hover:bg-rose-700 admin-lockable" title="Deletes oldest paused ad sets (10,000 limit [1359133]) inside PAUSED campaigns — keeps campaigns intact">🗑️ Delete Oldest Paused Ad Sets</button>
             </div>
           </div>
           <div id="cleanupQuotaResult" class="hidden rounded-xl border p-3 text-xs font-semibold"></div>
@@ -2715,12 +2716,13 @@
           <div id="accountsGrid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3"></div>
           <div class="rounded-2xl border border-amber-200 bg-amber-50/50 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
             <div>
-              <p class="font-bold text-slate-900">Safe Quota Cleanup (51,000 limit)</p>
-              <p class="text-slate-600">Deletes 10 ads from the oldest strictly PAUSED campaigns only. Campaigns stay intact.</p>
+              <p class="font-bold text-slate-900">Safe Quota Cleanup (51,000 Ads &amp; 10,000 Ad Sets limit)</p>
+              <p class="text-slate-600">Deletes oldest paused items from strictly PAUSED campaigns only. Active items and campaigns stay intact.</p>
             </div>
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
               <select id="toolQuotaAccount" class="rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-semibold"></select>
-              <button onclick="runToolFreeQuota()" class="px-3.5 py-1.5 rounded-xl bg-rose-600 text-white font-semibold hover:bg-rose-700 admin-lockable">Free 10 Paused Ads</button>
+              <button onclick="runToolFreeQuota('ads')" class="px-3.5 py-1.5 rounded-xl bg-amber-600 text-white font-semibold hover:bg-amber-700 admin-lockable">Free 10 Paused Ads</button>
+              <button onclick="runToolFreeQuota('adsets')" class="px-3.5 py-1.5 rounded-xl bg-rose-600 text-white font-semibold hover:bg-rose-700 admin-lockable">Free 20 Paused Ad Sets</button>
             </div>
           </div>
         </div>

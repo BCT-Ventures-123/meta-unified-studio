@@ -9250,13 +9250,16 @@ async function saveNewAccountFromModal() {
   });
 }
 
-async function runToolFreeQuota() {
+async function runToolFreeQuota(kind = 'ads') {
   const acct = document.getElementById('toolQuotaAccount').value;
-  await withBusyAction('free_quota', `Freeing Quota on ${acct}...`, 'Deleting 10 oldest paused ads (keeping campaigns intact).', null, async () => {
+  const isAdsets = kind === 'adsets';
+  const count = isAdsets ? 20 : 10;
+  const label = isAdsets ? 'ad sets' : 'ads';
+  await withBusyAction('free_quota', `Freeing ${isAdsets ? 'Ad Set ' : ''}Quota on ${acct}...`, `Deleting ${count} oldest paused ${label} (keeping campaigns intact).`, null, async () => {
     try {
-      const res = await api('/api/tools/free-quota', { method: 'POST', body: JSON.stringify({ account: acct, count: 10 }) });
-      showToast(`Deleted ${res.deletedCount} oldest paused ads on ${acct}.`, 'success');
-      appendLog(`Deleted ${res.deletedCount} oldest paused ads on ${acct}.`, 'success');
+      const res = await api('/api/tools/free-quota', { method: 'POST', body: JSON.stringify({ account: acct, kind, count }) });
+      showToast(`Deleted ${res.deletedCount} oldest paused ${label} on ${acct}.`, 'success');
+      appendLog(`Deleted ${res.deletedCount} oldest paused ${label} on ${acct}.`, 'success');
     } catch (e) { showErrorBanner(e.message); }
   });
 }
@@ -12467,23 +12470,26 @@ function setCleanupQuotaCount(val) {
   if (el) el.value = String(Math.max(1, Math.min(5000, parseInt(val, 10) || 100)));
 }
 
-async function runCleanupQuotaTool() {
+async function runCleanupQuotaTool(kind = 'ads') {
   const acct = document.getElementById('cleanupQuotaAccount')?.value || '';
   const rawCount = parseInt(document.getElementById('cleanupQuotaCount')?.value || '0', 10);
+  const isAdsets = kind === 'adsets';
+  const label = isAdsets ? 'ad sets' : 'ads';
+  const btnId = isAdsets ? 'btnCleanupFreeAdsetQuota' : 'btnCleanupFreeQuota';
   if (!acct) return;
-  if (!Number.isFinite(rawCount) || rawCount < 1) return showErrorBanner('Enter a valid number of ads to delete (1 - 5000).');
+  if (!Number.isFinite(rawCount) || rawCount < 1) return showErrorBanner(`Enter a valid number of ${label} to delete (1 - 5000).`);
   const count = Math.min(5000, rawCount);
   const outEl = document.getElementById('cleanupQuotaResult');
-  await withBusyAction('cleanup_quota', `Freeing Quota on ${acct}...`, `Deleting up to ${count} oldest paused ads (keeping campaigns intact).`, 'btnCleanupFreeQuota', async () => {
+  await withBusyAction('cleanup_quota', `Freeing ${isAdsets ? 'Ad Set ' : ''}Quota on ${acct}...`, `Deleting up to ${count} oldest paused ${label} from PAUSED campaigns (keeping campaigns intact).`, btnId, async () => {
     try {
-      const res = await api('/api/tools/free-quota', { method: 'POST', body: JSON.stringify({ account: acct, count }) });
+      const res = await api('/api/tools/free-quota', { method: 'POST', body: JSON.stringify({ account: acct, kind, count }) });
       if (outEl) {
         outEl.className = 'rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-800 p-3 text-xs font-semibold';
-        outEl.textContent = `✅ Deleted ${res.deletedCount} oldest paused ads on ${acct} (all active ads and campaigns untouched).`;
+        outEl.textContent = `✅ Deleted ${res.deletedCount} oldest paused ${label} on ${acct} (all active ${label} and campaigns untouched).`;
         outEl.classList.remove('hidden');
       }
-      showToast(`Deleted ${res.deletedCount} oldest paused ads on ${acct}.`, 'success');
-      appendLog(`Deleted ${res.deletedCount} oldest paused ads on ${acct}.`, 'success');
+      showToast(`Deleted ${res.deletedCount} oldest paused ${label} on ${acct}.`, 'success');
+      appendLog(`Deleted ${res.deletedCount} oldest paused ${label} on ${acct}.`, 'success');
     } catch (e) {
       if (outEl) {
         outEl.className = 'rounded-xl border border-rose-200 bg-rose-50 text-rose-800 p-3 text-xs font-semibold';

@@ -73,6 +73,7 @@ const {
   resolvePartnershipModes,
   runBoundedPool,
   freeAccountQuota,
+  freeAccountAdSetQuota,
   rollbackEmptyCampaign,
   rollbackEmptyAdSet,
   deleteAdSetCompletely,
@@ -1610,7 +1611,7 @@ const LAUNCH_MAX_RETRY_ROUNDS = 2;
 function isTransientLaunchError(msg) {
   const m = String(msg || '');
   if (!m) return false;
-  if (/stopped|no ad sets configured|had no drive|missing credentials|permission|invalid parameter|1359036|too many adgroups/i.test(m)) return false;
+  if (/stopped|no ad sets configured|had no drive|missing credentials|permission|invalid parameter|1359036|1359133|too many adgroups|maximum number of ad sets/i.test(m)) return false;
   return /rate limit|API_LIMIT_REACHED|too many calls|user request limit|#4\b|#17\b|#32\b|#613\b|80004|80000|\b(code|error)\s*[:#]?\s*(1|2)\b|\[(1|2)\]|unexpected error|temporar|try again|timed? ?out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|socket hang up|fetch failed|network|\b50[0234]\b|service unavailable|bad gateway/i.test(m);
 }
 
@@ -3629,12 +3630,29 @@ const server = http.createServer(async (req, res) => {
       if (!requireAdmin()) return;
       const body = await readJsonBody(req);
       const name = String(body.account || '').trim().toUpperCase();
+      const kind = String(body.kind || 'ads').trim().toLowerCase();
       const st = loadStore();
       const acct = st.accounts[name];
       if (!acct) return sendJson(res, 404, { ok: false, error: `Account not found: ${name}` });
-      const deletedCount = await freeAccountQuota(acct, parseInt(body.count, 10) || 10);
-      appendTeamActivity({ user: session.displayName, module: 'Quota Cleanup', account: name, summary: `Deleted ${deletedCount} oldest paused ads` });
-      return sendJson(res, 200, { ok: true, account: name, deletedCount });
+      const reqCount = parseInt(body.count, 10) || (kind === 'adsets' ? 20 : 10);
+      let deletedCount = 0;
+      let deletedAdSets = 0;
+      let deletedAds = 0;
+      if (kind === 'adsets') {
+        deletedAdSets = await freeAccountAdSetQuota(acct, reqCount);
+        deletedCount = deletedAdSets;
+        appendTeamActivity({ user: session.displayName, module: 'Quota Cleanup', account: name, summary: `Deleted ${deletedAdSets} oldest paused ad sets` });
+      } else if (kind === 'both') {
+        deletedAdSets = await freeAccountAdSetQuota(acct, reqCount);
+        deletedAds = await freeAccountQuota(acct, reqCount);
+        deletedCount = deletedAdSets + deletedAds;
+        appendTeamActivity({ user: session.displayName, module: 'Quota Cleanup', account: name, summary: `Deleted ${deletedAdSets} oldest paused ad sets & ${deletedAds} oldest paused ads` });
+      } else {
+        deletedAds = await freeAccountQuota(acct, reqCount);
+        deletedCount = deletedAds;
+        appendTeamActivity({ user: session.displayName, module: 'Quota Cleanup', account: name, summary: `Deleted ${deletedAds} oldest paused ads` });
+      }
+      return sendJson(res, 200, { ok: true, account: name, kind, deletedCount, deletedAdSets, deletedAds });
     }
 
     if (req.method === 'POST' && pathname === '/api/tools/geo-expansion/scan') {
