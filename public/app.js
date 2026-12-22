@@ -31,6 +31,10 @@ const STATE = {
   builderMultiMode: false,
   builderMultiAccounts: [],
   builderAccountOverrides: {},
+  builderMultiStateMode: false,
+  builderMultiStates: [],
+  builderMultiStateFilter: 'ALL',
+  builderMultiStateSearch: '',
   multiCloneAccountOverrides: {},
   campNameManual: false,
   queue: [],
@@ -1706,6 +1710,7 @@ function populateDropdowns() {
   onBuilderIGChange();
   onBuilderCampCountChange();
   renderBuilderMultiAcctUi();
+  renderBuilderMultiStateUi();
   if (typeof populateBaseGroupDropdowns === 'function') populateBaseGroupDropdowns();
   if (typeof initQuickLaunchCommandBar === 'function') initQuickLaunchCommandBar();
 }
@@ -2059,6 +2064,199 @@ function renderBuilderMultiAcctUi() {
       onChangeFn: 'updateBuilderAcctOverride'
     });
   }).join('');
+}
+
+function classifyLocCategory(loc) {
+  if (!loc) return 'CLUSTER';
+  const name = String(loc.name || '');
+  if (/pin\s*codes?\b/i.test(name)) return 'PIN';
+  if (String(loc.kind || '').toLowerCase() === 'state') return 'STATE';
+  return 'CLUSTER';
+}
+
+function getBuilderTargetStates() {
+  if (!STATE.editingQueueId && STATE.builderMultiStateMode) {
+    const valid = Array.from(new Set((STATE.builderMultiStates || []).filter(n => !!STATE.locMap[n])));
+    if (valid.length) return valid;
+  }
+  const single = document.getElementById('fState')?.value;
+  return single ? [single] : [];
+}
+
+function toggleBuilderMultiStateMode(forceVal = null) {
+  if (STATE.editingQueueId && forceVal !== false) {
+    return showToast('Finish or cancel editing this staged item before using Multi-State / Cluster mode.', 'warn');
+  }
+  const next = forceVal !== null ? !!forceVal : !STATE.builderMultiStateMode;
+  STATE.builderMultiStateMode = next;
+  if (next) {
+    const cur = document.getElementById('fState')?.value;
+    if (!(STATE.builderMultiStates || []).length && cur && STATE.locMap[cur]) {
+      STATE.builderMultiStates = [cur];
+    }
+  }
+  renderBuilderMultiStateUi();
+  updateNamePreview();
+}
+
+function setBuilderMultiStateFilter(filter) {
+  STATE.builderMultiStateFilter = ['ALL', 'CLUSTER', 'STATE', 'PIN'].includes(filter) ? filter : 'ALL';
+  renderBuilderMultiStateUi();
+}
+
+function onBuilderMultiStateSearch(val) {
+  STATE.builderMultiStateSearch = String(val || '');
+  renderBuilderMultiStateUi();
+}
+
+function getFilteredBuilderMultiLocs() {
+  const filter = STATE.builderMultiStateFilter || 'ALL';
+  const q = String(STATE.builderMultiStateSearch || '').trim().toLowerCase();
+  return (STATE.locations || []).filter(loc => {
+    const cat = classifyLocCategory(loc);
+    if (filter !== 'ALL' && cat !== filter) return false;
+    if (q) {
+      const hay = `${loc.name || ''} ${loc.placesText || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function selectBuilderMultiStates(preset) {
+  if (preset === 'SINGLE') {
+    toggleBuilderMultiStateMode(false);
+    return;
+  }
+  STATE.builderMultiStateMode = true;
+  const allLocs = STATE.locations || [];
+  let nextNames = [];
+  if (preset === 'STATES') {
+    nextNames = allLocs.filter(l => classifyLocCategory(l) === 'STATE').map(l => l.name);
+  } else if (preset === 'CLUSTERS') {
+    nextNames = allLocs.filter(l => classifyLocCategory(l) === 'CLUSTER').map(l => l.name);
+  } else if (preset === 'PINS') {
+    nextNames = allLocs.filter(l => classifyLocCategory(l) === 'PIN').map(l => l.name);
+  } else if (preset === 'DELHI3') {
+    nextNames = ['Delhi Main', 'Delhi UP', 'Delhi HR'].filter(n => !!STATE.locMap[n]);
+  } else if (preset === 'SELECT_SHOWN') {
+    const shown = getFilteredBuilderMultiLocs().map(l => l.name);
+    const curSet = new Set(STATE.builderMultiStates || []);
+    shown.forEach(n => curSet.add(n));
+    nextNames = allLocs.map(l => l.name).filter(n => curSet.has(n));
+  } else if (preset === 'RESET_ONE') {
+    const cur = document.getElementById('fState')?.value;
+    nextNames = (cur && STATE.locMap[cur]) ? [cur] : (allLocs[0] ? [allLocs[0].name] : []);
+  }
+  if (!nextNames.length && allLocs[0]) {
+    nextNames = [allLocs[0].name];
+  }
+  STATE.builderMultiStates = Array.from(new Set(nextNames));
+  renderBuilderMultiStateUi();
+  updateNamePreview();
+}
+
+function toggleBuilderMultiStatePill(locName) {
+  const cur = new Set(STATE.builderMultiStates || []);
+  if (cur.has(locName)) {
+    if (cur.size <= 1) {
+      return showToast('Keep at least 1 state/cluster selected, or click "Single" to return to single-state mode.', 'info');
+    }
+    cur.delete(locName);
+  } else {
+    cur.add(locName);
+  }
+  STATE.builderMultiStates = (STATE.locations || []).map(l => l.name).filter(n => cur.has(n));
+  renderBuilderMultiStateUi();
+  updateNamePreview();
+}
+
+function renderBuilderMultiStateUi() {
+  const wrap = document.getElementById('builderMultiStateWrap');
+  const btn = document.getElementById('btnToggleMultiState');
+  const pillsEl = document.getElementById('builderMultiStatePills');
+  const chipsEl = document.getElementById('builderMultiStateSelectedChips');
+  const fStateEl = document.getElementById('fState');
+  if (!wrap || !pillsEl) return;
+
+  const isMulti = !!(STATE.builderMultiStateMode && !STATE.editingQueueId);
+  wrap.classList.toggle('hidden', !isMulti);
+  if (fStateEl) {
+    fStateEl.disabled = isMulti;
+    const lmBtn = fStateEl.nextElementSibling && fStateEl.nextElementSibling.querySelector('[data-lm-btn]');
+    if (lmBtn) {
+      lmBtn.disabled = isMulti;
+      lmBtn.classList.toggle('opacity-50', isMulti);
+      lmBtn.classList.toggle('cursor-not-allowed', isMulti);
+    }
+  }
+  const selCount = (STATE.builderMultiStates || []).filter(n => !!STATE.locMap[n]).length;
+  if (btn) {
+    btn.textContent = isMulti ? `Multi-State/Cluster (${selCount})` : '+ Multi-State / Cluster';
+    btn.className = isMulti
+      ? 'px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-600 text-white border border-emerald-600 hover:bg-emerald-700 transition'
+      : 'px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition';
+  }
+  if (!isMulti) return;
+
+  const filter = STATE.builderMultiStateFilter || 'ALL';
+  const tabsWrap = document.getElementById('builderMultiStateFilterTabs');
+  if (tabsWrap) {
+    tabsWrap.querySelectorAll('button[data-msf]').forEach(tb => {
+      const active = tb.getAttribute('data-msf') === filter;
+      tb.className = active
+        ? 'px-2 py-0.5 rounded-md bg-emerald-600 text-white'
+        : 'px-2 py-0.5 rounded-md bg-white border border-emerald-200 text-emerald-800 hover:bg-emerald-100';
+    });
+  }
+  const searchEl = document.getElementById('builderMultiStateSearch');
+  if (searchEl && searchEl.value !== (STATE.builderMultiStateSearch || '')) {
+    searchEl.value = STATE.builderMultiStateSearch || '';
+  }
+
+  const validSelected = (STATE.builderMultiStates || []).filter(n => !!STATE.locMap[n]);
+  const selectedSet = new Set(validSelected);
+
+  if (chipsEl) {
+    chipsEl.innerHTML = `<span class="text-[10px] font-bold text-emerald-800 mr-1">Selected (${validSelected.length}):</span>` +
+      validSelected.map(n => {
+        const loc = STATE.locMap[n];
+        const cat = classifyLocCategory(loc);
+        const badgeCls = cat === 'PIN' ? 'bg-amber-100 text-amber-900 border-amber-300' : (cat === 'CLUSTER' ? 'bg-emerald-100 text-emerald-900 border-emerald-300' : 'bg-blue-100 text-blue-900 border-blue-300');
+        return `<button type="button" onclick="toggleBuilderMultiStatePill('${esc(n)}')" title="Click to remove" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border ${badgeCls} text-[10px] font-bold hover:opacity-80">${esc(n)} <span>✕</span></button>`;
+      }).join('');
+  }
+
+  const visible = getFilteredBuilderMultiLocs();
+  const clusters = visible.filter(l => classifyLocCategory(l) === 'CLUSTER');
+  const states = visible.filter(l => classifyLocCategory(l) === 'STATE');
+  const pins = visible.filter(l => classifyLocCategory(l) === 'PIN');
+
+  const renderGroup = (title, items) => {
+    if (!items.length) return '';
+    return `
+      <div>
+        <div class="text-[10px] font-extrabold uppercase tracking-wide text-emerald-900/75 mb-1">${esc(title)} (${items.length})</div>
+        <div class="flex flex-wrap gap-1.5">
+          ${items.map(l => {
+            const on = selectedSet.has(l.name);
+            const pinCnt = (l.geoItems || []).filter(g => g && g.type === 'zip').length;
+            const sub = pinCnt ? `${pinCnt}p` : '';
+            return `<button type="button" onclick="toggleBuilderMultiStatePill('${esc(l.name)}')" title="${esc(l.placesText || l.name)}" class="px-2 py-1 rounded-lg text-[11px] font-semibold border transition ${on ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs' : 'bg-white text-slate-700 border-slate-300 hover:border-emerald-400'}">${esc(l.name)}${!l.builtIn ? ' ★' : ''}${sub ? ` <span class="opacity-75 text-[9px]">(${sub})</span>` : ''}</button>`;
+          }).join('')}
+        </div>
+      </div>`;
+  };
+
+  const htmlParts = [
+    renderGroup('Clusters & Custom Regions', clusters),
+    renderGroup('States', states),
+    renderGroup('Pin Code Clusters', pins)
+  ].filter(Boolean);
+
+  pillsEl.innerHTML = htmlParts.length
+    ? htmlParts.join('')
+    : '<p class="text-[11px] text-slate-500 py-2">No saved States or Clusters match your filter/search.</p>';
 }
 
 function langsCacheKey(product, offer) {
@@ -2765,7 +2963,10 @@ function formatAutoCampName({ product, state, ig, campNum, budgetMode, attributi
 
 function updateNamePreview() {
   const prod = document.getElementById('fProduct').value;
-  const state = locNameLabel(document.getElementById('fState').value); // "A||B" -> "A + B" for names
+  const targetStates = getBuilderTargetStates();
+  const isMultiStates = !STATE.editingQueueId && STATE.builderMultiStateMode && targetStates.length > 1;
+  const primaryStateRaw = isMultiStates ? targetStates[0] : document.getElementById('fState').value;
+  const state = locNameLabel(primaryStateRaw); // "A||B" -> "A + B" for names
   const prodPrefix = prod === 'MT' ? 'MT ' : '';
   const count = Math.max(1, Math.min(5, parseInt(document.getElementById('fCampCount')?.value, 10) || 1));
   const targetAccts = getBuilderTargetAccountNames();
@@ -2779,22 +2980,23 @@ function updateNamePreview() {
   const bgt = document.getElementById('fBudget').value || 500;
   const nameEl = document.getElementById('fCampName');
   const hintEl = document.getElementById('fCampNameMultiHint');
-  if ((count > 1 || isMultiAccts) && !STATE.editingQueueId) {
+  if ((count > 1 || isMultiAccts || isMultiStates) && !STATE.editingQueueId) {
     const startN = parseInt((String(num).match(/\d+/) || ['1'])[0], 10) || 1;
     const igs = getBuilderMultiIgSelections().map(x => x.replace(/\s+/g, '')).join('/');
     if (count > 1 && nameEl && !STATE.campNameManual) {
-      nameEl.value = `${prodPrefix}${state}`;
+      nameEl.value = isMultiStates ? `${prodPrefix}<State/Cluster>` : `${prodPrefix}${state}`;
     } else if (count === 1 && nameEl && !STATE.campNameManual) {
       const ig = document.getElementById('fIG').value || '';
       nameEl.value = formatAutoCampName({ product: prod, state, ig, campNum: num, budgetMode: mode, attribution: attr, bidStrategy: strat });
     }
     if (hintEl) {
       hintEl.classList.remove('hidden');
-      const totalCamps = targetAccts.length * count;
+      const totalCamps = targetAccts.length * targetStates.length * count;
       const acctTxt = isMultiAccts ? `${targetAccts.length} accounts (${targetAccts.join(', ')}) × ` : '';
+      const stateTxt = isMultiStates ? `${targetStates.length} states/clusters (${targetStates.slice(0, 3).join(', ')}${targetStates.length > 3 ? ` +${targetStates.length - 3}` : ''}) × ` : '';
       const campRange = count > 1 ? `Camp ${startN}..${startN + count - 1}` : num;
-      const basePrefix = (nameEl && nameEl.value.trim()) || `${prodPrefix}${state}`;
-      hintEl.textContent = `Stages ${acctTxt}${count} camp(s) = ${totalCamps} campaign(s) (${count > 1 ? basePrefix + ' ' : ''}[${igs}] ${campRange} ${mode} ${goalTag} ${attrDigits}) with same Ad Sets`;
+      const basePrefix = isMultiStates ? `${prodPrefix}<State/Cluster>` : ((nameEl && nameEl.value.trim()) || `${prodPrefix}${state}`);
+      hintEl.textContent = `Stages ${acctTxt}${stateTxt}${count} camp(s) = ${totalCamps} campaign(s) (${(count > 1 || isMultiStates) ? basePrefix + ' ' : ''}[${igs}] ${campRange} ${mode} ${goalTag} ${attrDigits}) with same Ad Sets`;
     }
   } else {
     const ig = document.getElementById('fIG').value || '';
@@ -2805,10 +3007,11 @@ function updateNamePreview() {
   }
   const tagParts = [mode, goalTag, `₹${bgt}/day`, attrDigits];
   if (isMultiAccts) tagParts.push(`${targetAccts.length} Accts`);
+  if (isMultiStates) tagParts.push(`${targetStates.length} States/Clusters`);
   if (count > 1 && !STATE.editingQueueId) tagParts.push(`${count} Camps`);
   document.getElementById('previewBudgetTag').textContent = tagParts.join(' • ');
   document.getElementById('previewAdsetNames').innerHTML = STATE.builderAdSets.map((as, i) =>
-    `<span class="px-2 py-0.5 rounded-md bg-white border border-blue-200 text-[11px] font-medium text-slate-700">${esc(builderAdsetName(as, document.getElementById('fState').value))} (${as.adsCount} ads)</span>`
+    `<span class="px-2 py-0.5 rounded-md bg-white border border-blue-200 text-[11px] font-medium text-slate-700">${esc(builderAdsetName(as, primaryStateRaw))} (${as.adsCount} ads)</span>`
   ).join('');
 }
 
@@ -2856,6 +3059,9 @@ function resetBuilderForm() {
   STATE.builderMultiMode = false;
   STATE.builderMultiAccounts = [];
   STATE.builderAccountOverrides = {};
+  STATE.builderMultiStateMode = false;
+  STATE.builderMultiStates = [];
+  STATE.builderMultiStateSearch = '';
   const keepCb = document.getElementById('fDupKeepUrl');
   if (keepCb) keepCb.checked = false;
   const exclEl = document.getElementById('fExcludeState');
@@ -2878,6 +3084,7 @@ function resetBuilderForm() {
   onBuilderCampCountChange();
   onBidStrategyChange();
   renderBuilderMultiAcctUi();
+  renderBuilderMultiStateUi();
   updateNamePreview();
 }
 
@@ -2929,11 +3136,28 @@ function parse24hTimeClient(rawTime, rawDate = '') {
   };
 }
 
+function adaptAdSetLangForState(as, targetState) {
+  if (!as || as.mediaSource === 'local' || as.mediaSource === 'multi_lang') return as;
+  if (typeof isLangAllowedForStateUi !== 'function' || isLangAllowedForStateUi(as.lang, targetState)) return as;
+  const cachedLangs = (STATE.langsByOfferCache && STATE.langsByOfferCache[langsCacheKey(as.product, as.offer)]) || [];
+  if (!cachedLangs.length) return as;
+  const allowed = cachedLangs.filter(l => isLangAllowedForStateUi(l, targetState));
+  if (!allowed.length) return as;
+  const pick = allowed.find(l => !/^(english|hindi)$/i.test(l))
+    || allowed.find(l => /^hindi$/i.test(l))
+    || allowed.find(l => /^english$/i.test(l))
+    || allowed[0];
+  if (!pick || String(pick).toLowerCase() === String(as.lang || '').toLowerCase()) return as;
+  const updated = { ...as, lang: pick, customName: '' };
+  if (updated.mediaSource === 'top_ads') updated.topAdIds = [];
+  return updated;
+}
+
 function buildQueueItemFromBuilder(overrides = {}) {
   const acctName = overrides.accountName || document.getElementById('fAccount').value;
   const acctObj = STATE.accountMap[acctName];
   const prod = document.getElementById('fProduct').value;
-  const state = document.getElementById('fState').value;
+  const state = overrides.state || document.getElementById('fState').value;
   const excludeState = (document.getElementById('fExcludeState')?.value || '').trim();
   const ig = overrides.ig || document.getElementById('fIG').value;
   const budgetMode = document.getElementById('fBudgetMode').value;
@@ -2945,7 +3169,7 @@ function buildQueueItemFromBuilder(overrides = {}) {
   let campName = autoSingleName;
   if (overrides.isMulti) {
     const prodPrefix = prod === 'MT' ? 'MT ' : '';
-    const basePrefix = (STATE.campNameManual && typedCampName) ? typedCampName : `${prodPrefix}${locNameLabel(state)}`;
+    const basePrefix = (STATE.campNameManual && typedCampName && !overrides.isMultiStateBatch) ? typedCampName : `${prodPrefix}${locNameLabel(state)}`;
     campName = formatAutoCampName({ product: prod, state, ig, campNum, budgetMode, attribution, bidStrategy: strat, prefixOverride: basePrefix });
   } else if (overrides.forceAutoName) {
     campName = autoSingleName;
@@ -3000,10 +3224,13 @@ function buildQueueItemFromBuilder(overrides = {}) {
     ageMin: parseInt(document.getElementById('fAgeMin').value, 10) || 24,
     ageMax: parseInt(document.getElementById('fAgeMax').value, 10) || 64,
     destUrl: destUrlVal,
-    adsets: STATE.builderAdSets.map(as => ({
-      ...as,
-      asName: builderAdsetName(as, state)
-    }))
+    adsets: STATE.builderAdSets.map(as => {
+      const resolvedAs = overrides.adaptLangForState ? adaptAdSetLangForState(as, state) : as;
+      return {
+        ...resolvedAs,
+        asName: builderAdsetName(resolvedAs, state)
+      };
+    })
   };
 }
 
@@ -3049,13 +3276,16 @@ async function saveBuilderToQueue({ keepForDuplicate = false } = {}) {
 
   const targetAccts = getBuilderTargetAccountNames();
   if (!targetAccts.length) return showErrorBanner('Select at least 1 Meta Ad Account.');
+  const targetStates = getBuilderTargetStates();
+  if (!targetStates.length) return showErrorBanner('Select at least 1 State / Cluster.');
+  const isMultiStateBatch = !STATE.editingQueueId && STATE.builderMultiStateMode && targetStates.length > 1;
+  const autoAdaptLang = !!document.getElementById('fMultiStateAutoLang')?.checked;
   const useMultiAcctCfg = !STATE.editingQueueId && STATE.builderMultiMode;
   const campCount = STATE.editingQueueId ? 1 : Math.max(1, Math.min(5, parseInt(document.getElementById('fCampCount')?.value, 10) || 1));
   const startNumRaw = document.getElementById('fCampNum')?.value || 'Camp 1';
   const startN = parseInt((String(startNumRaw).match(/\d+/) || ['1'])[0], 10) || 1;
   const igSelections = getBuilderMultiIgSelections();
   const prod = document.getElementById('fProduct').value;
-  const state = document.getElementById('fState').value;
   const budgetMode = document.getElementById('fBudgetMode').value;
   const defBudget = parseFloat(document.getElementById('fBudget')?.value) || 500;
   const defBid = parseFloat(document.getElementById('fBid')?.value) || 0;
@@ -3073,28 +3303,33 @@ async function saveBuilderToQueue({ keepForDuplicate = false } = {}) {
       return showErrorBanner(`Enter a Destination URL for ${acctName} in Multi-Account Launch.`);
     }
 
-    for (let idx = 0; idx < campCount; idx++) {
-      const igName = igSelections[idx];
-      const desiredN = startN + idx;
-      const campNum = targetAccts.length > 1
-        ? findNextFreeCampNumForBatch(acctName, prod, state, igName, budgetMode, desiredN, batchUsedKeys)
-        : `Camp ${desiredN}`;
+    for (const targetState of targetStates) {
+      for (let idx = 0; idx < campCount; idx++) {
+        const igName = igSelections[idx];
+        const desiredN = startN + idx;
+        const campNum = (targetAccts.length > 1 || isMultiStateBatch)
+          ? findNextFreeCampNumForBatch(acctName, prod, targetState, igName, budgetMode, desiredN, batchUsedKeys)
+          : `Camp ${desiredN}`;
 
-      const overrides = {
-        accountName: acctName,
-        ig: igName,
-        campNum,
-        isMulti: campCount > 1,
-        forceAutoName: targetAccts.length > 1 && campCount === 1 && !STATE.campNameManual
-      };
-      if (ov) {
-        overrides.budget = ov.budget;
-        overrides.bid = ov.bid;
-        overrides.valueRule = ov.valueRule;
-        overrides.partnership = isAcctPartnerOn(acct) ? ov.partnership : 'OFF';
-        overrides.destUrl = ov.destUrl;
+        const overrides = {
+          accountName: acctName,
+          state: targetState,
+          ig: igName,
+          campNum,
+          isMulti: campCount > 1,
+          isMultiStateBatch,
+          adaptLangForState: isMultiStateBatch && autoAdaptLang,
+          forceAutoName: (targetAccts.length > 1 || isMultiStateBatch) && campCount === 1 && (!STATE.campNameManual || isMultiStateBatch)
+        };
+        if (ov) {
+          overrides.budget = ov.budget;
+          overrides.bid = ov.bid;
+          overrides.valueRule = ov.valueRule;
+          overrides.partnership = isAcctPartnerOn(acct) ? ov.partnership : 'OFF';
+          overrides.destUrl = ov.destUrl;
+        }
+        itemsToStage.push(buildQueueItemFromBuilder(overrides));
       }
-      itemsToStage.push(buildQueueItemFromBuilder(overrides));
     }
   }
 
@@ -3122,7 +3357,10 @@ async function saveBuilderToQueue({ keepForDuplicate = false } = {}) {
       showToast(`Staged ${itemsToStage.length} campaign(s) across ${targetAccts.length} account(s) — all Ad Sets kept!`, 'success');
     } else {
       if (itemsToStage.length > 1) {
-        showToast(`Staged ${itemsToStage.length} campaign(s)${targetAccts.length > 1 ? ` across ${targetAccts.length} accounts (${targetAccts.join(', ')})` : ''} at top of queue!`, 'success');
+        const partsSummary = [];
+        if (targetAccts.length > 1) partsSummary.push(`${targetAccts.length} accounts (${targetAccts.join(', ')})`);
+        if (targetStates.length > 1) partsSummary.push(`${targetStates.length} states/clusters`);
+        showToast(`Staged ${itemsToStage.length} campaign(s)${partsSummary.length ? ' across ' + partsSummary.join(' × ') : ''} at top of queue!`, 'success');
       }
       resetBuilderForm();
     }
@@ -3472,8 +3710,12 @@ function editQueueItem(uid) {
   STATE.builderMultiMode = false;
   STATE.builderMultiAccounts = [];
   STATE.builderAccountOverrides = {};
+  STATE.builderMultiStateMode = false;
+  STATE.builderMultiStates = [];
+  STATE.builderMultiStateSearch = '';
   updateDuplicateUiState();
   renderBuilderMultiAcctUi();
+  renderBuilderMultiStateUi();
   document.getElementById('fAccount').value = q.accountName;
   onBuilderAccountChange();
   document.getElementById('fProduct').value = q.product;

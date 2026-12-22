@@ -493,9 +493,12 @@
                   </select>
                 </div>
                 <div>
-                  <div class="flex items-center justify-between mb-1">
+                  <div class="flex items-center justify-between gap-1 mb-1">
                     <label class="text-xs font-semibold text-slate-700">State / Cluster</label>
-                    <button type="button" onclick="openSettingsModal('locations')" class="text-[11px] font-semibold text-[#1877F2] hover:underline">+ Custom</button>
+                    <div class="flex items-center gap-1.5">
+                      <button type="button" id="btnToggleMultiState" onclick="toggleBuilderMultiStateMode()" class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition" title="Launch separate campaigns for multiple States &amp; Clusters at once">+ Multi-State / Cluster</button>
+                      <button type="button" onclick="openSettingsModal('locations')" class="text-[11px] font-semibold text-[#1877F2] hover:underline">+ Custom</button>
+                    </div>
                   </div>
                   <select id="fState" onchange="onBuilderStateChange()" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-[#1877F2]"></select>
                   <p id="fStateDetailsHint" class="mt-1 text-[11px] text-slate-500 truncate"></p>
@@ -557,6 +560,41 @@
                 </div>
                 <div id="builderMultiAcctPills" class="flex flex-wrap gap-1.5"></div>
                 <div id="builderMultiAcctConfigRows" class="space-y-2 max-h-72 overflow-y-auto thin-scroll pr-0.5"></div>
+              </div>
+
+              <div id="builderMultiStateWrap" class="hidden rounded-xl border border-emerald-200 bg-emerald-50/50 p-3 space-y-2.5 text-xs">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span class="font-bold text-emerald-900">Multi-State &amp; Cluster Launch (Separate Campaign per Target)</span>
+                    <p class="text-[10px] text-emerald-700">Pick any mix of States, Clusters &amp; Pin Codes — stages 1 campaign for each selected location (× Accounts × Launch Camps).</p>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-1 text-[10px] font-bold">
+                    <button type="button" onclick="selectBuilderMultiStates('CLUSTERS')" class="px-2 py-0.5 rounded bg-white border border-emerald-200 text-emerald-700 hover:bg-emerald-100">All Clusters</button>
+                    <button type="button" onclick="selectBuilderMultiStates('STATES')" class="px-2 py-0.5 rounded bg-white border border-emerald-200 text-emerald-700 hover:bg-emerald-100">All States</button>
+                    <button type="button" onclick="selectBuilderMultiStates('DELHI3')" class="px-2 py-0.5 rounded bg-white border border-emerald-200 text-emerald-700 hover:bg-emerald-100">Delhi (3)</button>
+                    <button type="button" onclick="selectBuilderMultiStates('PINS')" class="px-2 py-0.5 rounded bg-white border border-emerald-200 text-emerald-700 hover:bg-emerald-100">Pin Codes</button>
+                    <button type="button" onclick="selectBuilderMultiStates('RESET_ONE')" class="px-2 py-0.5 rounded bg-white border border-rose-200 text-rose-600 hover:bg-rose-50">Clear</button>
+                    <button type="button" onclick="selectBuilderMultiStates('SINGLE')" class="px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-600 hover:bg-slate-100">Single</button>
+                  </div>
+                </div>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex items-center gap-1 text-[10px] font-bold" id="builderMultiStateFilterTabs">
+                    <button type="button" onclick="setBuilderMultiStateFilter('ALL')" data-msf="ALL" class="px-2 py-0.5 rounded-md bg-emerald-600 text-white">All</button>
+                    <button type="button" onclick="setBuilderMultiStateFilter('CLUSTER')" data-msf="CLUSTER" class="px-2 py-0.5 rounded-md bg-white border border-emerald-200 text-emerald-800">Clusters</button>
+                    <button type="button" onclick="setBuilderMultiStateFilter('STATE')" data-msf="STATE" class="px-2 py-0.5 rounded-md bg-white border border-emerald-200 text-emerald-800">States</button>
+                    <button type="button" onclick="setBuilderMultiStateFilter('PIN')" data-msf="PIN" class="px-2 py-0.5 rounded-md bg-white border border-emerald-200 text-emerald-800">Pin Codes</button>
+                  </div>
+                  <div class="flex items-center gap-1.5 flex-1 min-w-[180px] max-w-xs">
+                    <input id="builderMultiStateSearch" type="text" oninput="onBuilderMultiStateSearch(this.value)" placeholder="Search state, cluster, pin..." class="w-full rounded-lg border border-emerald-200 bg-white px-2.5 py-1 text-[11px] outline-none focus:border-emerald-500" />
+                    <button type="button" onclick="selectBuilderMultiStates('SELECT_SHOWN')" class="px-2 py-1 rounded-lg bg-white border border-emerald-200 text-[10px] font-bold text-emerald-700 hover:bg-emerald-100 shrink-0">+Shown</button>
+                  </div>
+                </div>
+                <div id="builderMultiStateSelectedChips" class="flex flex-wrap gap-1 items-center"></div>
+                <div id="builderMultiStatePills" class="space-y-2 max-h-60 overflow-y-auto thin-scroll pr-0.5"></div>
+                <label class="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-900 cursor-pointer pt-1 border-t border-emerald-200/70 w-full">
+                  <input type="checkbox" id="fMultiStateAutoLang" checked class="rounded border-emerald-300 text-emerald-600 focus:ring-emerald-500" />
+                  <span>Auto-adjust Ad Set language per State/Cluster (if selected language is not valid for a target state, pick an allowed Drive language for that state)</span>
+                </label>
               </div>
 
               <div id="builderSingleIgWrap">
