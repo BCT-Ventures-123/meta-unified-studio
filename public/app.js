@@ -14175,9 +14175,9 @@ function renderQueueListModalBody() {
   body.innerHTML = blocks.join('');
 }
 
-// ── LAUNCH CAMPAIGNS & EXISTING-CAMP AD SETS FROM GOOGLE SHEET / CSV ───────────
+// ── LAUNCH CAMPAIGNS, AD SETS & EXISTING-ADSET ADS FROM GOOGLE SHEET / CSV ───
 function openSheetLaunchModal(mode = 'campaign') {
-  const nextMode = mode === 'adset' ? 'adset' : 'campaign';
+  const nextMode = mode === 'adset' ? 'adset' : (mode === 'ads' ? 'ads' : 'campaign');
   if (STATE.sheetLaunchMode && STATE.sheetLaunchMode !== nextMode) {
     STATE.sheetLaunchCampaigns = [];
   }
@@ -14189,17 +14189,36 @@ function openSheetLaunchModal(mode = 'campaign') {
   const adsetBanner = document.getElementById('sheetLaunchAdsetPatternBanner');
   const copyBtn = document.getElementById('btnCopySheetLaunchTpl');
   const pastedEl = document.getElementById('sheetLaunchPastedInput');
+  const btnAds = document.getElementById('btnSheetPushAdsNow');
   const btnAdset = document.getElementById('btnSheetAdsetLaunchNow');
   const btnSync = document.getElementById('btnSheetSyncExisting');
   const btnQueue = document.getElementById('btnSheetStageQueue');
   const btnLaunch = document.getElementById('btnSheetLaunchNow');
 
-  if (nextMode === 'adset') {
+  if (nextMode === 'ads') {
+    if (titleEl) titleEl.textContent = '🎬 Push Ads into Existing Ad Sets (Excel / Google Sheet)';
+    if (subEl) subEl.innerHTML = 'Push additional <strong>Ad #</strong> (or next <strong>Ads</strong> from Drive) into <strong>EXISTING Ad Sets</strong>. Match by <code>Ad Set ID</code> (or <code>Campaign ID</code> + <code>Ad Set Name</code> / <code>Root</code> + <code>Language</code>). Skips ads already active; reason/note columns are ignored.';
+    if (adsetBanner) {
+      adsetBanner.innerHTML = '<strong>🎬 Existing Ad Set Ads Mode:</strong> Required: <code>Account</code>, <code>Ad Set ID</code> (or <code>Campaign ID</code> + <code>Ad Set Name</code> / <code>Root</code> + <code>Language</code>), <code>Root</code>, <code>Language</code>, <code>Ad #</code> (or <code>Ads</code> + <code>Start #</code>). Budget &amp; Bid are not needed; reason columns are ignored.';
+      adsetBanner.classList.remove('hidden');
+    }
+    if (copyBtn) copyBtn.textContent = '📋 Copy Ads Sheet Format';
+    if (pastedEl) pastedEl.placeholder = 'Account\tAd Set ID\tCampaign ID\tCampaign Name\tAd Set Name\tRoot\tLanguage\tAd #\tAds\tStart #\tStatus\tPartnership\nMA1\t120252333182280015\t120252333182270015\tAT Uttar Pradesh state Camp  IG 18 CPT ABO\tAT SWAP Hindi Series 1\tSWAP\tHindi\t139,126,136,129\t4\t1\tACTIVE\tAuto';
+    btnAds?.classList.remove('hidden');
+    btnAdset?.classList.add('hidden');
+    btnSync?.classList.add('hidden');
+    btnQueue?.classList.add('hidden');
+    btnLaunch?.classList.add('hidden');
+  } else if (nextMode === 'adset') {
     if (titleEl) titleEl.textContent = '➕ Launch New Ad Sets into Existing Campaigns (Excel / Google Sheet)';
     if (subEl) subEl.innerHTML = 'Upload your <strong>Existing-Campaign Ad Set Excel</strong> or Google Sheet. Matches <code>Campaign ID</code> first (or Campaign Name), inherits IG/Geo/Placements/Attribution from live (ACTIVE) ad sets or PAUSED ad sets when blank, and uses Sheet <strong>Budget &amp; Bid</strong>.';
-    adsetBanner?.classList.remove('hidden');
+    if (adsetBanner) {
+      adsetBanner.innerHTML = '<strong>➕ Existing Campaign Ad Set Mode:</strong> Required: <code>Account</code>, <code>Campaign ID</code> (or <code>Campaign Name</code>), <code>Budget</code>, <code>Bid Strategy</code>, <code>Bid / ROAS</code>, <code>Root</code>, <code>Language</code>, <code>Ad #</code> / <code>Ads</code>. Optional: <code>IG</code>, <code>State</code>, <code>Attribution</code>, <code>Placements</code> — <strong>if left blank, copies IG/Geo/Placements/Attribution from live (ACTIVE) ad sets first, or PAUSED ad sets if none are live</strong> (always uses Sheet Budget &amp; Bid).';
+      adsetBanner.classList.remove('hidden');
+    }
     if (copyBtn) copyBtn.textContent = '📋 Copy Ad Set Sheet Format';
     if (pastedEl) pastedEl.placeholder = 'Account\tCampaign ID\tCampaign Name\tBudget\tBid Strategy\tBid / ROAS\tRoot\tLanguage\tAd #\tAds\tStart #\tStatus\tIG\tState\tAttribution\tPartnership\nMA1\t120252333182270015\tAT Uttar Pradesh state Camp  IG 18 CPT ABO\t2282\tCost Cap\t70\tLT5\tHindi\t23,21,14,13,22,24,31,32\t8\t1\tACTIVE\t\t\t\tAuto';
+    btnAds?.classList.add('hidden');
     btnAdset?.classList.remove('hidden');
     btnSync?.classList.add('hidden');
     btnQueue?.classList.add('hidden');
@@ -14210,6 +14229,7 @@ function openSheetLaunchModal(mode = 'campaign') {
     adsetBanner?.classList.add('hidden');
     if (copyBtn) copyBtn.textContent = '📋 Copy Campaign Sheet Format';
     if (pastedEl) pastedEl.placeholder = 'Account\tCampaign Name\tState\tProduct\tIG\tBudget Mode\tBudget\tBid Strategy\tBid / ROAS\tAttribution\tPartnership\tSource\tRoot\tLanguage\tAd #\tAds\tStart #\tStatus\tLaunch Time\nMA1\tMH | IG 16 | ABO 711 | Camp 1\tMaharashtra\tAT\tIG 16\tABO\t500\tCost Cap\t140\t7-1-1\tAuto\tdrive\tSWAP\tHindi\t1,2,4,7\t4\t1\tACTIVE\t14:30';
+    btnAds?.classList.add('hidden');
     btnAdset?.classList.add('hidden');
     btnSync?.classList.remove('hidden');
     btnQueue?.classList.remove('hidden');
@@ -14221,6 +14241,16 @@ function openSheetLaunchModal(mode = 'campaign') {
 }
 
 function copySheetLaunchTemplate() {
+  if (STATE.sheetLaunchMode === 'ads') {
+    const header = ['Account', 'Ad Set ID', 'Campaign ID', 'Campaign Name', 'Ad Set Name', 'Root', 'Language', 'Ad #', 'Ads', 'Start #', 'Status', 'Partnership'].join('\t');
+    const row1 = ['MA1', '120252333182280015', '120252333182270015', 'AT Uttar Pradesh state Camp  IG 18 CPT ABO', 'AT SWAP Hindi Series 1', 'SWAP', 'Hindi', '139,126,136,129', '4', '1', 'ACTIVE', 'Auto'].join('\t');
+    const tpl = `${header}\n${row1}`;
+    navigator.clipboard?.writeText(tpl).then(
+      () => showToast('Copied Ads-in-Existing-AdSet Sheet Format — paste into A1!', 'success'),
+      () => showToast('Columns: Account, Ad Set ID, Campaign ID, Campaign Name, Ad Set Name, Root, Language, Ad #, Ads, Start #, Status, Partnership', 'info')
+    );
+    return;
+  }
   if (STATE.sheetLaunchMode === 'adset') {
     const header = ['Account', 'Campaign ID', 'Campaign Name', 'Budget', 'Bid Strategy', 'Bid / ROAS', 'Root', 'Language', 'Ad #', 'Ads', 'Start #', 'Status', 'IG', 'State', 'Attribution', 'Partnership'].join('\t');
     const row1 = ['MA1', '120252333182270015', 'AT Uttar Pradesh state Camp  IG 18 CPT ABO', '2282', 'Cost Cap', '70', 'LT5', 'Hindi', '23,21,14,13,22,24,31,32', '8', '1', 'ACTIVE', '', '', '', 'Auto'].join('\t');
@@ -14348,20 +14378,21 @@ function renderSheetLaunchPreview() {
       return `${a.offer}${a.lang ? `/${a.lang}` : ''} [${a.mediaSource}, ${nums}]`;
     }).join(' · ');
     const isAdsetMode = STATE.sheetLaunchMode === 'adset';
-    const stateTxt = (isAdsetMode && c.stateBlank) ? 'Auto (Live/Paused Camp)' : locNameLabel(c.state);
-    const igTxt = (isAdsetMode && c.igBlank) ? 'Auto (Live/Paused IG)' : c.ig;
+    const isAdsMode = STATE.sheetLaunchMode === 'ads';
+    const stateTxt = isAdsMode ? 'Existing Ad Set' : ((isAdsetMode && c.stateBlank) ? 'Auto (Live/Paused Camp)' : locNameLabel(c.state));
+    const igTxt = isAdsMode ? (c.adsetId ? `AdSet ID: ${c.adsetId}` : 'Match by Name / Root+Lang') : ((isAdsetMode && c.igBlank) ? 'Auto (Live/Paused IG)' : c.ig);
     return `
     <tr class="hover:bg-slate-50/70">
       <td class="p-2.5"><input type="checkbox" ${c.selected ? 'checked' : ''} onchange="toggleSheetLaunchRow(${idx}, this.checked)" /></td>
       <td class="p-2.5 font-bold text-slate-900">${esc(c.accountName)}</td>
-      <td class="p-2.5 font-bold text-slate-900 max-w-[220px]" title="${esc(c.campName)}"><div class="truncate">${esc(c.campName)}</div>${c.campaignId ? `<div class="text-[10px] font-mono font-normal text-indigo-600">ID: ${esc(c.campaignId)}</div>` : ''}</td>
+      <td class="p-2.5 font-bold text-slate-900 max-w-[220px]" title="${esc(c.campName)}"><div class="truncate">${esc(c.campName)}</div>${c.campaignId ? `<div class="text-[10px] font-mono font-normal text-indigo-600">Camp ID: ${esc(c.campaignId)}</div>` : ''}${c.adsetId ? `<div class="text-[10px] font-mono font-normal text-emerald-700">AdSet ID: ${esc(c.adsetId)}</div>` : ''}</td>
       <td class="p-2.5">
-        <div class="font-semibold ${isAdsetMode && c.stateBlank ? 'text-amber-700' : 'text-indigo-700'}">${esc(stateTxt)}${c.excludeState ? ` <span class="text-rose-600">(excl ${esc(c.excludeState)})</span>` : ''}</div>
+        <div class="font-semibold ${(isAdsetMode && c.stateBlank) || isAdsMode ? 'text-amber-700' : 'text-indigo-700'}">${esc(stateTxt)}${c.excludeState ? ` <span class="text-rose-600">(excl ${esc(c.excludeState)})</span>` : ''}</div>
         <div class="text-[11px] ${isAdsetMode && c.igBlank ? 'text-amber-700 font-semibold' : 'text-slate-500'}">${esc(igTxt)}</div>
       </td>
       <td class="p-2.5 whitespace-nowrap">
-        <div class="font-semibold text-slate-800">${esc(c.budgetMode)} ₹${c.budget} · ${esc(bidInfo)}</div>
-        <div class="text-[11px] text-slate-500">${esc(c.attribution)} · Partner ${esc(c.partnership)}</div>
+        <div class="font-semibold text-slate-800">${isAdsMode ? 'Existing Ad Set (No budget/bid change)' : `${esc(c.budgetMode)} ₹${c.budget} · ${esc(bidInfo)}`}</div>
+        <div class="text-[11px] text-slate-500">${isAdsMode ? `Partner ${esc(c.partnership)}` : `${esc(c.attribution)} · Partner ${esc(c.partnership)}`}</div>
       </td>
       <td class="p-2.5 max-w-[260px]">
         <span class="font-bold text-slate-700">${(c.adsets || []).length} set(s):</span>
@@ -14409,14 +14440,28 @@ async function commitSheetLaunch(mode = 'queue') {
     };
   });
 
+  const isAdsPush = mode === 'ads_existing';
   const isSyncLike = mode === 'sync' || mode === 'adset_existing';
   const existingOnly = mode === 'adset_existing';
-  const btnId = mode === 'launch' ? 'btnSheetLaunchNow' : (mode === 'adset_existing' ? 'btnSheetAdsetLaunchNow' : (mode === 'sync' ? 'btnSheetSyncExisting' : 'btnSheetStageQueue'));
-  const busyTitle = isSyncLike
-    ? `${existingOnly ? 'Launching Ad Sets in Existing' : 'Syncing / Fixing'} ${itemsToStage.length} Campaign(s)...`
-    : (mode === 'launch' ? `Launching ${itemsToStage.length} Sheet Campaign(s)...` : `Adding ${itemsToStage.length} Sheet Campaign(s) to Queue...`);
-  await withBusyAction('sheet_launch_commit', busyTitle, isSyncLike ? 'Matching Campaign IDs, copying live/paused ad set IG/Geo/Attribution & pushing Ad # with Sheet Bid/Budget...' : 'Staging campaigns and starting Meta launch pipeline...', btnId, async () => {
+  const btnId = isAdsPush ? 'btnSheetPushAdsNow' : (mode === 'launch' ? 'btnSheetLaunchNow' : (mode === 'adset_existing' ? 'btnSheetAdsetLaunchNow' : (mode === 'sync' ? 'btnSheetSyncExisting' : 'btnSheetStageQueue')));
+  const busyTitle = isAdsPush
+    ? `Pushing Ads into ${itemsToStage.length} Existing Ad Set Group(s)...`
+    : (isSyncLike
+      ? `${existingOnly ? 'Launching Ad Sets in Existing' : 'Syncing / Fixing'} ${itemsToStage.length} Campaign(s)...`
+      : (mode === 'launch' ? `Launching ${itemsToStage.length} Sheet Campaign(s)...` : `Adding ${itemsToStage.length} Sheet Campaign(s) to Queue...`));
+  await withBusyAction('sheet_launch_commit', busyTitle, isAdsPush ? 'Pushing Ad # / Drive creatives directly into existing Ad Sets (skipping already-active ads)...' : (isSyncLike ? 'Matching Campaign IDs, copying live/paused ad set IG/Geo/Attribution & pushing Ad # with Sheet Bid/Budget...' : 'Staging campaigns and starting Meta launch pipeline...'), btnId, async () => {
     try {
+      if (isAdsPush) {
+        closeModal('modalSheetLaunch');
+        const chosenStatus = stOverride === 'SHEET' ? (itemsToStage[0].launchStatus || 'ACTIVE') : stOverride;
+        showLiveBanner(8, `Pushing Ads into existing Ad Sets (${itemsToStage.length} group(s))...`);
+        await api('/api/launch/sheet-push-ads', {
+          method: 'POST',
+          body: JSON.stringify({ campaigns: itemsToStage, launchStatus: chosenStatus })
+        });
+        showToast(`Started Sheet Ads Push for ${itemsToStage.length} group(s)! Check Live Logs for progress.`, 'success');
+        return;
+      }
       if (isSyncLike) {
         closeModal('modalSheetLaunch');
         const chosenStatus = stOverride === 'SHEET' ? (itemsToStage[0].launchStatus || 'ACTIVE') : stOverride;

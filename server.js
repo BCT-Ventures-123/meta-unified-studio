@@ -231,7 +231,7 @@ const {
   parseLaunchWorkbookAllTabs,
   parseScheduledLaunchTime
 } = require('./lib/sheet_launch');
-const { syncSheetCampaigns } = require('./lib/sheet_sync');
+const { syncSheetCampaigns, pushAdsIntoExistingAdSets } = require('./lib/sheet_sync');
 
 const PORT = process.env.PORT || 3000;
 const HOST = process.env.HOST || undefined;
@@ -2645,6 +2645,30 @@ const server = http.createServer(async (req, res) => {
         userName: session.displayName,
         jobId: job.jobId,
         existingOnly: !!body.existingOnly,
+        onLog: (msg, type = 'info') => broadcast('log', { jobId: job.jobId, owner: session.username, type, msg })
+      })
+        .then(resData => broadcast('sheet_sync_done', { ...resData, jobId: job.jobId, owner: session.username }))
+        .catch(err => broadcast('sheet_sync_done', { ok: false, jobId: job.jobId, owner: session.username, error: err.message || String(err) }))
+        .finally(() => finishJob(job.jobId));
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/launch/sheet-push-ads') {
+      const body = await readJsonBody(req);
+      const campaigns = Array.isArray(body.campaigns) ? body.campaigns : [];
+      if (!campaigns.length) return sendJson(res, 400, { ok: false, error: 'No ad sets selected to push ads into.' });
+      const acctList = Array.from(new Set(campaigns.map(c => String(c.accountName || '').toUpperCase()).filter(Boolean)));
+      const preflight = preFlightCheckAccounts(acctList, campaigns.length * 4, { allowBusyQueue: true });
+      if (!preflight.ok && !body.ignoreWarnings) {
+        return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
+      }
+      const job = registerJob({ owner: session.username, task: 'Sheet Ads Push', accounts: acctList });
+      sendJson(res, 202, { ok: true, started: true, jobId: job.jobId, count: campaigns.length, warnings: preflight.warnings });
+      pushAdsIntoExistingAdSets({
+        campaigns,
+        launchStatus: body.launchStatus || 'ACTIVE',
+        userName: session.displayName,
+        jobId: job.jobId,
         onLog: (msg, type = 'info') => broadcast('log', { jobId: job.jobId, owner: session.username, type, msg })
       })
         .then(resData => broadcast('sheet_sync_done', { ...resData, jobId: job.jobId, owner: session.username }))

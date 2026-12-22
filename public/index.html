@@ -402,6 +402,9 @@
             <button onclick="openSheetLaunchModal('adset')" id="btnOpenSheetAdsetLaunchFromCamp" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 transition shadow-sm" title="Launch NEW Ad Sets into EXISTING campaigns (auto-copies IG, Geo &amp; Attribution from live/paused ad sets when blank; uses Sheet Budget &amp; Bid)">
               <span>➕ Ad Sets in Existing Camp (Sheet)</span>
             </button>
+            <button onclick="openSheetLaunchModal('ads')" id="btnOpenSheetAdsPushFromCamp" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-indigo-50 text-indigo-800 border border-indigo-200 hover:bg-indigo-100 transition shadow-sm" title="Push MORE Ads (Ad # / Start #) into EXISTING Ad Sets by Ad Set ID or Campaign ID">
+              <span>🎬 Ads in Existing Ad Set (Sheet)</span>
+            </button>
             <button onclick="handleValidateAll()" id="btnValidate" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white text-slate-700 border border-slate-300 hover:bg-slate-50 transition shadow-sm">
               <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-600"></i>
               <span>Validate Selected</span>
@@ -414,6 +417,9 @@
           <div id="launchAdsetTopActions" class="hidden flex items-center gap-2 flex-wrap">
             <button onclick="openSheetLaunchModal('adset')" id="btnOpenSheetAdsetLaunch" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 transition shadow-sm" title="Launch NEW Ad Sets into EXISTING campaigns from Excel or Google Sheet (copies IG/Geo/Attribution from live/paused ad sets if blank; uses Sheet Budget &amp; Bid)">
               <span>➕ Launch Ad Sets from Sheet</span>
+            </button>
+            <button onclick="openSheetLaunchModal('ads')" id="btnOpenSheetAdsPushFromAdset" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-indigo-50 text-indigo-800 border border-indigo-200 hover:bg-indigo-100 transition shadow-sm" title="Push MORE Ads (Ad # / Start #) into EXISTING Ad Sets by Ad Set ID or Campaign ID">
+              <span>🎬 Push Ads into Existing Ad Set (Sheet)</span>
             </button>
             <button onclick="loadExistingCampaignsForAdsetLaunch()" id="btnAslLoadCamps" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 transition shadow-sm">
               <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
@@ -3289,6 +3295,7 @@
         <span id="sheetLaunchSelCount" class="text-[11px] font-semibold text-slate-600">0 campaign(s) selected</span>
         <div class="flex items-center gap-2">
           <button type="button" onclick="closeModal('modalSheetLaunch')" class="px-4 py-2 rounded-xl font-semibold bg-slate-100">Cancel</button>
+          <button type="button" onclick="commitSheetLaunch('ads_existing')" id="btnSheetPushAdsNow" class="hidden px-4 py-2 rounded-xl font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm" title="Push Ad # / Start # ads directly into the specified Existing Ad Sets (by Ad Set ID or Campaign ID + Ad Set Name)">🎬 Push Ads into Existing Ad Sets</button>
           <button type="button" onclick="commitSheetLaunch('adset_existing')" id="btnSheetAdsetLaunchNow" class="hidden px-4 py-2 rounded-xl font-bold bg-amber-600 hover:bg-amber-700 text-white shadow-sm" title="Launch new Ad Sets into the specified Existing Campaign IDs/Names (copies IG/Geo/Attribution from live or paused ad set when blank; uses Sheet Budget &amp; Bid)">➕ Launch Ad Sets into Existing Campaigns</button>
           <button type="button" onclick="commitSheetLaunch('sync')" id="btnSheetSyncExisting" class="px-4 py-2 rounded-xl font-bold bg-amber-600 hover:bg-amber-700 text-white shadow-sm" title="Check live Meta without duplicating existing campaigns: add missing ad sets, push missing Ad # / Top Ads, and pause extras above target (6)">🔧 Sync / Fix Existing (Keep 6)</button>
           <button type="button" onclick="commitSheetLaunch('queue')" id="btnSheetStageQueue" class="px-4 py-2 rounded-xl font-semibold bg-indigo-600 hover:bg-indigo-700 text-white">Add Selected to Queue</button>
