@@ -148,6 +148,12 @@ const {
   readPermanentCsv
 } = require('./lib/activity_log');
 const {
+  initDailyCounters,
+  setDailyCountersBroadcaster,
+  getDailyCounters,
+  fetchLiveAgeBreakdown
+} = require('./lib/daily_counters');
+const {
   authenticateLogin,
   getSessionFromRequest,
   issueSessionCookie,
@@ -221,7 +227,8 @@ const {
   parseTabularText,
   matchOfferFolderName,
   readLaunchSheetRows,
-  parseLaunchSheetRows
+  parseLaunchSheetRows,
+  parseScheduledLaunchTime
 } = require('./lib/sheet_launch');
 const { syncSheetCampaigns } = require('./lib/sheet_sync');
 
@@ -273,6 +280,9 @@ function broadcast(eventName, payload) {
 }
 
 setActivityBroadcaster(sseSend);
+
+setDailyCountersBroadcaster(broadcast);
+initDailyCounters();
 
 setGatewayBroadcaster(broadcast);
 
@@ -510,6 +520,7 @@ async function buildBootstrapPayload(session) {
     topAdsLastScannedAt: (getLastTopAdsScan() && getLastTopAdsScan().scannedAt) || 0,
     panelViews: getUserPanelViews(session.username),
     queues: getQueuesSnapshot(),
+    dailyCounters: getDailyCounters(),
     stagedQueue: st.stagedQueue || [],
     launchHistory: (st.launchHistory || []).slice(-25).reverse(),
     teamActivity: (st.teamActivity || []).slice(0, 40)
@@ -1820,6 +1831,20 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, await buildBootstrapPayload(session));
     }
 
+    if (req.method === 'GET' && pathname === '/api/daily-counters') {
+      const date = reqUrl.searchParams.get('date') || '';
+      const account = reqUrl.searchParams.get('account') || 'ALL';
+      const refresh = reqUrl.searchParams.get('refresh') === '1';
+      return sendJson(res, 200, getDailyCounters({ date, account, refresh }));
+    }
+
+    if (req.method === 'GET' && pathname === '/api/counters/age-breakdown') {
+      const accounts = reqUrl.searchParams.get('accounts') || 'ALL';
+      const includePaused = reqUrl.searchParams.get('includePaused') === '1';
+      const refresh = reqUrl.searchParams.get('refresh') === '1';
+      return sendJson(res, 200, await fetchLiveAgeBreakdown({ accounts, includePaused, refresh }));
+    }
+
     // ── GOOGLE DRIVE API ROUTES ──
     if (req.method === 'GET' && pathname === '/api/drive/offers') {
       const prod = reqUrl.searchParams.get('product') || 'AT';
@@ -2079,6 +2104,46 @@ const server = http.createServer(async (req, res) => {
       const queue = deleteQueueItem(body.uid);
       broadcast('queue_changed', { stagedQueue: queue, by: session.displayName });
       return sendJson(res, 200, { ok: true, stagedQueue: queue });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/queue/schedule') {
+      const body = await readJsonBody(req);
+      const uids = Array.isArray(body.uids) ? body.uids.map(String) : (body.uid ? [String(body.uid)] : []);
+      if (!uids.length) return sendJson(res, 400, { ok: false, error: 'Missing campaign uid to schedule.' });
+      const rawTime = String(body.scheduledTime || '').trim();
+      const rawDate = String(body.scheduledDate || '').trim();
+      let parsed = null;
+      if (rawTime && !body.clear) {
+        parsed = parseScheduledLaunchTime(rawTime, rawDate);
+        if (!parsed || parsed.error) {
+          return sendJson(res, 400, { ok: false, error: (parsed && parsed.error) || 'Invalid 24h time (use HH:MM).' });
+        }
+      }
+      const curSt = loadStore();
+      for (const uid of uids) {
+        const q = (curSt.stagedQueue || []).find(x => String(x.uid) === uid);
+        if (!q || q.status === 'published' || q.status === 'launching') continue;
+        if (parsed) {
+          updateQueueItemPatch(uid, {
+            scheduledAt: parsed.scheduledAt,
+            scheduledDateIst: parsed.scheduledDateIst,
+            scheduledTimeIst: parsed.scheduledTimeIst,
+            scheduledDisplay: parsed.scheduledDisplay,
+            statusText: `Scheduled ⏰ ${parsed.scheduledDisplay}`
+          });
+        } else {
+          updateQueueItemPatch(uid, {
+            scheduledAt: null,
+            scheduledDateIst: '',
+            scheduledTimeIst: '',
+            scheduledDisplay: '',
+            statusText: q.status === 'validated' ? 'Ready (Validated)' : 'Draft'
+          });
+        }
+      }
+      const freshSt = loadStore();
+      broadcast('queue_changed', { stagedQueue: freshSt.stagedQueue, by: session.displayName });
+      return sendJson(res, 200, { ok: true, scheduled: parsed, stagedQueue: freshSt.stagedQueue });
     }
 
     if (req.method === 'POST' && pathname === '/api/queue/clear-launched') {
@@ -2591,6 +2656,9 @@ const server = http.createServer(async (req, res) => {
       }
 
       const job = registerJob({ owner: session.username, task: 'Launch', accounts: acctList });
+      for (const it of items) {
+        if (it && it.uid) updateQueueItemPatch(it.uid, { scheduledAt: null, scheduledDateIst: '', scheduledTimeIst: '', scheduledDisplay: '' });
+      }
       sendJson(res, 202, { ok: true, started: true, jobId: job.jobId, count: items.length, warnings: preflight.warnings });
       handleLaunchQueue(items, launchStatus, session, job)
         .then(resData => broadcast('launch_done', resData))
@@ -4017,6 +4085,51 @@ server.listen(PORT, HOST, () => {
   if (noSched) console.log('   Schedulers OFF (STUDIO_NO_SCHEDULERS=1)');
   if (!noSched) startRulesScheduler(broadcast);
   if (!noSched) require('./lib/drive_index').startDriveIndexScheduler();
+  if (!noSched) {
+    // Scheduled Draft Campaign Launch Timer (checks every 30s for due 24h IST timers)
+    let schedLaunchBusy = false;
+    setInterval(async () => {
+      if (schedLaunchBusy) return;
+      schedLaunchBusy = true;
+      try {
+        const stNow = loadStore();
+        const nowMs = Date.now();
+        const due = (stNow.stagedQueue || []).filter(q =>
+          q
+          && q.scheduledAt
+          && !['published', 'launching', 'stopped'].includes(q.status)
+          && Date.parse(q.scheduledAt) <= nowMs
+        );
+        if (!due.length) return;
+        for (const item of due) {
+          updateQueueItemPatch(item.uid, {
+            status: 'launching',
+            statusText: `⏰ Scheduled Launch (${item.scheduledDisplay || 'Timer'})...`,
+            scheduledAt: null
+          });
+        }
+        const byStatus = new Map();
+        for (const item of due) {
+          const stKey = item.launchStatus === 'PAUSED' ? 'PAUSED' : 'ACTIVE';
+          if (!byStatus.has(stKey)) byStatus.set(stKey, []);
+          byStatus.get(stKey).push(item);
+        }
+        const schedSession = { username: 'launch-timer', displayName: '⏰ Launch Timer' };
+        for (const [stMode, batch] of byStatus.entries()) {
+          const accts = Array.from(new Set(batch.map(x => String(x.accountName || '').toUpperCase()).filter(Boolean)));
+          const job = registerJob({ owner: 'launch-timer', task: 'Scheduled Launch', accounts: accts });
+          broadcast('log', { jobId: job.jobId, type: 'info', msg: `⏰ Launch Timer triggered for ${batch.length} scheduled campaign(s): ${batch.map(b => b.campName).join(', ')}` });
+          handleLaunchQueue(batch, stMode, schedSession, job)
+            .then(resData => broadcast('launch_done', resData))
+            .catch(err => broadcast('launch_done', { ok: false, jobId: job.jobId, owner: 'launch-timer', error: err.message || String(err), results: [] }));
+        }
+      } catch (e) {
+        console.warn('[ScheduledLaunchTick]', e.message);
+      } finally {
+        schedLaunchBusy = false;
+      }
+    }, 30000).unref();
+  }
   if (!noSched) {
     let overnightTickBusy = false;
     setInterval(async () => {

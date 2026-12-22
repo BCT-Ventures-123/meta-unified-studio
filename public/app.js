@@ -553,6 +553,36 @@ function connectSSE() {
     renderAccountMeterStrip();
   });
 
+  es.addEventListener('daily_counters', e => {
+    const d = JSON.parse(e.data || '{}');
+    if (d && d.ok) {
+      STATE.dailyCountersToday = d;
+      const selDate = document.getElementById('dailyCounterDateInput')?.value || d.today;
+      if (!STATE.dailyCounters || selDate === d.today) {
+        const acct = document.getElementById('dailyCounterAcctSelect')?.value || 'ALL';
+        if (acct === 'ALL') {
+          STATE.dailyCounters = d;
+        } else {
+          const b = (d.byAccount && d.byAccount[acct]) || {};
+          STATE.dailyCounters = {
+            ...d,
+            account: acct,
+            totals: {
+              campsLaunched: b.campsLaunched || 0,
+              adsetsLaunched: b.adsetsLaunched || 0,
+              adsLaunched: b.adsLaunched || 0,
+              campsPaused: b.campsPaused || 0,
+              adsetsPaused: b.adsetsPaused || 0,
+              adsPaused: b.adsPaused || 0
+            }
+          };
+        }
+        renderDailyCounterStrip();
+      }
+      renderAccountMeterStrip();
+    }
+  });
+
   es.addEventListener('queue_changed', e => {
     const d = JSON.parse(e.data || '{}');
     if (Array.isArray(d.stagedQueue)) {
@@ -907,6 +937,13 @@ function renderAccountMeterStrip() {
 
     const todayTxt = st.callsToday != null ? ` · Today ${st.callsToday}` : '';
     const metaNote = st.metaPct ? `Meta API header: ${st.metaPct}%` : 'Idle / Low';
+    const dcMap = (STATE.dailyCountersToday && STATE.dailyCountersToday.byAccount) || (STATE.dailyCounters && STATE.dailyCounters.byAccount) || {};
+    const dc = dcMap[name] || {};
+    const dcLaunchParts = [dc.campsLaunched ? `${dc.campsLaunched}C` : '', dc.adsetsLaunched ? `${dc.adsetsLaunched}AS` : '', dc.adsLaunched ? `${dc.adsLaunched}Ad` : ''].filter(Boolean);
+    const dcPauseParts = [dc.campsPaused ? `${dc.campsPaused}C` : '', dc.adsetsPaused ? `${dc.adsetsPaused}AS` : '', dc.adsPaused ? `${dc.adsPaused}Ad` : ''].filter(Boolean);
+    const dcLine = (dcLaunchParts.length || dcPauseParts.length)
+      ? `<div class="flex items-center justify-between text-[9px] font-semibold border-t border-black/5 pt-0.5"><span class="text-emerald-700">${dcLaunchParts.length ? `▲ ${dcLaunchParts.join('/')}` : ''}</span><span class="text-rose-700">${dcPauseParts.length ? `⏸ ${dcPauseParts.join('/')}` : ''}</span></div>`
+      : '';
     return `
       <div class="shrink-0 rounded-xl border ${ring} px-2.5 py-1.5 min-w-[158px] space-y-1">
         <div class="flex items-center justify-between gap-1.5 text-[11px]">
@@ -920,9 +957,569 @@ function renderAccountMeterStrip() {
           <span class="truncate" title="${esc(lk ? lk.detail : st.lastReason || 'Ready')}">${esc(statusTxt)}</span>
           ${adminAction}
         </div>
+        ${dcLine}
       </div>`;
   }).join('');
 }
+
+function renderDailyCounterStrip() {
+  const d = STATE.dailyCounters;
+  if (!d) return;
+  const dateInput = document.getElementById('dailyCounterDateInput');
+  const acctSel = document.getElementById('dailyCounterAcctSelect');
+  const badgesEl = document.getElementById('dailyCounterBadges');
+  const btnToday = document.getElementById('btnDailyToday');
+  const btnYest = document.getElementById('btnDailyYesterday');
+
+  if (dateInput && d.date) {
+    dateInput.value = d.date;
+    if (d.today) dateInput.max = d.today;
+  }
+  if (acctSel) {
+    const curVal = acctSel.value || d.account || 'ALL';
+    const names = STATE.accounts.length ? STATE.accounts.map(a => a.name) : Object.keys(d.byAccount || {});
+    const opts = ['<option value="ALL">All Accounts</option>', ...names.map(n => `<option value="${esc(n)}">${esc(n)}</option>`)].join('');
+    if (acctSel.innerHTML !== opts) acctSel.innerHTML = opts;
+    acctSel.value = names.includes(curVal) || curVal === 'ALL' ? curVal : 'ALL';
+  }
+  const activeCls = 'bg-[#1877F2] text-white shadow-sm';
+  const idleCls = 'text-slate-600 hover:bg-white';
+  if (btnToday) btnToday.className = `px-2 py-0.5 rounded-md font-semibold transition ${d.date === d.today ? activeCls : idleCls}`;
+  if (btnYest) btnYest.className = `px-2 py-0.5 rounded-md font-semibold transition ${d.date === d.yesterday ? activeCls : idleCls}`;
+
+  const t = d.totals || {};
+  const scopeLabel = (d.account && d.account !== 'ALL') ? `${d.account} · ` : '';
+  if (badgesEl) {
+    badgesEl.innerHTML = `
+      <span class="px-2 py-0.5 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold" title="${esc(scopeLabel)}Campaigns Launched on ${esc(d.date)}">🚀 Camps +${t.campsLaunched || 0}</span>
+      <span class="px-2 py-0.5 rounded-lg bg-blue-50 text-blue-800 border border-blue-200 font-bold" title="${esc(scopeLabel)}Ad Sets Launched on ${esc(d.date)}">📦 Ad Sets +${t.adsetsLaunched || 0}</span>
+      <span class="px-2 py-0.5 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 font-bold" title="${esc(scopeLabel)}Ads Launched on ${esc(d.date)}">🎯 Ads +${t.adsLaunched || 0}</span>
+      <span class="px-2 py-0.5 rounded-lg bg-rose-50 text-rose-800 border border-rose-200 font-bold" title="${esc(scopeLabel)}Campaigns Paused/Stopped on ${esc(d.date)}">⏸ Camps ${t.campsPaused || 0}</span>
+      <span class="px-2 py-0.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 font-bold" title="${esc(scopeLabel)}Ad Sets Paused/Stopped on ${esc(d.date)}">⏸ Ad Sets ${t.adsetsPaused || 0}</span>
+      <span class="px-2 py-0.5 rounded-lg bg-orange-50 text-orange-800 border border-orange-200 font-bold" title="${esc(scopeLabel)}Ads Paused/Stopped on ${esc(d.date)}">⏸ Ads ${t.adsPaused || 0}</span>
+    `;
+  }
+
+  const pop = document.getElementById('dailyCounterPopover');
+  if (pop && !pop.classList.contains('hidden')) {
+    renderDailyCounterPopoverBody(d);
+  }
+  if (STATE.activeMode === 'counters') {
+    renderCountersPanelSection();
+  }
+}
+
+function initCountersPanelView() {
+  renderDailyCounterStrip();
+  renderCountersPanelSection();
+  if (!STATE.ageBreakdown && !STATE.ageLoading) {
+    scanAgeBreakdown(false);
+  } else {
+    renderAgeBreakdownView();
+  }
+}
+
+function renderCountersPanelSection() {
+  const d = STATE.dailyCounters;
+  if (!d) return;
+  const pDate = document.getElementById('panelCounterDateInput');
+  const pAcct = document.getElementById('panelCounterAcctSelect');
+  const dLbl = document.getElementById('panelCounterDateLabel');
+  const sLbl = document.getElementById('panelCounterScopeLabel');
+  const cardsEl = document.getElementById('panelCounterCards');
+  const acctEl = document.getElementById('panelCounterAcctTable');
+  const d7El = document.getElementById('panelCounter7dTable');
+
+  if (pDate && d.date) {
+    pDate.value = d.date;
+    if (d.today) pDate.max = d.today;
+  }
+  if (pAcct) {
+    const names = STATE.accounts.length ? STATE.accounts.map(a => a.name) : Object.keys(d.byAccount || {});
+    const opts = ['<option value="ALL">All Accounts</option>', ...names.map(n => `<option value="${esc(n)}">${esc(n)}</option>`)].join('');
+    if (pAcct.innerHTML !== opts) pAcct.innerHTML = opts;
+    pAcct.value = names.includes(d.account) || d.account === 'ALL' ? d.account : 'ALL';
+  }
+  if (dLbl) dLbl.textContent = d.date || 'Today';
+  if (sLbl) sLbl.textContent = d.account === 'ALL' ? 'All Accounts' : d.account;
+
+  const t = d.totals || {};
+  if (cardsEl) {
+    const kpis = [
+      { lbl: 'Campaigns Launched', val: `+${t.campsLaunched || 0}`, cls: 'bg-emerald-50 border-emerald-200 text-emerald-900' },
+      { lbl: 'Ad Sets Launched', val: `+${t.adsetsLaunched || 0}`, cls: 'bg-blue-50 border-blue-200 text-blue-900' },
+      { lbl: 'Ads Launched', val: `+${t.adsLaunched || 0}`, cls: 'bg-indigo-50 border-indigo-200 text-indigo-900' },
+      { lbl: 'Campaigns Paused', val: `${t.campsPaused || 0}`, cls: 'bg-rose-50 border-rose-200 text-rose-900' },
+      { lbl: 'Ad Sets Paused', val: `${t.adsetsPaused || 0}`, cls: 'bg-amber-50 border-amber-200 text-amber-900' },
+      { lbl: 'Ads Paused', val: `${t.adsPaused || 0}`, cls: 'bg-orange-50 border-orange-200 text-orange-900' }
+    ];
+    cardsEl.innerHTML = kpis.map(k => `<div class="rounded-xl border ${k.cls} p-3"><div class="text-[10px] font-semibold opacity-80">${esc(k.lbl)}</div><div class="text-lg font-extrabold mt-0.5">${esc(k.val)}</div></div>`).join('');
+  }
+
+  // Reuse popover table builders into panel containers safely
+  const tmpWrap = { acctWrap: acctEl, daysWrap: d7El };
+  if (tmpWrap.acctWrap) {
+    const entries = Object.entries(d.byAccount || {});
+    const tot = Object.values(d.byAccount || {}).reduce((acc, v) => {
+      acc.campsLaunched += v.campsLaunched || 0;
+      acc.adsetsLaunched += v.adsetsLaunched || 0;
+      acc.adsLaunched += v.adsLaunched || 0;
+      acc.campsPaused += v.campsPaused || 0;
+      acc.adsetsPaused += v.adsetsPaused || 0;
+      acc.adsPaused += v.adsPaused || 0;
+      return acc;
+    }, { campsLaunched: 0, adsetsLaunched: 0, adsLaunched: 0, campsPaused: 0, adsetsPaused: 0, adsPaused: 0 });
+    tmpWrap.acctWrap.innerHTML = `
+      <table class="w-full text-left text-xs">
+        <thead class="bg-slate-50 text-slate-600 border-b border-slate-200 sticky top-0">
+          <tr>
+            <th class="p-2 font-bold">Account</th>
+            <th class="p-2 font-bold text-emerald-700 text-right">Camps +</th>
+            <th class="p-2 font-bold text-blue-700 text-right">Ad Sets +</th>
+            <th class="p-2 font-bold text-indigo-700 text-right">Ads +</th>
+            <th class="p-2 font-bold text-rose-700 text-right">Camps ⏸</th>
+            <th class="p-2 font-bold text-amber-700 text-right">Ad Sets ⏸</th>
+            <th class="p-2 font-bold text-orange-700 text-right">Ads ⏸</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100">
+          ${entries.map(([name, v]) => `
+            <tr class="hover:bg-slate-50 cursor-pointer ${d.account === name ? 'bg-indigo-50/70' : ''}" onclick="selectDailyCounterAccount('${esc(name)}')">
+              <td class="p-2 font-bold text-slate-900">${esc(name)}</td>
+              <td class="p-2 text-right font-semibold text-emerald-700">${v.campsLaunched || 0}</td>
+              <td class="p-2 text-right font-semibold text-blue-700">${v.adsetsLaunched || 0}</td>
+              <td class="p-2 text-right font-semibold text-indigo-700">${v.adsLaunched || 0}</td>
+              <td class="p-2 text-right font-semibold text-rose-700">${v.campsPaused || 0}</td>
+              <td class="p-2 text-right font-semibold text-amber-700">${v.adsetsPaused || 0}</td>
+              <td class="p-2 text-right font-semibold text-orange-700">${v.adsPaused || 0}</td>
+            </tr>`).join('')}
+        </tbody>
+        <tfoot class="bg-slate-100/80 border-t border-slate-200 font-bold">
+          <tr>
+            <td class="p-2 text-slate-900">TOTAL</td>
+            <td class="p-2 text-right text-emerald-800">${tot.campsLaunched}</td>
+            <td class="p-2 text-right text-blue-800">${tot.adsetsLaunched}</td>
+            <td class="p-2 text-right text-indigo-800">${tot.adsLaunched}</td>
+            <td class="p-2 text-right text-rose-800">${tot.campsPaused}</td>
+            <td class="p-2 text-right text-amber-800">${tot.adsetsPaused}</td>
+            <td class="p-2 text-right text-orange-800">${tot.adsPaused}</td>
+          </tr>
+        </tfoot>
+      </table>`;
+  }
+  if (tmpWrap.daysWrap) {
+    const rows = Array.isArray(d.recentDays) ? d.recentDays : [];
+    tmpWrap.daysWrap.innerHTML = `
+      <table class="w-full text-left text-xs">
+        <thead class="bg-slate-50 text-slate-600 border-b border-slate-200 sticky top-0">
+          <tr>
+            <th class="p-2 font-bold">Date (IST)</th>
+            <th class="p-2 font-bold text-emerald-700 text-right">Camps +</th>
+            <th class="p-2 font-bold text-blue-700 text-right">Ad Sets +</th>
+            <th class="p-2 font-bold text-indigo-700 text-right">Ads +</th>
+            <th class="p-2 font-bold text-rose-700 text-right">Camps ⏸</th>
+            <th class="p-2 font-bold text-amber-700 text-right">Ad Sets ⏸</th>
+            <th class="p-2 font-bold text-orange-700 text-right">Ads ⏸</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100">
+          ${rows.map(r => `
+            <tr class="hover:bg-slate-50 cursor-pointer ${r.date === d.date ? 'bg-indigo-50/70 font-bold' : ''}" onclick="setDailyCounterQuickDate('${esc(r.date)}')">
+              <td class="p-2 text-slate-900">${esc(r.date)}${r.date === d.today ? ' <span class="text-[10px] text-emerald-700">(Today)</span>' : (r.date === d.yesterday ? ' <span class="text-[10px] text-slate-500">(Yesterday)</span>' : '')}</td>
+              <td class="p-2 text-right font-semibold text-emerald-700">${r.campsLaunched || 0}</td>
+              <td class="p-2 text-right font-semibold text-blue-700">${r.adsetsLaunched || 0}</td>
+              <td class="p-2 text-right font-semibold text-indigo-700">${r.adsLaunched || 0}</td>
+              <td class="p-2 text-right font-semibold text-rose-700">${r.campsPaused || 0}</td>
+              <td class="p-2 text-right font-semibold text-amber-700">${r.adsetsPaused || 0}</td>
+              <td class="p-2 text-right font-semibold text-orange-700">${r.adsPaused || 0}</td>
+            </tr>`).join('')}
+        </tbody>
+      </table>`;
+  }
+}
+
+function ageLabelText(key) {
+  return ({ d0: 'Today (0d)', d1: '1 Day Old', d2: '2 Days Old', d3: '3 Days Old', d4: '4 Days Old', d5p: '5+ Days Old' })[key] || key;
+}
+
+function ageBadgeCls(key) {
+  return ({
+    d0: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+    d1: 'bg-blue-50 text-blue-800 border-blue-200',
+    d2: 'bg-indigo-50 text-indigo-800 border-indigo-200',
+    d3: 'bg-amber-50 text-amber-800 border-amber-200',
+    d4: 'bg-orange-50 text-orange-800 border-orange-200',
+    d5p: 'bg-rose-50 text-rose-800 border-rose-200'
+  })[key] || 'bg-slate-100 text-slate-700 border-slate-200';
+}
+
+async function scanAgeBreakdown(refresh = true) {
+  const acctSel = document.getElementById('ageAcctFilter');
+  const includePaused = !!document.getElementById('ageIncludePausedChk')?.checked;
+  const accounts = acctSel?.value || 'ALL';
+  STATE.ageLoading = true;
+  STATE.ageExpandedIds = STATE.ageExpandedIds || new Set();
+  const sumEl = document.getElementById('ageSummaryWrap');
+  if (sumEl && !STATE.ageBreakdown) {
+    sumEl.innerHTML = '<div class="p-4 text-center text-xs text-slate-500">Scanning Campaigns &amp; Ad Sets from Meta...</div>';
+  }
+  await withBusyAction('scan_age_breakdown', 'Scanning Campaign & Ad Set Ages...', 'Fetching live creation dates across Meta accounts...', 'btnScanAge', async () => {
+    try {
+      const qs = new URLSearchParams({ accounts: 'ALL', includePaused: includePaused ? '1' : '0', refresh: refresh ? '1' : '0' });
+      const data = await api(`/api/counters/age-breakdown?${qs.toString()}`);
+      if (data && data.ok) {
+        STATE.ageBreakdown = data;
+        if (acctSel) {
+          const cur = acctSel.value || accounts;
+          const opts = ['<option value="ALL">All Accounts</option>', ...(data.accounts || []).map(a => `<option value="${esc(a)}">${esc(a)}</option>`)].join('');
+          if (acctSel.innerHTML !== opts) acctSel.innerHTML = opts;
+          acctSel.value = (data.accounts || []).includes(cur) || cur === 'ALL' ? cur : 'ALL';
+        }
+        renderAgeBreakdownView();
+        if (data.errors && data.errors.length) {
+          showToast(`Age scan done with ${data.errors.length} account error(s): ${data.errors[0]}`, 'warn');
+        }
+      }
+    } catch (e) {
+      showErrorBanner(e.message);
+    } finally {
+      STATE.ageLoading = false;
+    }
+  });
+}
+
+function onAgeFilterChange() {
+  renderAgeBreakdownView();
+}
+
+function setAgeBucketFilter(bucketKey) {
+  STATE.ageBucketFilter = bucketKey || 'ALL';
+  document.querySelectorAll('.age-filter-btn').forEach(btn => {
+    const k = btn.getAttribute('data-age');
+    const active = k === STATE.ageBucketFilter;
+    btn.classList.toggle('ring-2', active);
+    btn.classList.toggle('ring-[#1877F2]', active);
+    btn.classList.toggle('ring-offset-1', active);
+  });
+  renderAgeCampaignsList();
+}
+
+function renderAgeBreakdownView() {
+  const data = STATE.ageBreakdown;
+  const sumEl = document.getElementById('ageSummaryWrap');
+  if (!data || !sumEl) return;
+
+  const acctFilter = document.getElementById('ageAcctFilter')?.value || 'ALL';
+  const scopeAcct = acctFilter !== 'ALL' && data.byAccount && data.byAccount[acctFilter]
+    ? data.byAccount[acctFilter]
+    : data.summary;
+
+  const renderBucketRow = (title, b) => {
+    const keys = ['d0', 'd1', 'd2', 'd3', 'd4', 'd5p'];
+    return `
+      <div class="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+          <span class="text-xs font-bold text-slate-800">${esc(title)}</span>
+          <span class="px-2 py-0.5 rounded-full bg-slate-900 text-white text-[11px] font-bold">Total: ${b.total || 0}</span>
+        </div>
+        <div class="grid grid-cols-3 sm:grid-cols-6 gap-2 text-xs">
+          ${keys.map(k => `
+            <button type="button" onclick="setAgeBucketFilter('${k}')" class="rounded-xl border ${ageBadgeCls(k)} p-2 text-left hover:shadow-sm transition">
+              <div class="text-[10px] font-semibold opacity-80">${esc(ageLabelText(k))}</div>
+              <div class="text-base font-extrabold">${b[k] || 0}</div>
+            </button>`).join('')}
+        </div>
+      </div>`;
+  };
+
+  const acctRows = Object.entries(data.byAccount || {});
+  const matrixHtml = acctRows.length > 1 ? `
+    <div class="border border-slate-200 rounded-xl overflow-hidden">
+      <div class="bg-slate-50 px-3 py-2 border-b border-slate-200 text-xs font-bold text-slate-700 flex items-center justify-between">
+        <span>Per-Account Age Matrix (Campaigns / Ad Sets)</span>
+        <span class="text-[10px] text-slate-500 font-normal">Click any account row to filter below</span>
+      </div>
+      <div class="overflow-x-auto">
+        <table class="w-full text-left text-[11px]">
+          <thead class="bg-slate-50 text-slate-600 border-b border-slate-200">
+            <tr>
+              <th class="p-2 font-bold">Account</th>
+              <th class="p-2 font-bold text-right">Camps (Total)</th>
+              <th class="p-2 font-bold text-right">Ad Sets (Total)</th>
+              <th class="p-2 font-bold text-right text-emerald-700">Today (0d)</th>
+              <th class="p-2 font-bold text-right text-blue-700">1 Day</th>
+              <th class="p-2 font-bold text-right text-indigo-700">2 Days</th>
+              <th class="p-2 font-bold text-right text-amber-700">3 Days</th>
+              <th class="p-2 font-bold text-right text-orange-700">4 Days</th>
+              <th class="p-2 font-bold text-right text-rose-700">5+ Days</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100">
+            ${acctRows.map(([name, val]) => `
+              <tr class="hover:bg-slate-50 cursor-pointer ${acctFilter === name ? 'bg-indigo-50/70' : ''}" onclick="document.getElementById('ageAcctFilter').value='${esc(name)}';onAgeFilterChange();">
+                <td class="p-2 font-bold text-slate-900">${esc(name)}</td>
+                <td class="p-2 text-right font-bold">${val.campaigns?.total || 0}</td>
+                <td class="p-2 text-right font-bold">${val.adsets?.total || 0}</td>
+                <td class="p-2 text-right">${val.campaigns?.d0 || 0}C / <strong>${val.adsets?.d0 || 0}</strong>AS</td>
+                <td class="p-2 text-right">${val.campaigns?.d1 || 0}C / <strong>${val.adsets?.d1 || 0}</strong>AS</td>
+                <td class="p-2 text-right">${val.campaigns?.d2 || 0}C / <strong>${val.adsets?.d2 || 0}</strong>AS</td>
+                <td class="p-2 text-right">${val.campaigns?.d3 || 0}C / <strong>${val.adsets?.d3 || 0}</strong>AS</td>
+                <td class="p-2 text-right">${val.campaigns?.d4 || 0}C / <strong>${val.adsets?.d4 || 0}</strong>AS</td>
+                <td class="p-2 text-right">${val.campaigns?.d5p || 0}C / <strong>${val.adsets?.d5p || 0}</strong>AS</td>
+              </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>` : '';
+
+  sumEl.innerHTML = `
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+      ${renderBucketRow(`Campaigns by Age (${acctFilter === 'ALL' ? 'All Accounts' : acctFilter})`, scopeAcct.campaigns || {})}
+      ${renderBucketRow(`Ad Sets by Age (${acctFilter === 'ALL' ? 'All Accounts' : acctFilter})`, scopeAcct.adsets || {})}
+    </div>
+    ${matrixHtml}`;
+
+  renderAgeCampaignsList();
+}
+
+function renderAgeCampaignsList() {
+  const data = STATE.ageBreakdown;
+  const wrap = document.getElementById('ageCampaignsWrap');
+  if (!data || !wrap) return;
+
+  const acctFilter = document.getElementById('ageAcctFilter')?.value || 'ALL';
+  const bucketFilter = STATE.ageBucketFilter || 'ALL';
+  const q = String(document.getElementById('ageSearchInput')?.value || '').trim().toLowerCase();
+  const expanded = STATE.ageExpandedIds || new Set();
+
+  const camps = (data.campaigns || []).filter(c => {
+    if (acctFilter !== 'ALL' && c.account !== acctFilter) return false;
+    if (bucketFilter !== 'ALL') {
+      const campHit = c.ageBucket === bucketFilter;
+      const setHit = (c.adsets || []).some(a => a.ageBucket === bucketFilter);
+      if (!campHit && !setHit) return false;
+    }
+    if (q) {
+      const hay = `${c.account} ${c.campaignName} ${(c.adsets || []).map(a => a.name).join(' ')}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  if (!camps.length) {
+    wrap.innerHTML = '<div class="p-6 text-center text-xs text-slate-400 border border-slate-200 rounded-xl">No campaigns/ad sets match the current filters.</div>';
+    return;
+  }
+
+  wrap.innerHTML = camps.map(c => {
+    const isExp = expanded.has(c.campaignId);
+    const sets = (c.adsets || []).filter(a => {
+      if (bucketFilter !== 'ALL' && a.ageBucket !== bucketFilter && c.ageBucket !== bucketFilter) return false;
+      if (q && !c.campaignName.toLowerCase().includes(q) && !a.name.toLowerCase().includes(q)) return false;
+      return true;
+    });
+    const keys = ['d0', 'd1', 'd2', 'd3', 'd4', 'd5p'];
+    const setSummaryPills = keys
+      .filter(k => (c.adsetCounts && c.adsetCounts[k] > 0))
+      .map(k => `<span class="px-1.5 py-0.5 rounded border text-[10px] font-semibold ${ageBadgeCls(k)}">${c.adsetCounts[k]}× ${esc(ageLabelText(k))}</span>`)
+      .join(' ');
+
+    return `
+      <div class="border border-slate-200 rounded-xl overflow-hidden bg-white">
+        <div onclick="toggleAgeCampExpand('${esc(c.campaignId)}')" class="p-3 flex flex-wrap items-center justify-between gap-2 cursor-pointer hover:bg-slate-50 transition">
+          <div class="flex flex-wrap items-center gap-2 min-w-0">
+            <span class="text-slate-400 font-bold text-xs">${isExp ? '▾' : '▸'}</span>
+            <span class="px-2 py-0.5 rounded-lg bg-slate-900 text-white text-[10px] font-bold">${esc(c.account)}</span>
+            <span class="px-2 py-0.5 rounded-lg border text-[10px] font-bold ${ageBadgeCls(c.ageBucket)}">${esc(ageLabelText(c.ageBucket))} · ${esc(c.createdIstDate)}</span>
+            <span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${c.status === 'ACTIVE' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'}">${esc(c.status)}</span>
+            <span class="font-bold text-slate-900 text-xs truncate max-w-[380px]" title="${esc(c.campaignName)}">${esc(c.campaignName)}</span>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="text-[11px] font-bold text-slate-600">${(c.adsets || []).length} Ad Set(s):</span>
+            ${setSummaryPills || '<span class="text-[10px] text-slate-400">0 ad sets</span>'}
+          </div>
+        </div>
+        ${isExp ? `
+          <div class="border-t border-slate-200 bg-slate-50/60 divide-y divide-slate-100">
+            ${sets.length ? sets.map(a => `
+              <div class="px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${a.status === 'ACTIVE' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'}">${esc(a.status)}</span>
+                  <span class="font-semibold text-slate-800 truncate">${esc(a.name)}</span>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                  <span class="text-[11px] text-slate-500">Created: ${esc(a.createdIstDate)}</span>
+                  <span class="px-2 py-0.5 rounded-lg border text-[10px] font-bold ${ageBadgeCls(a.ageBucket)}">${esc(ageLabelText(a.ageBucket))} (${a.ageDays}d)</span>
+                </div>
+              </div>`).join('') : '<div class="p-3 text-center text-[11px] text-slate-400">No ad sets match filter.</div>'}
+          </div>` : ''}
+      </div>`;
+  }).join('');
+}
+
+function toggleAgeCampExpand(campId) {
+  STATE.ageExpandedIds = STATE.ageExpandedIds || new Set();
+  if (STATE.ageExpandedIds.has(campId)) STATE.ageExpandedIds.delete(campId);
+  else STATE.ageExpandedIds.add(campId);
+  renderAgeCampaignsList();
+}
+
+function toggleAllAgeCampaigns(expand) {
+  STATE.ageExpandedIds = new Set();
+  if (expand && STATE.ageBreakdown && Array.isArray(STATE.ageBreakdown.campaigns)) {
+    STATE.ageBreakdown.campaigns.forEach(c => STATE.ageExpandedIds.add(c.campaignId));
+  }
+  renderAgeCampaignsList();
+}
+
+function renderDailyCounterPopoverBody(d) {
+  const dateLbl = document.getElementById('dailyCounterPopoverDate');
+  const scopeLbl = document.getElementById('dailyCounter7dScope');
+  const acctWrap = document.getElementById('dailyCounterAcctTableWrap');
+  const daysWrap = document.getElementById('dailyCounter7dWrap');
+  if (dateLbl) dateLbl.textContent = d.date || 'Today';
+  if (scopeLbl) scopeLbl.textContent = d.account === 'ALL' ? 'All Accounts' : d.account;
+
+  if (acctWrap) {
+    const entries = Object.entries(d.byAccount || {});
+    const tot = Object.values(d.byAccount || {}).reduce((acc, v) => {
+      acc.campsLaunched += v.campsLaunched || 0;
+      acc.adsetsLaunched += v.adsetsLaunched || 0;
+      acc.adsLaunched += v.adsLaunched || 0;
+      acc.campsPaused += v.campsPaused || 0;
+      acc.adsetsPaused += v.adsetsPaused || 0;
+      acc.adsPaused += v.adsPaused || 0;
+      return acc;
+    }, { campsLaunched: 0, adsetsLaunched: 0, adsLaunched: 0, campsPaused: 0, adsetsPaused: 0, adsPaused: 0 });
+    acctWrap.innerHTML = `
+      <table class="w-full text-left text-[11px]">
+        <thead class="bg-slate-50 text-slate-600 border-b border-slate-200">
+          <tr>
+            <th class="p-2 font-bold">Account</th>
+            <th class="p-2 font-bold text-emerald-700 text-right">Camps +</th>
+            <th class="p-2 font-bold text-blue-700 text-right">Ad Sets +</th>
+            <th class="p-2 font-bold text-indigo-700 text-right">Ads +</th>
+            <th class="p-2 font-bold text-rose-700 text-right">Camps ⏸</th>
+            <th class="p-2 font-bold text-amber-700 text-right">Ad Sets ⏸</th>
+            <th class="p-2 font-bold text-orange-700 text-right">Ads ⏸</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100">
+          ${entries.map(([name, v]) => `
+            <tr class="hover:bg-slate-50 cursor-pointer ${d.account === name ? 'bg-indigo-50/70' : ''}" onclick="selectDailyCounterAccount('${esc(name)}')">
+              <td class="p-2 font-bold text-slate-900">${esc(name)}</td>
+              <td class="p-2 text-right font-semibold text-emerald-700">${v.campsLaunched || 0}</td>
+              <td class="p-2 text-right font-semibold text-blue-700">${v.adsetsLaunched || 0}</td>
+              <td class="p-2 text-right font-semibold text-indigo-700">${v.adsLaunched || 0}</td>
+              <td class="p-2 text-right font-semibold text-rose-700">${v.campsPaused || 0}</td>
+              <td class="p-2 text-right font-semibold text-amber-700">${v.adsetsPaused || 0}</td>
+              <td class="p-2 text-right font-semibold text-orange-700">${v.adsPaused || 0}</td>
+            </tr>`).join('')}
+        </tbody>
+        <tfoot class="bg-slate-100/80 border-t border-slate-200 font-bold">
+          <tr>
+            <td class="p-2 text-slate-900">TOTAL</td>
+            <td class="p-2 text-right text-emerald-800">${tot.campsLaunched}</td>
+            <td class="p-2 text-right text-blue-800">${tot.adsetsLaunched}</td>
+            <td class="p-2 text-right text-indigo-800">${tot.adsLaunched}</td>
+            <td class="p-2 text-right text-rose-800">${tot.campsPaused}</td>
+            <td class="p-2 text-right text-amber-800">${tot.adsetsPaused}</td>
+            <td class="p-2 text-right text-orange-800">${tot.adsPaused}</td>
+          </tr>
+        </tfoot>
+      </table>`;
+  }
+
+  if (daysWrap) {
+    const rows = Array.isArray(d.recentDays) ? d.recentDays : [];
+    daysWrap.innerHTML = `
+      <table class="w-full text-left text-[11px]">
+        <thead class="bg-slate-50 text-slate-600 border-b border-slate-200">
+          <tr>
+            <th class="p-2 font-bold">Date (IST)</th>
+            <th class="p-2 font-bold text-emerald-700 text-right">Camps +</th>
+            <th class="p-2 font-bold text-blue-700 text-right">Ad Sets +</th>
+            <th class="p-2 font-bold text-indigo-700 text-right">Ads +</th>
+            <th class="p-2 font-bold text-rose-700 text-right">Camps ⏸</th>
+            <th class="p-2 font-bold text-amber-700 text-right">Ad Sets ⏸</th>
+            <th class="p-2 font-bold text-orange-700 text-right">Ads ⏸</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100">
+          ${rows.map(r => `
+            <tr class="hover:bg-slate-50 cursor-pointer ${r.date === d.date ? 'bg-indigo-50/70 font-bold' : ''}" onclick="setDailyCounterQuickDate('${esc(r.date)}')">
+              <td class="p-2 text-slate-900">${esc(r.date)}${r.date === d.today ? ' <span class="text-[9px] text-emerald-700">(Today)</span>' : (r.date === d.yesterday ? ' <span class="text-[9px] text-slate-500">(Yesterday)</span>' : '')}</td>
+              <td class="p-2 text-right font-semibold text-emerald-700">${r.campsLaunched || 0}</td>
+              <td class="p-2 text-right font-semibold text-blue-700">${r.adsetsLaunched || 0}</td>
+              <td class="p-2 text-right font-semibold text-indigo-700">${r.adsLaunched || 0}</td>
+              <td class="p-2 text-right font-semibold text-rose-700">${r.campsPaused || 0}</td>
+              <td class="p-2 text-right font-semibold text-amber-700">${r.adsetsPaused || 0}</td>
+              <td class="p-2 text-right font-semibold text-orange-700">${r.adsPaused || 0}</td>
+            </tr>`).join('')}
+        </tbody>
+      </table>`;
+  }
+}
+
+async function fetchDailyCounters({ date = '', account = '', refresh = false } = {}) {
+  const dateVal = date || document.getElementById('dailyCounterDateInput')?.value || '';
+  const acctVal = account || document.getElementById('dailyCounterAcctSelect')?.value || 'ALL';
+  try {
+    const qs = new URLSearchParams();
+    if (dateVal) qs.set('date', dateVal);
+    if (acctVal) qs.set('account', acctVal);
+    if (refresh) qs.set('refresh', '1');
+    const data = await api(`/api/daily-counters?${qs.toString()}`);
+    if (data && data.ok) {
+      STATE.dailyCounters = data;
+      if (data.date === data.today && data.account === 'ALL') STATE.dailyCountersToday = data;
+      renderDailyCounterStrip();
+      renderAccountMeterStrip();
+    }
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+function setDailyCounterQuickDate(modeOrDate) {
+  const d = STATE.dailyCounters || {};
+  let next = modeOrDate;
+  if (modeOrDate === 'today') next = d.today || '';
+  else if (modeOrDate === 'yesterday') next = d.yesterday || '';
+  const inp = document.getElementById('dailyCounterDateInput');
+  if (inp && next) inp.value = next;
+  fetchDailyCounters({ date: next });
+}
+
+function selectDailyCounterAccount(acctName) {
+  const sel = document.getElementById('dailyCounterAcctSelect');
+  if (sel) sel.value = acctName || 'ALL';
+  fetchDailyCounters({ account: acctName || 'ALL' });
+}
+
+function onDailyCounterFilterChange() {
+  fetchDailyCounters({});
+}
+
+function toggleDailyCounterBreakdown(ev) {
+  if (ev) ev.stopPropagation();
+  const pop = document.getElementById('dailyCounterPopover');
+  if (!pop) return;
+  const hidden = pop.classList.contains('hidden');
+  if (hidden) {
+    pop.classList.remove('hidden');
+    if (STATE.dailyCounters) renderDailyCounterPopoverBody(STATE.dailyCounters);
+  } else {
+    pop.classList.add('hidden');
+  }
+}
+
+function closeDailyCounterBreakdown() {
+  document.getElementById('dailyCounterPopover')?.classList.add('hidden');
+}
+
+document.addEventListener('click', () => {
+  const pop = document.getElementById('dailyCounterPopover');
+  if (pop && !pop.classList.contains('hidden')) pop.classList.add('hidden');
+});
 
 async function forceUnlockAccount(acctName) {
   try {
@@ -951,6 +1548,7 @@ async function bootstrapWorkspace() {
   renderQueue();
   renderLaunchHistory();
   renderAccountMeterStrip();
+  renderDailyCounterStrip();
   renderTeamActivity();
   loadRulesState().catch(() => {});
   lucide.createIcons();
@@ -962,6 +1560,7 @@ async function refreshBootstrapQuiet() {
     applyBootstrapData(data);
     renderQueue();
     renderLaunchHistory();
+    renderDailyCounterStrip();
     renderTeamActivity();
   } catch {}
 }
@@ -1006,6 +1605,13 @@ function applyBootstrapData(data) {
   STATE.adCopies = data.adCopies || {};
   STATE.queue = Array.isArray(data.stagedQueue) ? data.stagedQueue : [];
   STATE.launchHistory = data.launchHistory || [];
+  if (data.dailyCounters && data.dailyCounters.ok) {
+    STATE.dailyCountersToday = data.dailyCounters;
+    const selDate = document.getElementById('dailyCounterDateInput')?.value;
+    if (!STATE.dailyCounters || !selDate || selDate === data.dailyCounters.today) {
+      STATE.dailyCounters = data.dailyCounters;
+    }
+  }
   populateDropdowns();
   if (typeof renderPanelUserViewsControls === 'function') renderPanelUserViewsControls();
   if (typeof renderQueuePanel === 'function') renderQueuePanel();
@@ -1119,7 +1725,7 @@ document.addEventListener('DOMContentLoaded', mountGeoPickers);
 function switchMode(mode) {
   STATE.activeMode = mode;
   localStorage.setItem('studio_mode', mode);
-  ['launch', 'panel', 'analyzer', 'topads', 'rules', 'tools', 'pin', 'logs', 'basegroups'].forEach(m => {
+  ['launch', 'panel', 'analyzer', 'topads', 'rules', 'tools', 'pin', 'logs', 'basegroups', 'counters'].forEach(m => {
     const el = document.getElementById(`view-${m}`);
     if (el) el.classList.toggle('hidden', m !== mode);
     const btn = document.getElementById(`modeBtn-${m}`);
@@ -1136,6 +1742,7 @@ function switchMode(mode) {
   if (mode === 'logs' && typeof initActivityLogsView === 'function') initActivityLogsView();
   if (mode === 'pin' && typeof initPinCampaignsView === 'function') initPinCampaignsView();
   if (mode === 'basegroups' && typeof initBaseGroupsView === 'function') initBaseGroupsView();
+  if (mode === 'counters' && typeof initCountersPanelView === 'function') initCountersPanelView();
   lucide.createIcons();
 }
 
@@ -2258,6 +2865,7 @@ function resetBuilderForm() {
   document.getElementById('btnSaveToQueueText').textContent = 'Add Campaign to Queue';
   document.getElementById('btnCancelEdit').classList.add('hidden');
   updateDuplicateUiState();
+  clearBuilderScheduleTimer();
   STATE.builderAdSets = [];
   addBuilderAdSet();
   onBuilderAccountChange({ forceUrl: true });
@@ -2273,6 +2881,50 @@ function resetBuilderForm() {
 
 function cancelEditQueue() {
   resetBuilderForm();
+}
+
+function setBuilderSchedulePreset(hhmm) {
+  const el = document.getElementById('fScheduleTime');
+  if (el) el.value = hhmm;
+}
+
+function clearBuilderScheduleTimer() {
+  const d = document.getElementById('fScheduleDate');
+  const t = document.getElementById('fScheduleTime');
+  if (d) d.value = '';
+  if (t) t.value = '';
+}
+
+function parse24hTimeClient(rawTime, rawDate = '') {
+  const txt = String(rawTime || '').trim();
+  if (!txt) return null;
+  let datePart = String(rawDate || '').trim();
+  let timePart = txt;
+  const dtM = txt.match(/^(\d{4}-\d{2}-\d{2})[\sT]+(.+)$/);
+  if (dtM) { datePart = dtM[1]; timePart = dtM[2].trim(); }
+  const m = timePart.match(/^(\d{1,2})[:.](\d{2})$/) || timePart.match(/^(\d{2})(\d{2})$/);
+  if (!m) return { error: `Invalid 24h time "${txt}" (expected HH:MM e.g. 14:30)` };
+  const hh = parseInt(m[1], 10);
+  const mm = parseInt(m[2], 10);
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return { error: `Invalid 24h time "${txt}" (00:00 - 23:59)` };
+  const todayIst = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  let tgtDate = /^\d{4}-\d{2}-\d{2}$/.test(datePart) ? datePart : todayIst;
+  const hhStr = String(hh).padStart(2, '0');
+  const mmStr = String(mm).padStart(2, '0');
+  let ms = Date.parse(`${tgtDate}T${hhStr}:${mmStr}:00+05:30`);
+  if (!datePart && ms <= Date.now() - 60000) {
+    const base = new Date(`${todayIst}T12:00:00+05:30`);
+    base.setUTCDate(base.getUTCDate() + 1);
+    tgtDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(base);
+    ms = Date.parse(`${tgtDate}T${hhStr}:${mmStr}:00+05:30`);
+  }
+  const dayLbl = new Date(ms).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short' });
+  return {
+    scheduledAt: new Date(ms).toISOString(),
+    scheduledDateIst: tgtDate,
+    scheduledTimeIst: `${hhStr}:${mmStr}`,
+    scheduledDisplay: `${dayLbl} ${hhStr}:${mmStr} IST`
+  };
 }
 
 function buildQueueItemFromBuilder(overrides = {}) {
@@ -2307,11 +2959,23 @@ function buildQueueItemFromBuilder(overrides = {}) {
     ? String(overrides.destUrl || '').trim()
     : document.getElementById('fDestUrl').value.trim();
 
+  const rawSchedTime = (document.getElementById('fScheduleTime')?.value || '').trim();
+  const rawSchedDate = (document.getElementById('fScheduleDate')?.value || '').trim();
+  const schedParsed = rawSchedTime ? parse24hTimeClient(rawSchedTime, rawSchedDate) : null;
+  if (schedParsed && schedParsed.error) {
+    showErrorBanner(schedParsed.error);
+    throw new Error(schedParsed.error);
+  }
+
   return {
     uid: overrides.uid || STATE.editingQueueId || `q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
     selected: true,
     status: 'draft',
-    statusText: 'Draft',
+    statusText: schedParsed ? `Scheduled ⏰ ${schedParsed.scheduledDisplay}` : 'Draft',
+    scheduledAt: schedParsed ? schedParsed.scheduledAt : null,
+    scheduledDateIst: schedParsed ? schedParsed.scheduledDateIst : '',
+    scheduledTimeIst: schedParsed ? schedParsed.scheduledTimeIst : '',
+    scheduledDisplay: schedParsed ? schedParsed.scheduledDisplay : '',
     accountName: acctName,
     product: prod,
     state,
@@ -2729,6 +3393,7 @@ function renderQueue() {
                 <span class="px-2 py-0.5 rounded-md bg-slate-900 text-white text-[10px] font-bold">${esc(q.accountName)}</span>
                 <span class="text-xs font-bold text-slate-900 truncate">${esc(q.campName)}</span>
                 <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold ${stColor}">${esc(q.statusText || q.status)}</span>
+                ${q.scheduledAt && q.status !== 'published' ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800" title="Auto-launches at ${esc(q.scheduledDisplay || q.scheduledAt)}">⏰ ${esc(q.scheduledDisplay || q.scheduledTimeIst)}</span>` : ''}
                 ${q.owner ? `<span class="text-[10px] text-slate-400">by ${esc(q.owner)}</span>` : ''}
               </div>
               <p class="text-[11px] text-slate-500 mt-1">${q.budgetMode} ₹${q.budget}/day · ${q.bidStrategy === 'ROAS' ? `ROAS${q.minRoas ? ` ≥ ${q.minRoas}×` : ' (highest value)'}` : `${q.bidStrategy}${q.bid ? ` ₹${q.bid}` : ''}`} · ${(q.adsets || []).length} ad set(s)${q.excludeState ? ` · <span class="text-rose-700 font-semibold">Excl: ${esc(q.excludeState)}</span>` : ''}${(() => { const g = window.GeoPicker ? GeoPicker.summary(q) : null; return g && (g.inc || g.exc) ? ` · <span class="font-semibold text-emerald-700">${g.only ? 'Only ' : '+'}${g.inc} place(s)</span>${g.exc ? ` <span class="font-semibold text-rose-700">−${g.exc}</span>` : ''}` : ''; })()}</p>
@@ -2742,6 +3407,7 @@ function renderQueue() {
             ${canContinue ? `<button onclick="resumeQueueItems(['${esc(q.uid)}'])" class="px-2.5 py-1 rounded-lg bg-amber-500 text-white hover:bg-amber-600 font-semibold shadow-sm" title="Continue from last completed Ad Set (deletes any incomplete mid-way Ad Set automatically)">Continue</button>` : ''}
             ${canDiscardPartial ? `<button onclick="discardQueueCampaign('${esc(q.uid)}', ${cpDone})" class="px-2 py-1 rounded-lg bg-rose-600 text-white hover:bg-rose-700 font-semibold shadow-sm" title="Less than 3 Ad Sets completed — Delete partial campaign from Meta and reset to Draft">Delete &amp; Reset</button>` : ''}
             <button onclick="duplicateQueueItem('${esc(q.uid)}')" class="px-2 py-1 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-semibold" title="Duplicate campaign details while keeping all Ad Sets">Dup</button>
+            ${q.status !== 'published' && q.status !== 'launching' ? `<button onclick="promptQueueItemTimer('${esc(q.uid)}')" class="px-2 py-1 rounded-lg bg-violet-50 text-violet-700 hover:bg-violet-100 font-semibold" title="Set or clear 24h IST auto-launch timer">${q.scheduledAt ? '⏰ Edit' : '⏰ Timer'}</button>` : ''}
             <button onclick="editQueueItem('${esc(q.uid)}')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Edit</button>
             <button onclick="removeQueueItem('${esc(q.uid)}')" class="px-2 py-1 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 font-semibold">✕</button>
           </div>
@@ -2776,6 +3442,23 @@ async function clearCompletedQueue() {
   const res = await api('/api/queue/clear-launched', { method: 'POST', body: JSON.stringify({ onlyMine: STATE.queueScope === 'mine' }) });
   STATE.queue = res.stagedQueue || [];
   renderQueue();
+}
+
+async function promptQueueItemTimer(uid) {
+  const q = STATE.queue.find(x => x.uid === uid);
+  if (!q) return;
+  const cur = q.scheduledDateIst && q.scheduledTimeIst ? `${q.scheduledDateIst} ${q.scheduledTimeIst}` : (q.scheduledTimeIst || '');
+  const val = prompt(`Set 24-hour IST Launch Timer for "${q.campName}"\nExamples: 14:30, 09:00, or 2026-12-23 18:00\nLeave blank to clear timer:`, cur);
+  if (val === null) return;
+  try {
+    const res = await api('/api/queue/schedule', {
+      method: 'POST',
+      body: JSON.stringify({ uid, scheduledTime: val.trim(), clear: !val.trim() })
+    });
+    STATE.queue = res.stagedQueue || STATE.queue;
+    renderQueue();
+    showToast(val.trim() ? `Scheduled "${q.campName}" for ${res.scheduled?.scheduledDisplay || val.trim()}!` : `Cleared timer on "${q.campName}".`, 'success');
+  } catch (e) { showErrorBanner(e.message); }
 }
 
 function editQueueItem(uid) {
@@ -2831,6 +3514,10 @@ function editQueueItem(uid) {
     STATE.campNameManual = false;
   }
   updateNamePreview();
+  const sd = document.getElementById('fScheduleDate');
+  const st = document.getElementById('fScheduleTime');
+  if (sd) sd.value = q.scheduledDateIst || '';
+  if (st) st.value = q.scheduledTimeIst || '';
   document.getElementById('btnSaveToQueueText').textContent = 'Update Staged Campaign';
   document.getElementById('btnCancelEdit').classList.remove('hidden');
 }
@@ -13270,13 +13957,13 @@ function openSheetLaunchModal() {
 }
 
 function copySheetLaunchTemplate() {
-  const header = ['Account', 'Campaign Name', 'State', 'Product', 'IG', 'Budget Mode', 'Budget', 'Bid Strategy', 'Bid / ROAS', 'Attribution', 'Partnership', 'Source', 'Root', 'Language', 'Ad #', 'Ads', 'Start #', 'Status'].join('\t');
-  const row1 = ['MA1', 'MH | IG 16 | ABO 711 | Camp 1', 'Maharashtra', 'AT', 'IG 16', 'ABO', '500', 'Cost Cap', '140', '7-1-1', 'Auto', 'drive', 'SWAP', 'Hindi', '1,2,4,7', '4', '1', 'ACTIVE'].join('\t');
-  const row2 = ['MA1', 'MH | IG 16 | ABO 711 | Camp 1', 'Maharashtra', 'AT', 'IG 16', 'ABO', '500', 'Cost Cap', '140', '7-1-1', 'Auto', 'drive', 'DR 1ST', 'Marathi', '', '6', '1', 'ACTIVE'].join('\t');
+  const header = ['Account', 'Campaign Name', 'State', 'Product', 'IG', 'Budget Mode', 'Budget', 'Bid Strategy', 'Bid / ROAS', 'Attribution', 'Partnership', 'Source', 'Root', 'Language', 'Ad #', 'Ads', 'Start #', 'Status', 'Launch Time'].join('\t');
+  const row1 = ['MA1', 'MH | IG 16 | ABO 711 | Camp 1', 'Maharashtra', 'AT', 'IG 16', 'ABO', '500', 'Cost Cap', '140', '7-1-1', 'Auto', 'drive', 'SWAP', 'Hindi', '1,2,4,7', '4', '1', 'ACTIVE', '14:30'].join('\t');
+  const row2 = ['MA1', 'MH | IG 16 | ABO 711 | Camp 1', 'Maharashtra', 'AT', 'IG 16', 'ABO', '500', 'Cost Cap', '140', '7-1-1', 'Auto', 'drive', 'DR 1ST', 'Marathi', '', '6', '1', 'ACTIVE', '14:30'].join('\t');
   const tpl = `${header}\n${row1}\n${row2}`;
   navigator.clipboard?.writeText(tpl).then(
-    () => showToast('Copied Google Sheet format (with Ad # column after Root & Language) — paste into A1 of your Google Sheet!', 'success'),
-    () => showToast('Use columns: Account, Campaign Name, State, Product, IG, Budget Mode, Budget, Bid Strategy, Bid / ROAS, Attribution, Partnership, Source, Root, Language, Ad #, Ads, Start #, Status', 'info')
+    () => showToast('Copied Google Sheet format (with Launch Time 24h column) — paste into A1 of your Google Sheet!', 'success'),
+    () => showToast('Use columns: Account, Campaign Name, State, Product, IG, Budget Mode, Budget, Bid Strategy, Bid / ROAS, Attribution, Partnership, Source, Root, Language, Ad #, Ads, Start #, Status, Launch Time', 'info')
   );
 }
 
@@ -13328,8 +14015,11 @@ function renderSheetLaunchPreview() {
     return;
   }
   const stOverride = document.getElementById('sheetLaunchStatusOverride')?.value || 'SHEET';
+  const rawTimeOv = (document.getElementById('sheetLaunchScheduleTime')?.value || '').trim();
+  const ovTimeParsed = rawTimeOv ? parse24hTimeClient(rawTimeOv) : null;
   body.innerHTML = list.map((c, idx) => {
     const effStatus = stOverride === 'SHEET' ? (c.launchStatus || 'ACTIVE') : stOverride;
+    const effTimer = (ovTimeParsed && !ovTimeParsed.error) ? ovTimeParsed.scheduledDisplay : (c.scheduledDisplay || '');
     const bidInfo = c.bidStrategy === 'ROAS'
       ? `ROAS ${c.minRoas || 0}x`
       : (c.bidStrategy === 'Highest Volume' ? 'Highest Volume' : `${c.bidStrategy} ₹${c.bid || 0}`);
@@ -13356,7 +14046,7 @@ function renderSheetLaunchPreview() {
         <span class="font-bold text-slate-700">${(c.adsets || []).length} set(s):</span>
         <span class="text-[11px] text-slate-600">${esc(setsTxt)}</span>
       </td>
-      <td class="p-2.5"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${effStatus === 'ACTIVE' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">${esc(effStatus)}</span></td>
+      <td class="p-2.5"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${effStatus === 'ACTIVE' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">${esc(effStatus)}</span>${effTimer ? `<div class="mt-1 text-[10px] font-bold text-indigo-700">⏰ ${esc(effTimer)}</div>` : ''}</td>
     </tr>`;
   }).join('');
 }
@@ -13376,13 +14066,27 @@ async function commitSheetLaunch(mode = 'queue') {
   const selected = (STATE.sheetLaunchCampaigns || []).filter(c => c.selected);
   if (!selected.length) return showErrorBanner('Select at least one campaign from the Sheet preview.');
   const stOverride = document.getElementById('sheetLaunchStatusOverride')?.value || 'SHEET';
+  const rawTimeOv = (document.getElementById('sheetLaunchScheduleTime')?.value || '').trim();
+  const ovTimeParsed = rawTimeOv ? parse24hTimeClient(rawTimeOv) : null;
+  if (ovTimeParsed && ovTimeParsed.error) return showErrorBanner(ovTimeParsed.error);
   const baseTs = Date.now().toString(36);
-  const itemsToStage = selected.map((c, idx) => ({
-    ...c,
-    uid: `q_${baseTs}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
-    selected: true,
-    launchStatus: stOverride === 'SHEET' ? (c.launchStatus || 'ACTIVE') : stOverride
-  }));
+  const itemsToStage = selected.map((c, idx) => {
+    const sched = (ovTimeParsed && !ovTimeParsed.error)
+      ? ovTimeParsed
+      : (c.scheduledAt ? { scheduledAt: c.scheduledAt, scheduledDateIst: c.scheduledDateIst || '', scheduledTimeIst: c.scheduledTimeIst || '', scheduledDisplay: c.scheduledDisplay || '' } : null);
+    return {
+      ...c,
+      uid: `q_${baseTs}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+      selected: true,
+      status: 'draft',
+      statusText: (mode !== 'launch' && sched) ? `Scheduled ⏰ ${sched.scheduledDisplay}` : 'Draft (Sheet)',
+      scheduledAt: (mode !== 'launch' && sched) ? sched.scheduledAt : null,
+      scheduledDateIst: (mode !== 'launch' && sched) ? sched.scheduledDateIst : '',
+      scheduledTimeIst: (mode !== 'launch' && sched) ? sched.scheduledTimeIst : '',
+      scheduledDisplay: (mode !== 'launch' && sched) ? sched.scheduledDisplay : '',
+      launchStatus: stOverride === 'SHEET' ? (c.launchStatus || 'ACTIVE') : stOverride
+    };
+  });
 
   const btnId = mode === 'launch' ? 'btnSheetLaunchNow' : (mode === 'sync' ? 'btnSheetSyncExisting' : 'btnSheetStageQueue');
   const busyTitle = mode === 'sync'

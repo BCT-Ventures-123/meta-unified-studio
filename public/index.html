@@ -277,11 +277,55 @@
             <i data-lucide="layers" class="w-3.5 h-3.5 text-indigo-600"></i>
             <span>Base Groups</span>
           </button>
+          <button onclick="switchMode('counters')" id="modeBtn-counters" class="mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition">
+            <i data-lucide="calendar-clock" class="w-3.5 h-3.5 text-emerald-600"></i>
+            <span>Counter &amp; Age</span>
+          </button>
         </nav>
 
         <!-- ROW 2: SHARED PER-ACCOUNT LIVE API COUNTER & VISIBLE TEAM LOCKS -->
         <div class="flex items-center gap-2 overflow-x-auto thin-scroll pb-0.5" id="accountMeterStrip">
           <!-- Populated dynamically by renderAccountMeterStrip() -->
+        </div>
+
+        <!-- ROW 3: DAILY LAUNCH & PAUSE TIMER COUNTER (QUICK VIEW ACROSS ALL TABS + PAST DATES) -->
+        <div class="relative border-t border-slate-100 pt-1.5" id="dailyCounterWrap">
+          <div class="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="font-bold text-slate-700 inline-flex items-center gap-1">📊 <span>Daily Counter</span></span>
+              <div class="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+                <button type="button" id="btnDailyToday" onclick="setDailyCounterQuickDate('today')" class="px-2 py-0.5 rounded-md font-semibold transition">Today</button>
+                <button type="button" id="btnDailyYesterday" onclick="setDailyCounterQuickDate('yesterday')" class="px-2 py-0.5 rounded-md font-semibold transition">Yesterday</button>
+              </div>
+              <input type="date" id="dailyCounterDateInput" onchange="onDailyCounterFilterChange()" class="rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 outline-none focus:border-[#1877F2]" title="Pick any past date (IST)" />
+              <select id="dailyCounterAcctSelect" onchange="onDailyCounterFilterChange()" class="rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-bold text-slate-700 outline-none focus:border-[#1877F2]" title="Filter daily counters by account">
+                <option value="ALL">All Accounts</option>
+              </select>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5" id="dailyCounterBadges">
+              <!-- Populated dynamically by renderDailyCounterStrip() -->
+            </div>
+            <div class="flex items-center gap-1">
+              <button type="button" onclick="fetchDailyCounters({ refresh: true })" class="px-2 py-0.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 font-semibold" title="Recalculate selected date from historical logs">↻</button>
+              <button type="button" onclick="toggleDailyCounterBreakdown(event)" id="btnDailyBreakdown" class="px-2.5 py-0.5 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 font-bold transition">Accounts / 7d ▾</button>
+              <button type="button" onclick="switchMode('counters')" class="px-2.5 py-0.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold transition" title="Open full Counter &amp; Campaign/Ad Set Age panel">Age Panel ↗</button>
+            </div>
+          </div>
+
+          <div id="dailyCounterPopover" onclick="event.stopPropagation()" class="hidden fixed left-3 right-3 sm:left-auto sm:right-6 top-36 sm:w-[760px] max-h-[75vh] overflow-y-auto thin-scroll rounded-2xl border border-slate-200 bg-white shadow-2xl p-4 text-xs z-50 space-y-3">
+            <div class="flex items-center justify-between gap-2 border-b border-slate-200 pb-2">
+              <div>
+                <h4 class="text-sm font-bold text-slate-900">📊 Daily Account Activity Counter (<span id="dailyCounterPopoverDate">—</span> IST)</h4>
+                <p class="text-[11px] text-slate-500">Live Meta launch &amp; pause counts per account + 7-day history from logs.</p>
+              </div>
+              <button type="button" onclick="closeDailyCounterBreakdown()" class="px-2 py-1 rounded-lg hover:bg-slate-100 text-slate-500 font-bold">✕</button>
+            </div>
+            <div id="dailyCounterAcctTableWrap" class="overflow-x-auto border border-slate-200 rounded-xl"></div>
+            <div>
+              <h5 class="text-xs font-bold text-slate-700 mb-1.5">Last 7 Days Summary (<span id="dailyCounter7dScope">All Accounts</span>)</h5>
+              <div id="dailyCounter7dWrap" class="overflow-x-auto border border-slate-200 rounded-xl"></div>
+            </div>
+          </div>
         </div>
       </div>
     </header>
@@ -647,6 +691,24 @@
                     <button type="button" onclick="verifyBuilderUrl()" id="btnVerifyUrl" class="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 border border-slate-300 hover:bg-slate-200 shrink-0">Verify</button>
                   </div>
                   <div id="urlVerifyBadge" class="mt-1 text-[11px] text-slate-500"></div>
+                </div>
+              </div>
+
+              <div class="rounded-xl border border-indigo-200/80 bg-indigo-50/50 p-2.5 space-y-1.5 text-xs">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="font-bold text-indigo-900">⏰ Auto-Launch Timer (24h IST — Optional)</span>
+                  <button type="button" onclick="clearBuilderScheduleTimer()" class="text-[11px] font-semibold text-slate-500 hover:text-rose-600">Clear Timer</button>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <input type="date" id="fScheduleDate" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold" title="Optional date (leave empty for today / next occurrence)" />
+                  <input type="text" id="fScheduleTime" maxlength="5" placeholder="HH:MM (24h e.g. 14:30)" class="w-40 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-mono font-bold outline-none focus:border-[#1877F2]" title="24-hour IST time (00:00 - 23:59). Campaign stays in Draft and launches automatically at this time." />
+                  <div class="flex flex-wrap items-center gap-1 text-[10px]">
+                    <button type="button" onclick="setBuilderSchedulePreset('06:00')" class="px-1.5 py-0.5 rounded bg-white border border-slate-200 hover:bg-indigo-100 font-semibold">06:00</button>
+                    <button type="button" onclick="setBuilderSchedulePreset('09:00')" class="px-1.5 py-0.5 rounded bg-white border border-slate-200 hover:bg-indigo-100 font-semibold">09:00</button>
+                    <button type="button" onclick="setBuilderSchedulePreset('14:00')" class="px-1.5 py-0.5 rounded bg-white border border-slate-200 hover:bg-indigo-100 font-semibold">14:00</button>
+                    <button type="button" onclick="setBuilderSchedulePreset('18:00')" class="px-1.5 py-0.5 rounded bg-white border border-slate-200 hover:bg-indigo-100 font-semibold">18:00</button>
+                    <button type="button" onclick="setBuilderSchedulePreset('21:00')" class="px-1.5 py-0.5 rounded bg-white border border-slate-200 hover:bg-indigo-100 font-semibold">21:00</button>
+                  </div>
                 </div>
               </div>
 
@@ -2463,6 +2525,86 @@
           </div>
         </div>
       </section>
+
+      <!-- VIEW: DAILY COUNTER & CAMPAIGN/ADSET AGE PANEL -->
+      <section id="view-counters" class="hidden space-y-5">
+        <!-- PART 1: DAILY LAUNCH & PAUSE COUNTER -->
+        <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+            <div>
+              <h2 class="text-base font-bold text-slate-900">📊 Daily Account Counter (Launches &amp; Pauses)</h2>
+              <p class="text-xs text-slate-500">Shows daily Campaigns, Ad Sets, and Ads launched &amp; paused per account, with full past-date lookup from logs.</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 text-xs">
+              <div class="inline-flex items-center rounded-xl border border-slate-200 bg-slate-50 p-0.5">
+                <button type="button" onclick="setDailyCounterQuickDate('today')" class="px-2.5 py-1 rounded-lg font-semibold hover:bg-white">Today</button>
+                <button type="button" onclick="setDailyCounterQuickDate('yesterday')" class="px-2.5 py-1 rounded-lg font-semibold hover:bg-white">Yesterday</button>
+              </div>
+              <input type="date" id="panelCounterDateInput" onchange="setDailyCounterQuickDate(this.value)" class="rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 font-semibold" />
+              <select id="panelCounterAcctSelect" onchange="selectDailyCounterAccount(this.value)" class="rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 font-bold">
+                <option value="ALL">All Accounts</option>
+              </select>
+              <button type="button" onclick="fetchDailyCounters({ refresh: true })" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 font-semibold text-slate-700">↻ Recalculate from Logs</button>
+            </div>
+          </div>
+
+          <div id="panelCounterCards" class="grid grid-cols-2 sm:grid-cols-6 gap-2.5 text-xs"></div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div class="border border-slate-200 rounded-xl overflow-hidden">
+              <div class="bg-slate-50 px-3 py-2 border-b border-slate-200 text-xs font-bold text-slate-700">Per-Account Breakdown (<span id="panelCounterDateLabel">—</span>)</div>
+              <div id="panelCounterAcctTable" class="overflow-x-auto max-h-80 overflow-y-auto thin-scroll"></div>
+            </div>
+            <div class="border border-slate-200 rounded-xl overflow-hidden">
+              <div class="bg-slate-50 px-3 py-2 border-b border-slate-200 text-xs font-bold text-slate-700">Last 7 Days Summary (<span id="panelCounterScopeLabel">All Accounts</span>)</div>
+              <div id="panelCounter7dTable" class="overflow-x-auto max-h-80 overflow-y-auto thin-scroll"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- PART 2: CAMPAIGN & AD SET AGE BREAKDOWN (TODAY / 1D / 2D / 3D / 4D / 5D+ OLD) -->
+        <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+            <div>
+              <h2 class="text-base font-bold text-slate-900">🕒 Campaign &amp; Ad Set Age Breakdown</h2>
+              <p class="text-xs text-slate-500">Live Meta scan grouped by exact IST age: <strong>Today (0d)</strong>, <strong>1 Day Old</strong>, <strong>2 Days Old</strong>, <strong>3 Days Old</strong>, <strong>4 Days Old</strong>, and <strong>5+ Days Old</strong>.</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 text-xs">
+              <select id="ageAcctFilter" onchange="onAgeFilterChange()" class="rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 font-bold">
+                <option value="ALL">All Accounts</option>
+              </select>
+              <label class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 font-semibold cursor-pointer">
+                <input type="checkbox" id="ageIncludePausedChk" onchange="scanAgeBreakdown(true)" />
+                <span>Include Paused</span>
+              </label>
+              <button type="button" onclick="scanAgeBreakdown(true)" id="btnScanAge" class="px-4 py-1.5 rounded-xl bg-[#1877F2] hover:bg-[#1565D8] text-white font-bold shadow-sm">🔍 Scan Live Meta Ages</button>
+            </div>
+          </div>
+
+          <div id="ageSummaryWrap" class="space-y-3"></div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 text-xs pt-1">
+            <div class="flex flex-wrap items-center gap-1.5" id="ageBucketFilterBar">
+              <button type="button" onclick="setAgeBucketFilter('ALL')" data-age="ALL" class="age-filter-btn px-2.5 py-1 rounded-lg border font-bold bg-slate-900 text-white">All Ages</button>
+              <button type="button" onclick="setAgeBucketFilter('d0')" data-age="d0" class="age-filter-btn px-2.5 py-1 rounded-lg border font-semibold bg-emerald-50 text-emerald-800 border-emerald-200">Today (0d)</button>
+              <button type="button" onclick="setAgeBucketFilter('d1')" data-age="d1" class="age-filter-btn px-2.5 py-1 rounded-lg border font-semibold bg-blue-50 text-blue-800 border-blue-200">1 Day Old</button>
+              <button type="button" onclick="setAgeBucketFilter('d2')" data-age="d2" class="age-filter-btn px-2.5 py-1 rounded-lg border font-semibold bg-indigo-50 text-indigo-800 border-indigo-200">2 Days Old</button>
+              <button type="button" onclick="setAgeBucketFilter('d3')" data-age="d3" class="age-filter-btn px-2.5 py-1 rounded-lg border font-semibold bg-amber-50 text-amber-800 border-amber-200">3 Days Old</button>
+              <button type="button" onclick="setAgeBucketFilter('d4')" data-age="d4" class="age-filter-btn px-2.5 py-1 rounded-lg border font-semibold bg-orange-50 text-orange-800 border-orange-200">4 Days Old</button>
+              <button type="button" onclick="setAgeBucketFilter('d5p')" data-age="d5p" class="age-filter-btn px-2.5 py-1 rounded-lg border font-semibold bg-rose-50 text-rose-800 border-rose-200">5+ Days Old</button>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <input type="text" id="ageSearchInput" oninput="renderAgeCampaignsList()" placeholder="Search campaign or ad set..." class="w-56 rounded-xl border border-slate-300 px-3 py-1.5 text-xs outline-none focus:border-[#1877F2]" />
+              <button type="button" onclick="toggleAllAgeCampaigns(true)" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Expand All</button>
+              <button type="button" onclick="toggleAllAgeCampaigns(false)" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Collapse All</button>
+            </div>
+          </div>
+
+          <div id="ageCampaignsWrap" class="space-y-2">
+            <div class="p-8 text-center text-xs text-slate-400 border border-dashed border-slate-200 rounded-xl">Click <strong>🔍 Scan Live Meta Ages</strong> above to inspect every Campaign &amp; Ad Set age (`Today`, `1d`, `2d`, `3d`, `4d`, `5+d Old`).</div>
+          </div>
+        </div>
+      </section>
     </main>
   </div>
 
@@ -3072,7 +3214,7 @@
       <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
         <div>
           <h3 class="text-sm sm:text-base font-bold text-slate-900">📄 Launch Campaigns from Google Sheet or Pasted Table</h3>
-          <p class="text-[11px] text-slate-500">Paste a Google Sheet URL (shared as <strong>Anyone with link can view</strong>) or copy rows directly from Google Sheets/Excel. Put comma-separated ad numbers (e.g. <code>1,2,4,7</code>) in <strong>Ad #</strong> right after Root &amp; Language, or use <strong>Ads</strong> + <strong>Start #</strong>.</p>
+          <p class="text-[11px] text-slate-500">Paste a Google Sheet URL (shared as <strong>Anyone with link can view</strong>) or copy rows directly from Google Sheets/Excel. Put comma-separated ad numbers (e.g. <code>1,2,4,7</code>) in <strong>Ad #</strong>, and optional 24-hour IST timing (e.g. <code>14:30</code> or <code>2026-12-23 09:00</code>) in <strong>Launch Time</strong>.</p>
         </div>
         <button onclick="closeModal('modalSheetLaunch')" class="p-1 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
       </div>
@@ -3084,6 +3226,7 @@
           <option value="ACTIVE">Force All ACTIVE</option>
           <option value="PAUSED">Force All PAUSED</option>
         </select>
+        <input id="sheetLaunchScheduleTime" type="text" oninput="renderSheetLaunchPreview()" placeholder="⏰ Timer 24h (e.g. 14:30)" class="w-40 rounded-xl border border-slate-300 bg-white px-2.5 py-2 font-mono font-semibold outline-none focus:border-[#1877F2]" title="Optional 24-hour IST timer override for all selected campaigns (when saving to Draft/Queue)" />
         <button type="button" onclick="copySheetLaunchTemplate()" class="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold" title="Copy exact column headers + sample rows for Google Sheets">📋 Copy Sheet Format</button>
         <button type="button" onclick="previewSheetLaunchRows()" id="btnSheetLaunchPreview" class="px-4 py-2 rounded-xl bg-[#1877F2] hover:bg-[#1565D8] text-white font-bold">Preview Sheet</button>
       </div>
@@ -3091,7 +3234,7 @@
       <details class="rounded-xl border border-slate-200 bg-slate-50/60 p-2.5">
         <summary class="cursor-pointer font-bold text-slate-700 select-none">Or Paste Google Sheets / CSV Rows Directly (Optional — takes priority if filled)</summary>
         <div class="mt-2 space-y-2">
-          <textarea id="sheetLaunchPastedInput" rows="4" placeholder="Account&#9;Campaign Name&#9;State&#9;Product&#9;IG&#9;Budget Mode&#9;Budget&#9;Bid Strategy&#9;Bid / ROAS&#9;Attribution&#9;Partnership&#9;Source&#9;Root&#9;Language&#9;Ad #&#9;Ads&#9;Start #&#9;Status&#10;MA1&#9;MH | IG 16 | ABO 711 | Camp 1&#9;Maharashtra&#9;AT&#9;IG 16&#9;ABO&#9;500&#9;Cost Cap&#9;140&#9;7-1-1&#9;Auto&#9;drive&#9;SWAP&#9;Hindi&#9;1,2,4,7&#9;4&#9;1&#9;ACTIVE" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-[11px] outline-none focus:border-[#1877F2]"></textarea>
+          <textarea id="sheetLaunchPastedInput" rows="4" placeholder="Account&#9;Campaign Name&#9;State&#9;Product&#9;IG&#9;Budget Mode&#9;Budget&#9;Bid Strategy&#9;Bid / ROAS&#9;Attribution&#9;Partnership&#9;Source&#9;Root&#9;Language&#9;Ad #&#9;Ads&#9;Start #&#9;Status&#9;Launch Time&#10;MA1&#9;MH | IG 16 | ABO 711 | Camp 1&#9;Maharashtra&#9;AT&#9;IG 16&#9;ABO&#9;500&#9;Cost Cap&#9;140&#9;7-1-1&#9;Auto&#9;drive&#9;SWAP&#9;Hindi&#9;1,2,4,7&#9;4&#9;1&#9;ACTIVE&#9;14:30" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-[11px] outline-none focus:border-[#1877F2]"></textarea>
         </div>
       </details>
 
