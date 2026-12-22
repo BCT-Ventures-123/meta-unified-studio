@@ -7,6 +7,17 @@
   function slim(item) {
     return { key: String(item.key), type: String(item.type || 'city'), name: String(item.name || item.key), region: String(item.region || ''), primary_city: String(item.primary_city || '') };
   }
+  function typeBadge(t) {
+    const low = String(t || '').toLowerCase();
+    if (low === 'region') return 'State';
+    if (low === 'subcity') return 'Subcity/Dist';
+    if (low === 'neighborhood') return 'Area';
+    if (low === 'zip') return 'Pin Code';
+    if (low === 'country') return 'Country';
+    return 'City';
+  }
+  const typeTimers = {};
+  const searchSeqs = {};
   function token(list) { return list.length ? `GEO:${JSON.stringify(list.map(slim))}` : ''; }
   function parseToken(str) {
     const out = [];
@@ -23,11 +34,31 @@
     return `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full ${cls} text-[11px] font-semibold">${kind === 'inc' ? '+' : '−'} ${h(label)} <button type="button" onclick="geoPickerRemove('${id}','${kind}',${i})" class="hover:text-slate-900">✕</button></span>`;
   }
 
+  function resultsHtml(id, p) {
+    const res = p.results || [];
+    if (res.length) {
+      return `<div class="max-h-36 overflow-auto space-y-1">${res.map((r, i) => `<div class="flex items-center justify-between gap-2 px-1.5 py-1 rounded bg-white border border-slate-200">
+          <span class="truncate"><strong>${h(r.name)}</strong> <span class="text-[10px] px-1 py-0.5 rounded bg-slate-100 text-slate-600 font-semibold">${h(typeBadge(r.type))}</span>${r.region ? ` <span class="text-slate-400">${h(r.region)}</span>` : ''}</span>
+          <span class="flex gap-1 shrink-0"><button type="button" onclick="geoPickerAdd('${id}','inc',${i})" class="px-1.5 rounded bg-emerald-50 text-emerald-700 font-semibold">+ Include</button><button type="button" onclick="geoPickerAdd('${id}','exc',${i})" class="px-1.5 rounded bg-rose-50 text-rose-700 font-semibold">− Exclude</button></span></div>`).join('')}</div>`;
+    }
+    if (p.busySearch) return '<div class="text-slate-400">Searching Meta locations…</div>';
+    return p.searched ? '<div class="text-slate-400">No matches.</div>' : '';
+  }
+
+  function renderResultsOnly(id) {
+    const p = pickers[id];
+    const root = document.getElementById(id);
+    if (!p || !root) return;
+    const slot = root.querySelector('[data-gp-results]');
+    if (slot) slot.innerHTML = resultsHtml(id, p);
+    const btn = root.querySelector('[data-gp-sbtn]');
+    if (btn) btn.textContent = p.busySearch ? '…' : 'Search';
+  }
+
   function render(id) {
     const p = pickers[id];
     const root = document.getElementById(id);
     if (!p || !root) return;
-    const res = p.results || [];
     const pins = p.pinFound;
     root.innerHTML = `
     <details class="rounded-xl border border-slate-200 bg-slate-50/60 p-2 text-xs" ${p.open ? 'open' : ''} ontoggle="geoPickerToggle('${id}', this.open)">
@@ -35,12 +66,10 @@
         ${p.inc.length || p.exc.length ? `<span class="ml-1 text-emerald-700">+${p.inc.length}</span> <span class="text-rose-700">−${p.exc.length}</span>` : '<span class="text-slate-400 font-normal">(optional)</span>'}</summary>
       <div class="mt-2 space-y-2">
         <div class="flex gap-1.5">
-          <input id="${id}_q" value="${h(p.q || '')}" placeholder="Search Meta: city, state, area…" onkeydown="if(event.key==='Enter'){event.preventDefault();geoPickerSearch('${id}')}" class="flex-1 rounded-lg border border-slate-300 bg-white px-2 py-1">
-          <button type="button" onclick="geoPickerSearch('${id}')" class="px-2.5 py-1 rounded-lg bg-[#1877F2] text-white font-semibold">${p.busySearch ? '…' : 'Search'}</button>
+          <input id="${id}_q" value="${h(p.q || '')}" placeholder="Type city, state or area (e.g. M → Maharashtra, HY → Hyderabad)…" oninput="geoPickerType('${id}', this.value)" onkeydown="if(event.key==='Enter'){event.preventDefault();geoPickerSearch('${id}')}" class="flex-1 rounded-lg border border-slate-300 bg-white px-2 py-1">
+          <button type="button" data-gp-sbtn onclick="geoPickerSearch('${id}')" class="px-2.5 py-1 rounded-lg bg-[#1877F2] text-white font-semibold">${p.busySearch ? '…' : 'Search'}</button>
         </div>
-        ${res.length ? `<div class="max-h-32 overflow-auto space-y-1">${res.map((r, i) => `<div class="flex items-center justify-between gap-2 px-1.5 py-1 rounded bg-white border border-slate-200">
-            <span>${h(r.name)} <span class="text-slate-400">(${h(r.type)}${r.region ? ', ' + h(r.region) : ''})</span></span>
-            <span class="flex gap-1 shrink-0"><button type="button" onclick="geoPickerAdd('${id}','inc',${i})" class="px-1.5 rounded bg-emerald-50 text-emerald-700 font-semibold">+ Include</button><button type="button" onclick="geoPickerAdd('${id}','exc',${i})" class="px-1.5 rounded bg-rose-50 text-rose-700 font-semibold">− Exclude</button></span></div>`).join('')}</div>` : (p.searched ? '<div class="text-slate-400">No matches.</div>' : '')}
+        <div data-gp-results>${resultsHtml(id, p)}</div>
         <div class="flex gap-1.5 items-start">
           <textarea id="${id}_pins" rows="2" placeholder="Pin codes — one per line, or comma / space separated" class="flex-1 rounded-lg border border-emerald-200 bg-white px-2 py-1 font-mono">${h(p.pinText || '')}</textarea>
           <button type="button" onclick="geoPickerPins('${id}')" class="px-2.5 py-1 rounded-lg bg-slate-800 text-white font-semibold">${p.busyPins ? '…' : 'Check in Meta'}</button>
@@ -88,18 +117,45 @@
   };
 
   window.geoPickerToggle = (id, open) => { if (pickers[id]) pickers[id].open = open; };
-  window.geoPickerSearch = async id => {
+  window.geoPickerType = (id, val) => {
     const p = pickers[id];
-    p.q = document.getElementById(`${id}_q`).value.trim();
-    if (!p.q) return;
-    p.busySearch = true; render(id);
+    if (!p) return;
+    p.q = String(val || '').trim();
+    clearTimeout(typeTimers[id]);
+    if (!p.q) {
+      p.results = [];
+      p.searched = false;
+      p.busySearch = false;
+      renderResultsOnly(id);
+      return;
+    }
+    typeTimers[id] = setTimeout(() => {
+      window.geoPickerSearch(id, true);
+    }, 250);
+  };
+  window.geoPickerSearch = async (id, fromTyping = false) => {
+    const p = pickers[id];
+    const qEl = document.getElementById(`${id}_q`);
+    p.q = qEl ? qEl.value.trim() : (p.q || '');
+    if (!p.q) {
+      p.results = [];
+      p.searched = false;
+      renderResultsOnly(id);
+      return;
+    }
+    const seq = (searchSeqs[id] = (searchSeqs[id] || 0) + 1);
+    p.busySearch = true;
+    renderResultsOnly(id);
     try {
       const acct = p.opts.getAccount ? p.opts.getAccount() : '';
       const out = await api(`/api/locations/search?q=${encodeURIComponent(p.q)}${acct ? `&account=${encodeURIComponent(acct)}` : ''}`);
+      if (seq !== searchSeqs[id]) return;
       p.results = out.results || [];
       p.searched = true;
-    } catch (e) { if (typeof showToast === 'function') showToast(e.message, 'error'); }
-    p.busySearch = false; render(id);
+    } catch (e) { if (!fromTyping && typeof showToast === 'function') showToast(e.message, 'error'); }
+    if (seq !== searchSeqs[id]) return;
+    p.busySearch = false;
+    renderResultsOnly(id);
   };
   window.geoPickerAdd = (id, kind, i) => {
     const p = pickers[id];

@@ -9345,6 +9345,23 @@ function renderPickedGeoItems() {
   document.getElementById('locPickedList').innerHTML = STATE.locPickedGeoItems.map((g, i) =>
     `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full ${g.type === 'zip' ? 'bg-emerald-100 text-emerald-800' : 'bg-blue-100 text-blue-800'} text-[11px] font-semibold" title="${esc(g.type === 'zip' ? `${g.primary_city || ''}, ${g.region || ''}` : (g.region || g.type || ''))}">${esc(g.name)} <button type="button" onclick="removePickedGeoItem(${i})" class="hover:text-rose-700">✕</button></span>`
   ).join('') + (STATE.locPickedGeoItems.length > 1 ? ` <button type="button" onclick="STATE.locPickedGeoItems=[];renderPickedGeoItems()" class="text-[11px] text-rose-600 font-semibold">Clear all</button>` : '');
+
+  const overlapEl = document.getElementById('locOverlapBanner');
+  if (overlapEl) {
+    const overlaps = findPinOverlaps(STATE.locPickedGeoItems || []);
+    if (overlaps.length) {
+      overlapEl.textContent = `⚠ Overlap with Pin Codes (Meta may reject unless overlapping area or pin codes are removed): ${overlaps.join(' | ')}`;
+      overlapEl.classList.remove('hidden');
+    } else {
+      overlapEl.classList.add('hidden');
+      overlapEl.textContent = '';
+    }
+  }
+  const verEl = document.getElementById('locVerifyMetaStatus');
+  if (verEl) {
+    verEl.className = 'text-slate-500';
+    verEl.textContent = 'Checks pin codes + cities + exclusions directly with Meta Ads API before saving.';
+  }
 }
 
 function setLocPickMode(mode) {
@@ -9462,21 +9479,69 @@ function findPinOverlaps(items) {
   return out;
 }
 
-async function searchMetaLocations() {
-  const q = document.getElementById('locSearchQuery').value.trim();
-  if (!q) return;
-  try {
-    const res = await api(`/api/locations/search?q=${encodeURIComponent(q)}`);
-    document.getElementById('locSearchResults').innerHTML = (res.results || []).map(item => `
-      <div class="p-1.5 rounded-lg bg-white border border-slate-200 flex items-center justify-between gap-2">
-        <span>${esc(item.name)} (${esc(item.type)}${item.region ? ', ' + esc(item.region) : ''})</span>
-        <button type="button" onclick='pickGeoLocation(${JSON.stringify(item).replace(/'/g, "&#39;")})' class="px-2 py-0.5 rounded bg-blue-50 text-[#1877F2] font-semibold">+ Add</button>
-      </div>`).join('') || '<p class="text-slate-400">No matches.</p>';
-  } catch (e) { showErrorBanner(e.message); }
+let locSearchTimer = null;
+let locSearchSeq = 0;
+
+function locGeoTypeBadge(type) {
+  const t = String(type || 'city').toLowerCase();
+  if (t === 'region') return { label: 'State', cls: 'bg-indigo-50 text-indigo-700 border-indigo-200' };
+  if (t === 'subcity') return { label: 'Subcity/Dist', cls: 'bg-violet-50 text-violet-700 border-violet-200' };
+  if (t === 'neighborhood') return { label: 'Area', cls: 'bg-amber-50 text-amber-800 border-amber-200' };
+  if (t === 'zip') return { label: 'Pin Code', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
+  if (t === 'country') return { label: 'Country', cls: 'bg-slate-100 text-slate-700 border-slate-200' };
+  return { label: 'City', cls: 'bg-blue-50 text-blue-700 border-blue-200' };
 }
 
-function pickGeoLocation(item) {
-  const toExc = STATE.locPickMode === 'exclude';
+function onLocSearchInput(rawVal) {
+  clearTimeout(locSearchTimer);
+  const q = String(rawVal || '').trim();
+  const box = document.getElementById('locSearchResults');
+  if (!q) {
+    if (box) box.innerHTML = '';
+    return;
+  }
+  locSearchTimer = setTimeout(() => {
+    searchMetaLocations(true);
+  }, 240);
+}
+
+async function searchMetaLocations(fromTyping = false) {
+  const q = document.getElementById('locSearchQuery').value.trim();
+  const box = document.getElementById('locSearchResults');
+  if (!q) {
+    if (box) box.innerHTML = '';
+    return;
+  }
+  const seq = ++locSearchSeq;
+  if (box && !box.innerHTML.trim()) {
+    box.innerHTML = '<p class="text-[11px] text-slate-400 px-1">Searching Meta locations...</p>';
+  }
+  try {
+    const res = await api(`/api/locations/search?q=${encodeURIComponent(q)}`);
+    if (seq !== locSearchSeq) return;
+    box.innerHTML = (res.results || []).map(item => {
+      const b = locGeoTypeBadge(item.type);
+      const itemJson = JSON.stringify(item).replace(/'/g, "&#39;");
+      return `
+      <div class="p-1.5 rounded-lg bg-white border border-slate-200 flex items-center justify-between gap-2 hover:border-blue-300">
+        <div class="min-w-0 flex items-center gap-1.5 flex-wrap">
+          <span class="font-semibold text-slate-800">${esc(item.name)}</span>
+          <span class="px-1.5 py-0.5 rounded border text-[10px] font-bold ${b.cls}">${esc(b.label)}</span>
+          ${item.region ? `<span class="text-[11px] text-slate-500">${esc(item.region)}</span>` : ''}
+        </div>
+        <div class="flex items-center gap-1 shrink-0">
+          <button type="button" onclick='pickGeoLocation(${itemJson}, false)' class="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 font-semibold hover:bg-emerald-100">+ Include</button>
+          <button type="button" onclick='pickGeoLocation(${itemJson}, true)' class="px-2 py-0.5 rounded bg-rose-50 text-rose-700 font-semibold hover:bg-rose-100">− Exclude</button>
+        </div>
+      </div>`;
+    }).join('') || '<p class="text-slate-400 px-1">No matching Meta city, state, district, or area.</p>';
+  } catch (e) {
+    if (!fromTyping) showErrorBanner(e.message);
+  }
+}
+
+function pickGeoLocation(item, forceExclude = null) {
+  const toExc = forceExclude !== null ? !!forceExclude : (STATE.locPickMode === 'exclude');
   const target = toExc ? STATE.locExcludeItems : STATE.locPickedGeoItems;
   const other = toExc ? STATE.locPickedGeoItems : STATE.locExcludeItems;
   if (item && item.key && !target.some(x => x.key === item.key)) target.push(item);
@@ -9484,6 +9549,73 @@ function pickGeoLocation(item) {
   if (j >= 0) other.splice(j, 1);
   renderPickedGeoItems();
   renderExcludedGeoItems();
+}
+
+async function verifyCustomLocationWithMeta() {
+  const items = STATE.locPickedGeoItems || [];
+  const excl = STATE.locExcludeItems || [];
+  const placesText = (document.getElementById('locPlacesTextInput')?.value || '').trim();
+  const statusEl = document.getElementById('locVerifyMetaStatus');
+  const btn = document.getElementById('btnVerifyCustomLoc');
+  const rad = Math.max(17, Math.min(80, Number(document.getElementById('locRadiusInput')?.value) || 40));
+
+  const incToken = items.length
+    ? `GEO:${JSON.stringify(items.map(g => ({ ...g, radius: g.type === 'city' ? rad : g.radius })))}`
+    : placesText;
+  if (!incToken) {
+    if (statusEl) {
+      statusEl.className = 'text-rose-700 font-semibold';
+      statusEl.textContent = 'Add at least 1 city/state/pin code first.';
+    }
+    return;
+  }
+
+  const overlaps = findPinOverlaps(items);
+  if (overlaps.length && statusEl) {
+    statusEl.className = 'text-amber-700 font-semibold';
+    statusEl.textContent = `Checking with Meta (note overlap: ${overlaps[0]})...`;
+  } else if (statusEl) {
+    statusEl.className = 'text-slate-600';
+    statusEl.textContent = 'Checking reach & validity with Meta...';
+  }
+  if (btn) { btn.disabled = true; btn.textContent = 'Checking...'; }
+
+  try {
+    const exclToken = excl.length ? `GEO:${JSON.stringify(excl)}` : '';
+    const acct = document.getElementById('fAccount')?.value || '';
+    const out = await api('/api/locations/verify-targeting', {
+      method: 'POST',
+      body: JSON.stringify({ account: acct, include: incToken, exclude: exclToken })
+    });
+    if (out.ok) {
+      const fmt = n => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}K` : String(n));
+      const incParts = [];
+      if (out.include) {
+        if (out.include.regions) incParts.push(`${out.include.regions} state(s)`);
+        if (out.include.cities) incParts.push(`${out.include.cities} city(s)`);
+        if (out.include.subcities) incParts.push(`${out.include.subcities} subcity(s)`);
+        if (out.include.neighborhoods) incParts.push(`${out.include.neighborhoods} area(s)`);
+        if (out.include.zips) incParts.push(`${out.include.zips} pin(s)`);
+      }
+      const ex = out.exclude ? ` · −${(out.exclude.regions || 0) + (out.exclude.cities || 0) + (out.exclude.subcities || 0) + (out.exclude.neighborhoods || 0) + (out.exclude.zips || 0)} excluded` : '';
+      if (statusEl) {
+        statusEl.className = 'text-emerald-700 font-semibold';
+        statusEl.textContent = `✓ Meta accepts it — ${fmt(out.lower)}–${fmt(out.upper)} people (${incParts.join(', ') || out.account}${ex})`;
+      }
+    } else {
+      if (statusEl) {
+        statusEl.className = 'text-rose-700 font-semibold';
+        statusEl.textContent = `✗ Meta rejected: ${out.error}`;
+      }
+    }
+  } catch (e) {
+    if (statusEl) {
+      statusEl.className = 'text-rose-700 font-semibold';
+      statusEl.textContent = `✗ ${e.message}`;
+    }
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '✓ Verify with Meta'; }
+  }
 }
 
 async function saveLocationLanguagesFast() {

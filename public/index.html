@@ -2741,8 +2741,8 @@
               <button type="button" id="locModeExc" onclick="setLocPickMode('exclude')" class="px-2 py-0.5 rounded-lg font-bold bg-white border border-rose-300 text-rose-700">− Exclude</button>
             </div>
             <div class="flex gap-2">
-              <input type="text" id="locSearchQuery" placeholder="Search Meta city/state..." class="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs" />
-              <button onclick="searchMetaLocations()" id="btnSearchMetaLoc" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-[#1877F2] text-white">Search</button>
+              <input type="text" id="locSearchQuery" oninput="onLocSearchInput(this.value)" onkeydown="if(event.key==='Enter'){event.preventDefault();searchMetaLocations();}" placeholder="Type city/state/area (e.g. M → Maharashtra, HY → Hyderabad)..." class="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs outline-none focus:border-[#1877F2]" />
+              <button type="button" onclick="searchMetaLocations()" id="btnSearchMetaLoc" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-[#1877F2] text-white">Search</button>
             </div>
             <div class="rounded-lg border border-emerald-200 bg-emerald-50/60 p-2 space-y-1.5">
               <p class="text-[11px] font-bold text-emerald-800">Pin codes — paste any number (comma, space or new line)</p>
@@ -2763,8 +2763,13 @@
               </div>
             </div>
             <div id="locPickedList" class="flex flex-wrap gap-1.5 min-h-[28px]"></div>
+            <div id="locOverlapBanner" class="hidden rounded-lg border border-amber-300 bg-amber-50 p-2 text-[11px] font-semibold text-amber-900"></div>
             <div class="text-xs"><span class="font-semibold text-rose-700">Excluded (<span id="locExcludedCount">0</span>)</span> <span class="text-slate-400">— always left out when this location is used</span></div>
             <div id="locExcludedList" class="flex flex-wrap gap-1.5 min-h-[20px]"></div>
+            <div class="flex flex-wrap items-center gap-2 rounded-lg border border-emerald-200 bg-white p-2 text-[11px]">
+              <button type="button" onclick="verifyCustomLocationWithMeta()" id="btnVerifyCustomLoc" class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-semibold hover:bg-emerald-700 shrink-0">✓ Verify with Meta</button>
+              <span id="locVerifyMetaStatus" class="text-slate-500">Checks pin codes + cities + exclusions directly with Meta Ads API before saving.</span>
+            </div>
             <input id="locPlacesTextInput" type="text" placeholder="Or comma-separated city/state names" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs" />
             <div class="rounded-xl border border-indigo-200 bg-indigo-50/50 p-2.5 space-y-1.5 text-xs">
               <div class="flex items-center justify-between gap-2">

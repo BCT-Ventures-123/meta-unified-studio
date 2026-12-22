@@ -2309,8 +2309,8 @@ const server = http.createServer(async (req, res) => {
           account: acctName,
           lower: d.users_lower_bound || 0,
           upper: d.users_upper_bound || 0,
-          include: { regions: count('regions'), cities: count('cities'), zips: count('zips'), countries: count('countries') },
-          exclude: excl ? { regions: (excl.regions || []).length, cities: (excl.cities || []).length, zips: (excl.zips || []).length } : null
+          include: { regions: count('regions'), cities: count('cities'), subcities: count('subcities'), neighborhoods: count('neighborhoods'), zips: count('zips'), countries: count('countries') },
+          exclude: excl ? { regions: (excl.regions || []).length, cities: (excl.cities || []).length, subcities: (excl.subcities || []).length, neighborhoods: (excl.neighborhoods || []).length, zips: (excl.zips || []).length } : null
         });
       } catch (e) {
         return sendJson(res, 200, { ok: false, error: e.message });
