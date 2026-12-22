@@ -14206,7 +14206,8 @@ async function handleSheetLaunchFileUpload(inputEl) {
     if (clr) clr.classList.remove('hidden');
     if (tabSel) {
       if (tabs.length > 1) {
-        tabSel.innerHTML = tabs.map(t => `<option value="${esc(t)}">${esc(t)}</option>`).join('');
+        tabSel.innerHTML = `<option value="__ALL__" selected>All Account Tabs (${tabs.length} sheets)</option>`
+          + tabs.map(t => `<option value="${esc(t)}">${esc(t)}</option>`).join('');
         tabSel.classList.remove('hidden');
       } else {
         tabSel.classList.add('hidden');

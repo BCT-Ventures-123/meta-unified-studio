@@ -228,6 +228,7 @@ const {
   matchOfferFolderName,
   readLaunchSheetRows,
   parseLaunchSheetRows,
+  parseLaunchWorkbookAllTabs,
   parseScheduledLaunchTime
 } = require('./lib/sheet_launch');
 const { syncSheetCampaigns } = require('./lib/sheet_sync');
@@ -2593,7 +2594,7 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && pathname === '/api/launch/sheet-preview') {
       const body = await readJsonBody(req);
-      const { rows, sheetTitle, tabs } = await readLaunchSheetRows({
+      const { rows, workbookSheets, sheetTitle, tabs } = await readLaunchSheetRows({
         sheetUrl: body.sheetUrl || '',
         pastedText: body.pastedText || '',
         sheets: Array.isArray(body.sheets) ? body.sheets : null,
@@ -2605,11 +2606,14 @@ const server = http.createServer(async (req, res) => {
         getRootsForProduct('AT', true).catch(() => []),
         getRootsForProduct('MT', true).catch(() => [])
       ]);
-      const parsed = parseLaunchSheetRows(rows, {
+      const parseOpts = {
         store: loadStore(),
         offersByProduct: { AT: atOffers, MT: mtOffers },
         queryCachedTopAds
-      });
+      };
+      const parsed = Array.isArray(workbookSheets)
+        ? parseLaunchWorkbookAllTabs(workbookSheets, parseOpts)
+        : parseLaunchSheetRows(rows, parseOpts);
       return sendJson(res, 200, {
         ok: true,
         sheetTitle,
