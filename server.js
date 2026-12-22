@@ -2593,9 +2593,12 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && pathname === '/api/launch/sheet-preview') {
       const body = await readJsonBody(req);
-      const { rows, sheetTitle } = await readLaunchSheetRows({
+      const { rows, sheetTitle, tabs } = await readLaunchSheetRows({
         sheetUrl: body.sheetUrl || '',
         pastedText: body.pastedText || '',
+        sheets: Array.isArray(body.sheets) ? body.sheets : null,
+        xlsxBase64: body.xlsxBase64 || '',
+        selectedTab: body.selectedTab || '',
         runGsheetsCli
       });
       const [atOffers, mtOffers] = await Promise.all([
@@ -2610,6 +2613,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, {
         ok: true,
         sheetTitle,
+        tabs: Array.isArray(tabs) ? tabs : [],
         totalRows: parsed.totalRows,
         totalCampaigns: parsed.campaigns.length,
         totalAdSets: parsed.campaigns.reduce((s, c) => s + (c.adsets ? c.adsets.length : 0), 0),
@@ -2940,6 +2944,9 @@ const server = http.createServer(async (req, res) => {
       const data = await previewSheetActions({
         sheetUrl: body.sheetUrl || '',
         pastedText: body.pastedText || '',
+        sheets: Array.isArray(body.sheets) ? body.sheets : null,
+        xlsxBase64: body.xlsxBase64 || '',
+        selectedTab: body.selectedTab || 'ALL',
         runGsheetsCli
       });
       return sendJson(res, 200, data);

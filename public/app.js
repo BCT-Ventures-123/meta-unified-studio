@@ -944,11 +944,13 @@ function renderAccountMeterStrip() {
     const dcLine = (dcLaunchParts.length || dcPauseParts.length)
       ? `<div class="flex items-center justify-between text-[9px] font-semibold border-t border-black/5 pt-0.5"><span class="text-emerald-700">${dcLaunchParts.length ? `▲ ${dcLaunchParts.join('/')}` : ''}</span><span class="text-rose-700">${dcPauseParts.length ? `⏸ ${dcPauseParts.join('/')}` : ''}</span></div>`
       : '';
+    const metaLbl = (STATE.accountMap && STATE.accountMap[name] && STATE.accountMap[name].metaName) || '';
+    const titleLbl = metaLbl ? `${name} (${metaLbl})` : name;
     return `
-      <div class="shrink-0 rounded-xl border ${ring} px-2.5 py-1.5 min-w-[158px] space-y-1">
+      <div class="shrink-0 rounded-xl border ${ring} px-2.5 py-1.5 min-w-[158px] space-y-1" title="${esc(titleLbl)}">
         <div class="flex items-center justify-between gap-1.5 text-[11px]">
-          <span class="font-bold">${esc(name)}</span>
-          <span class="font-semibold" title="${esc(metaNote)} | 1h ${st.calls1h}/${st.hourlyCallCap}${todayTxt}">${st.effectivePct}% <span class="opacity-70">(${st.calls1h}/${st.hourlyCallCap}${todayTxt})</span></span>
+          <span class="font-bold truncate max-w-[115px]">${esc(name)}${metaLbl && metaLbl !== name ? ` <span class="font-normal text-[10px] opacity-65">· ${esc(metaLbl)}</span>` : ''}</span>
+          <span class="font-semibold shrink-0" title="${esc(metaNote)} | 1h ${st.calls1h}/${st.hourlyCallCap}${todayTxt}">${st.effectivePct}% <span class="opacity-70">(${st.calls1h}/${st.hourlyCallCap}${todayTxt})</span></span>
         </div>
         <div class="w-full h-1 rounded-full bg-white/80 overflow-hidden border border-black/5">
           <div class="h-full ${barColor} transition-all" style="width:${Math.min(100, st.effectivePct)}%"></div>
@@ -5885,6 +5887,8 @@ async function submitPanelTargetingUpdate() {
 const PANEL_SHEET_HEADERS = ['Account', 'Target ID', 'Action', 'Budget', 'Bid / ROAS', 'Rename', 'IG', 'Include Location', 'Exclude Location', 'Age', 'Gender'];
 
 function openPanelSheetModal() {
+  clearPanelSheetFile();
+  document.getElementById('panelSheetCrossCheckBar')?.classList.add('hidden');
   const savedUrl = localStorage.getItem('panel_sheet_url') || '';
   const urlEl = document.getElementById('panelSheetUrl');
   if (urlEl && !urlEl.value && savedUrl) urlEl.value = savedUrl;
@@ -5893,7 +5897,7 @@ function openPanelSheetModal() {
   const acctSel = document.getElementById('panelSheetPickAcct');
   if (acctSel) {
     acctSel.innerHTML = '<option value="ALL">All Accounts</option>'
-      + (STATE.accounts || []).map(a => `<option value="${esc(a.name)}">${esc(a.name)}</option>`).join('');
+      + (STATE.accounts || []).map(a => `<option value="${esc(a.name)}">${esc(a.name)}${a.metaName && a.metaName !== a.name ? ` (${esc(a.metaName)})` : ''}</option>`).join('');
   }
   const lvlSel = document.getElementById('panelSheetPickLevel');
   if (lvlSel && ['campaigns', 'adsets', 'ads'].includes(STATE.panelMode)) lvlSel.value = STATE.panelMode;
@@ -6009,6 +6013,7 @@ async function loadPanelSheetIdPicker(fetchLive = true) {
 }
 
 function appendSheetPickerRowsToTextarea(rowsToAppend) {
+  clearPanelSheetFile();
   const ta = document.getElementById('panelSheetPaste');
   if (!ta) return;
   const action = document.getElementById('panelSheetPickAction')?.value || '';
@@ -6074,31 +6079,251 @@ function downloadPanelSheetTemplate() {
   a.click();
 }
 
+function arrayBufferToBase64Client(buf) {
+  const bytes = new Uint8Array(buf);
+  const chunk = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function sheetToExact2DRows(ws) {
+  if (!ws || !ws['!ref'] || typeof XLSX === 'undefined') return [];
+  const range = XLSX.utils.decode_range(ws['!ref']);
+  const maxR = Math.min(range.e.r, 5000);
+  const maxC = Math.min(range.e.c, 60);
+  const out = [];
+  for (let r = range.s.r; r <= maxR; r++) {
+    const row = [];
+    for (let c = range.s.c; c <= maxC; c++) {
+      const addr = XLSX.utils.encode_cell({ r, c });
+      const cell = ws[addr];
+      if (!cell) { row.push(''); continue; }
+      if (cell.t === 'e') { row.push(''); continue; }
+      if (cell.t === 's' || typeof cell.v === 'string') {
+        row.push(cell.v);
+      } else if (cell.t === 'n') {
+        const w = cell.w ? String(cell.w).trim() : '';
+        if (/^\d{13,}$/.test(w)) row.push(w);
+        else row.push(cell.v);
+      } else if (cell.t === 'b') {
+        row.push(cell.v ? 'TRUE' : 'FALSE');
+      } else {
+        row.push(cell.w != null ? cell.w : (cell.v != null ? cell.v : ''));
+      }
+    }
+    out.push(row);
+  }
+  return out;
+}
+
+async function readSpreadsheetFileClient(file) {
+  const fileName = String(file.name || 'workbook.xlsx');
+  const ext = (fileName.split('.').pop() || '').toLowerCase();
+  const buf = await file.arrayBuffer();
+  if (typeof XLSX !== 'undefined') {
+    const wb = XLSX.read(buf, { type: 'array', raw: true });
+    const sheets = (wb.SheetNames || []).map(name => ({
+      name,
+      rows: sheetToExact2DRows(wb.Sheets[name])
+    }));
+    return { fileName, sheets, tabNames: wb.SheetNames || [] };
+  }
+  if (ext === 'csv' || ext === 'tsv' || ext === 'txt') {
+    const text = new TextDecoder('utf-8').decode(buf);
+    return { fileName, pastedText: text, sheets: null, tabNames: [] };
+  }
+  return { fileName, xlsxBase64: arrayBufferToBase64Client(buf), sheets: null, tabNames: [] };
+}
+
+async function handlePanelSheetFileUpload(inputEl) {
+  const file = inputEl && inputEl.files && inputEl.files[0];
+  if (!file) return;
+  try {
+    const parsed = await readSpreadsheetFileClient(file);
+    STATE.panelSheetUpload = parsed;
+    const lbl = document.getElementById('panelSheetFileLabel');
+    const clr = document.getElementById('btnClearPanelSheetFile');
+    const tabSel = document.getElementById('panelSheetTabSelect');
+    const tabs = parsed.tabNames || [];
+    if (lbl) lbl.textContent = `Loaded: ${parsed.fileName}${tabs.length ? ` (${tabs.length} tab${tabs.length > 1 ? 's' : ''})` : ''}`;
+    if (clr) clr.classList.remove('hidden');
+    if (tabSel) {
+      if (tabs.length > 1) {
+        tabSel.innerHTML = `<option value="ALL">All Actionable Tabs (${tabs.length})</option>` + tabs.map(t => `<option value="${esc(t)}">${esc(t)}</option>`).join('');
+        tabSel.value = 'ALL';
+        tabSel.classList.remove('hidden');
+      } else {
+        tabSel.classList.add('hidden');
+      }
+    }
+    await previewPanelSheet();
+  } catch (e) {
+    showErrorBanner(`Failed to read Excel file: ${e.message}`);
+  }
+}
+
+function clearPanelSheetFile() {
+  STATE.panelSheetUpload = null;
+  const inp = document.getElementById('panelSheetFile');
+  if (inp) inp.value = '';
+  const lbl = document.getElementById('panelSheetFileLabel');
+  if (lbl) lbl.textContent = 'No Excel file uploaded';
+  document.getElementById('btnClearPanelSheetFile')?.classList.add('hidden');
+  document.getElementById('panelSheetTabSelect')?.classList.add('hidden');
+}
+
+function getFilteredPanelSheetRows() {
+  const rows = STATE.panelSheetPreviewRows || [];
+  const fTab = document.getElementById('panelSheetFilterTab')?.value || 'ALL';
+  const fAcct = document.getElementById('panelSheetFilterAcct')?.value || 'ALL';
+  const fKind = document.getElementById('panelSheetFilterKind')?.value || 'ALL';
+  const q = String(document.getElementById('panelSheetFilterSearch')?.value || '').trim();
+  return rows.map((r, idx) => ({ r, idx })).filter(({ r }) => {
+    if (fTab !== 'ALL' && String(r.tabName || '') !== fTab) return false;
+    if (fAcct !== 'ALL' && String(r.account || '') !== fAcct) return false;
+    if (fKind === 'SELECTED' && !(r.ok && r.selected)) return false;
+    if (fKind === 'ACTIONABLE' && !(r.ok && r.hasRealChange && !r._skipReason)) return false;
+    if (fKind === 'NOCHANGE' && !(r.ok && (!r.hasRealChange || r._skipReason))) return false;
+    if (fKind === 'ERROR' && r.ok) return false;
+    if (q && !matchesMultiSearch(q, [r.tabName, r.account, r.metaAccountName, r.excelAccount, r.entityName, r.targetId, r.actionsSummary, r.error])) return false;
+    return true;
+  });
+}
+
+function updatePanelSheetCrossCheckFilters() {
+  const rows = STATE.panelSheetPreviewRows || [];
+  const bar = document.getElementById('panelSheetCrossCheckBar');
+  if (bar) bar.classList.toggle('hidden', rows.length === 0);
+  const tabSel = document.getElementById('panelSheetFilterTab');
+  if (tabSel) {
+    const prev = tabSel.value || 'ALL';
+    const tabs = Array.from(new Set(rows.map(r => r.tabName).filter(Boolean)));
+    tabSel.innerHTML = '<option value="ALL">All Tabs</option>' + tabs.map(t => `<option value="${esc(t)}">${esc(t)}</option>`).join('');
+    tabSel.value = tabs.includes(prev) ? prev : 'ALL';
+  }
+  const acctSel = document.getElementById('panelSheetFilterAcct');
+  if (acctSel) {
+    const prev = acctSel.value || 'ALL';
+    const accts = Array.from(new Set(rows.map(r => r.account).filter(Boolean)));
+    acctSel.innerHTML = '<option value="ALL">All Accounts</option>' + accts.map(a => {
+      const m = rows.find(x => x.account === a && x.metaAccountName)?.metaAccountName || STATE.accountMap?.[a]?.metaName || '';
+      return `<option value="${esc(a)}">${esc(a)}${m && m !== a ? ` (${esc(m)})` : ''}</option>`;
+    }).join('');
+    acctSel.value = accts.includes(prev) ? prev : 'ALL';
+  }
+}
+
+function renderPanelSheetCrossCheckTable() {
+  const rows = STATE.panelSheetPreviewRows || [];
+  const wrap = document.getElementById('panelSheetPreviewWrap');
+  const sumEl = document.getElementById('panelSheetSummary');
+  const applyBtn = document.getElementById('btnApplyPanelSheet');
+  const selectedRows = rows.filter(r => r.ok && r.selected);
+  const validRows = rows.filter(r => r.ok);
+  const errRows = rows.filter(r => !r.ok);
+
+  if (applyBtn) applyBtn.textContent = `⚡ Push Selected Changes (${selectedRows.length})`;
+  if (sumEl) {
+    const perAcct = {};
+    selectedRows.forEach(r => { perAcct[r.account] = (perAcct[r.account] || 0) + 1; });
+    const acctBreakdown = Object.entries(perAcct).map(([k, n]) => `${k}:${n}`).join(' · ');
+    sumEl.innerHTML = `<strong>${selectedRows.length}</strong> ticked to push · ${validRows.length}/${rows.length} matched${errRows.length ? ` · <span class="text-rose-700">${errRows.length} error(s)</span>` : ''}${acctBreakdown ? ` <span class="text-slate-400">|</span> <span class="text-indigo-700">${esc(acctBreakdown)}</span>` : ''}`;
+  }
+  if (!wrap) return;
+  if (!rows.length) {
+    wrap.innerHTML = '<p class="p-6 text-center text-slate-400">No rows found to preview.</p>';
+    return;
+  }
+  const filtered = getFilteredPanelSheetRows();
+  const visValid = filtered.filter(({ r }) => r.ok);
+  const allVisChecked = visValid.length > 0 && visValid.every(({ r }) => r.selected);
+  wrap.innerHTML = `<table class="w-full text-left text-[11px]">
+    <thead class="bg-slate-100 text-slate-600 uppercase text-[10px] sticky top-0 z-10">
+      <tr>
+        <th class="p-2 w-7"><input type="checkbox" ${allVisChecked ? 'checked' : ''} onchange="toggleAllVisiblePanelSheetRows(this.checked)" title="Toggle all visible valid rows" /></th>
+        <th class="p-2">Row / Tab</th>
+        <th class="p-2">Account</th>
+        <th class="p-2">Level</th>
+        <th class="p-2">Entity on Meta</th>
+        <th class="p-2">Planned Action</th>
+      </tr>
+    </thead>
+    <tbody class="divide-y divide-slate-200">${filtered.map(({ r, idx }) => {
+      if (!r.ok) {
+        return `<tr class="bg-rose-50/70"><td class="p-2"></td><td class="p-2 font-mono text-[10px]">#${r.rowNum}${r.tabName ? `<div class="text-slate-500">${esc(r.tabName)}</div>` : ''}</td><td class="p-2 font-semibold text-slate-700">${esc(r.excelAccount || r.account || '-')}</td><td colspan="3" class="p-2 text-rose-700 font-semibold">❌ ${esc(r.error)}</td></tr>`;
+      }
+      const metaAcc = r.metaAccountName || STATE.accountMap?.[r.account]?.metaName || '';
+      const sheetAccNote = (r.excelAccount && r.excelAccount.toUpperCase() !== String(r.account || '').toUpperCase()) ? `From "${r.excelAccount}"` : '';
+      const rowCls = r.selected ? 'hover:bg-white bg-emerald-50/20' : 'opacity-65 bg-slate-50/80 hover:bg-white';
+      const actCls = r.selected ? 'text-emerald-700 font-bold' : 'text-slate-500 font-semibold';
+      return `<tr class="${rowCls}">
+        <td class="p-2"><input type="checkbox" ${r.selected ? 'checked' : ''} onchange="togglePanelSheetRow(${idx}, this.checked)" /></td>
+        <td class="p-2 font-mono text-[10px]">#${r.rowNum}${r.tabName ? `<div class="text-[9px] px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 font-sans font-bold inline-block mt-0.5">${esc(r.tabName)}</div>` : ''}</td>
+        <td class="p-2">
+          <div class="font-bold text-slate-900">${esc(r.account)}</div>
+          ${metaAcc && metaAcc !== r.account ? `<div class="text-[10px] text-slate-500">${esc(metaAcc)}</div>` : ''}
+          ${sheetAccNote ? `<div class="text-[9px] text-indigo-600 font-semibold">${esc(sheetAccNote)}</div>` : ''}
+        </td>
+        <td class="p-2"><span class="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 font-bold uppercase text-[10px]">${esc(r.level)}</span></td>
+        <td class="p-2 max-w-[240px]">
+          <div class="font-semibold text-slate-900 truncate" title="${esc(r.entityName)} (${esc(r.targetId)})">${esc(r.entityName)}</div>
+          <div class="text-[10px] font-mono text-slate-400">${esc(r.targetId)} · ${esc(r.curStatus)}${r.curBudgetRs ? ` · ₹${r.curBudgetRs}` : ''}${r.curBidRs ? ` · Bid ₹${r.curBidRs}` : ''}${r.matchSource === 'name' ? ' <span class="text-indigo-600 font-sans font-bold">[Matched by Name]</span>' : ''}</div>
+        </td>
+        <td class="p-2 ${actCls}">${esc(r.actionsSummary)}</td>
+      </tr>`;
+    }).join('') || '<tr><td colspan="6" class="p-6 text-center text-slate-400">No rows match the current filter.</td></tr>'}</tbody></table>`;
+}
+
+function togglePanelSheetRow(idx, checked) {
+  const r = (STATE.panelSheetPreviewRows || [])[idx];
+  if (r && r.ok) r.selected = !!checked;
+  renderPanelSheetCrossCheckTable();
+}
+
+function toggleAllVisiblePanelSheetRows(checked) {
+  getFilteredPanelSheetRows().forEach(({ r }) => {
+    if (r && r.ok) r.selected = !!checked;
+  });
+  renderPanelSheetCrossCheckTable();
+}
+
+function selectPanelSheetRows(mode) {
+  (STATE.panelSheetPreviewRows || []).forEach(r => {
+    if (!r || !r.ok) return;
+    if (mode === 'ACTIONABLE') r.selected = !!(r.hasRealChange && !r._skipReason);
+    else if (mode === 'NONE') r.selected = false;
+  });
+  renderPanelSheetCrossCheckTable();
+}
+
 async function previewPanelSheet() {
   const sheetUrl = document.getElementById('panelSheetUrl')?.value.trim() || '';
   const pastedText = document.getElementById('panelSheetPaste')?.value.trim() || '';
+  const upload = STATE.panelSheetUpload || null;
+  const selectedTab = document.getElementById('panelSheetTabSelect')?.value || 'ALL';
   if (sheetUrl) { try { localStorage.setItem('panel_sheet_url', sheetUrl); } catch {} }
   const wrap = document.getElementById('panelSheetPreviewWrap');
   const sumEl = document.getElementById('panelSheetSummary');
-  if (wrap) wrap.innerHTML = '<div class="p-6 text-center text-slate-500">Reading sheet &amp; resolving IDs on Meta...</div>';
-  await withBusyAction('panel_sheet_prev', 'Previewing Google Sheet...', 'Fetching sheet rows & looking up live Meta entities...', 'btnPreviewPanelSheet', async () => {
+  if (wrap) wrap.innerHTML = '<div class="p-6 text-center text-slate-500">Reading sheet, mapping accounts (MA1–MA4, FA1–FA5) &amp; resolving entities on Meta...</div>';
+  await withBusyAction('panel_sheet_prev', 'Generating Cross-Check List...', 'Mapping account names & verifying entities on Meta before pushing...', 'btnPreviewPanelSheet', async () => {
     try {
-      const res = await api('/api/panel/sheet-preview', { method: 'POST', body: JSON.stringify({ sheetUrl, pastedText }) });
-      const rows = res.rows || [];
-      STATE.panelSheetPreviewRows = rows;
-      if (sumEl) sumEl.textContent = `${res.validCount}/${res.total} valid rows ready to execute`;
-      if (!rows.length) {
-        wrap.innerHTML = '<p class="p-6 text-center text-slate-400">No valid rows found.</p>';
-        return;
+      const payload = upload
+        ? { sheets: upload.sheets || null, xlsxBase64: upload.xlsxBase64 || '', pastedText: upload.pastedText || pastedText, selectedTab }
+        : { sheetUrl, pastedText };
+      const res = await api('/api/panel/sheet-preview', { method: 'POST', body: JSON.stringify(payload) });
+      STATE.panelSheetPreviewRows = (res.rows || []).map(r => ({
+        ...r,
+        selected: r.ok ? (r.selected !== undefined ? !!r.selected : true) : false
+      }));
+      updatePanelSheetCrossCheckFilters();
+      renderPanelSheetCrossCheckTable();
+      if ((res.tabsSummary || []).length && sumEl) {
+        const activeTabs = res.tabsSummary.filter(t => !t.skipped && t.count > 0).length;
+        showToast(`Cross-check list ready: ${res.actionableCount ?? res.validCount} actionable row(s) across ${activeTabs || 1} tab(s). Review before pushing!`, 'success');
       }
-      wrap.innerHTML = `<table class="w-full text-left text-[11px]">
-        <thead class="bg-slate-100 text-slate-600 uppercase text-[10px]">
-          <tr><th class="p-2">Row</th><th class="p-2">Account</th><th class="p-2">Level</th><th class="p-2">Entity on Meta</th><th class="p-2">Changes Planned</th></tr>
-        </thead>
-        <tbody class="divide-y divide-slate-200">${rows.map(r => r.ok
-          ? `<tr class="hover:bg-white"><td class="p-2 font-mono">#${r.rowNum}</td><td class="p-2 font-bold">${esc(r.account)}</td><td class="p-2"><span class="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 font-bold uppercase text-[10px]">${esc(r.level)}</span></td><td class="p-2 max-w-[220px] truncate" title="${esc(r.entityName)} (${esc(r.targetId)})">${esc(r.entityName)}<div class="text-[10px] font-mono text-slate-400">${esc(r.targetId)}</div></td><td class="p-2 font-semibold text-emerald-700">${esc(r.actionsSummary)}</td></tr>`
-          : `<tr class="bg-rose-50/70"><td class="p-2 font-mono">#${r.rowNum}</td><td colspan="4" class="p-2 text-rose-700 font-semibold">❌ ${esc(r.error)}</td></tr>`
-        ).join('')}</tbody></table>`;
     } catch (e) {
       if (wrap) wrap.innerHTML = `<div class="p-4 text-rose-700 font-semibold">❌ ${esc(e.message)}</div>`;
       showErrorBanner(e.message);
@@ -6410,8 +6635,8 @@ async function pauseSelectedTrimmedAds() {
 }
 
 async function applyPanelSheetChanges() {
-  const rows = (STATE.panelSheetPreviewRows || []).filter(r => r.ok);
-  if (!rows.length) return showErrorBanner('Click Preview Changes first and ensure at least 1 valid row is matched.');
+  const rows = (STATE.panelSheetPreviewRows || []).filter(r => r.ok && r.selected);
+  if (!rows.length) return showErrorBanner('Generate the cross-check list and tick at least 1 valid actionable row first.');
   const wrap = document.getElementById('panelSheetPreviewWrap');
   await withBusyAction('panel_sheet_apply', `Executing ${rows.length} Sheet Row(s)...`, 'Applying status, budget, bid/ROAS & targeting changes to Meta...', 'btnApplyPanelSheet', async () => {
     try {
@@ -13967,15 +14192,56 @@ function copySheetLaunchTemplate() {
   );
 }
 
+async function handleSheetLaunchFileUpload(inputEl) {
+  const file = inputEl && inputEl.files && inputEl.files[0];
+  if (!file) return;
+  try {
+    const parsed = await readSpreadsheetFileClient(file);
+    STATE.sheetLaunchUpload = parsed;
+    const lbl = document.getElementById('sheetLaunchFileLabel');
+    const clr = document.getElementById('btnClearSheetLaunchFile');
+    const tabSel = document.getElementById('sheetLaunchTabSelect');
+    const tabs = parsed.tabNames || [];
+    if (lbl) lbl.textContent = `Loaded: ${parsed.fileName}`;
+    if (clr) clr.classList.remove('hidden');
+    if (tabSel) {
+      if (tabs.length > 1) {
+        tabSel.innerHTML = tabs.map(t => `<option value="${esc(t)}">${esc(t)}</option>`).join('');
+        tabSel.classList.remove('hidden');
+      } else {
+        tabSel.classList.add('hidden');
+      }
+    }
+    await previewSheetLaunchRows();
+  } catch (e) {
+    showErrorBanner(`Failed to read Excel file: ${e.message}`);
+  }
+}
+
+function clearSheetLaunchFile() {
+  STATE.sheetLaunchUpload = null;
+  const inp = document.getElementById('sheetLaunchFile');
+  if (inp) inp.value = '';
+  const lbl = document.getElementById('sheetLaunchFileLabel');
+  if (lbl) lbl.textContent = 'No Excel file selected';
+  document.getElementById('btnClearSheetLaunchFile')?.classList.add('hidden');
+  document.getElementById('sheetLaunchTabSelect')?.classList.add('hidden');
+}
+
 async function previewSheetLaunchRows() {
   const sheetUrl = document.getElementById('sheetLaunchUrlInput')?.value.trim() || '';
   const pastedText = document.getElementById('sheetLaunchPastedInput')?.value.trim() || '';
-  if (!sheetUrl && !pastedText) return showErrorBanner('Paste a Google Sheet URL or spreadsheet rows first.');
+  const upload = STATE.sheetLaunchUpload || null;
+  const selectedTab = document.getElementById('sheetLaunchTabSelect')?.value || '';
+  if (!upload && !sheetUrl && !pastedText) return showErrorBanner('Upload an Excel / CSV file, paste a Google Sheet URL, or paste rows first.');
   await withBusyAction('sheet_launch_preview', 'Reading Launch Sheet...', 'Parsing campaigns, ad sets, roots, and Drive/Top Ads settings.', 'btnSheetLaunchPreview', async () => {
     try {
+      const payload = upload
+        ? { sheets: upload.sheets || null, xlsxBase64: upload.xlsxBase64 || '', pastedText: upload.pastedText || pastedText, selectedTab }
+        : { sheetUrl, pastedText };
       const res = await api('/api/launch/sheet-preview', {
         method: 'POST',
-        body: JSON.stringify({ sheetUrl, pastedText })
+        body: JSON.stringify(payload)
       });
       STATE.sheetLaunchCampaigns = (res.campaigns || []).map(c => ({ ...c, selected: true }));
       const alertsEl = document.getElementById('sheetLaunchAlerts');

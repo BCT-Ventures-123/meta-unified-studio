@@ -6,6 +6,7 @@
   <title>Meta Unified Studio</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://unpkg.com/lucide@latest"></script>
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -3213,10 +3214,18 @@
     <div class="w-full max-w-5xl max-h-[94vh] overflow-y-auto thin-scroll bg-white rounded-2xl shadow-2xl border border-slate-200 p-5 space-y-3 text-xs">
       <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
         <div>
-          <h3 class="text-sm sm:text-base font-bold text-slate-900">📄 Launch Campaigns from Google Sheet or Pasted Table</h3>
-          <p class="text-[11px] text-slate-500">Paste a Google Sheet URL (shared as <strong>Anyone with link can view</strong>) or copy rows directly from Google Sheets/Excel. Put comma-separated ad numbers (e.g. <code>1,2,4,7</code>) in <strong>Ad #</strong>, and optional 24-hour IST timing (e.g. <code>14:30</code> or <code>2026-12-23 09:00</code>) in <strong>Launch Time</strong>.</p>
+          <h3 class="text-sm sm:text-base font-bold text-slate-900">📄 Launch Campaigns from Excel / Google Sheet</h3>
+          <p class="text-[11px] text-slate-500">Upload an <strong>Excel (<code>.xlsx</code>, <code>.xls</code>, <code>.csv</code>)</strong> file from your computer, paste a Google Sheet URL (<strong>Anyone with link can view</strong>), or paste rows. Supports short codes (<code>MA1–MA4, FA1–FA5</code>) AND Meta account names (<code>Jadoo Diet</code>, <code>DBC 2</code>, <code>Dr.Bimal's</code>, etc.).</p>
         </div>
         <button onclick="closeModal('modalSheetLaunch')" class="p-1 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50/50 p-2">
+        <input id="sheetLaunchFile" type="file" accept=".xlsx,.xls,.csv,.tsv" onchange="handleSheetLaunchFileUpload(this)" class="hidden" />
+        <button type="button" onclick="document.getElementById('sheetLaunchFile').click()" class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold shadow-sm">📂 Upload Excel / CSV</button>
+        <span id="sheetLaunchFileLabel" class="text-[11px] font-semibold text-slate-600">No Excel file selected</span>
+        <select id="sheetLaunchTabSelect" onchange="previewSheetLaunchRows()" class="hidden rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold"></select>
+        <button type="button" id="btnClearSheetLaunchFile" onclick="clearSheetLaunchFile()" class="hidden px-2 py-1 rounded-lg bg-white border border-slate-300 text-slate-600 hover:bg-slate-100 text-[10px] font-bold">✕ Clear File</button>
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
@@ -3613,8 +3622,8 @@
     <div class="w-full max-w-5xl bg-white rounded-2xl shadow-2xl border border-slate-200 p-5 space-y-3 text-xs max-h-[90vh] flex flex-col">
       <div class="flex flex-wrap items-start justify-between gap-2 border-b border-slate-200 pb-3">
         <div>
-          <h3 class="text-sm sm:text-base font-bold text-slate-900">📄 Google Sheet Bulk Actions (Status, Budget, Bid/ROAS, Rename, IG, Location, Age, Gender)</h3>
-          <p class="text-[11px] text-slate-500">Put Target ID(s) (Campaign, Ad Set, or Ad ID) in your Google Sheet using the pattern below — leave blank any column you don't want to change.</p>
+          <h3 class="text-sm sm:text-base font-bold text-slate-900">📄 Excel / Google Sheet Bulk Actions (Cross-Check Before Push)</h3>
+          <p class="text-[11px] text-slate-500">Upload an <strong>Excel workbook (<code>.xlsx</code>, <code>.xls</code>, <code>.csv</code>)</strong> from your computer, paste a Google Sheet link, or paste rows. Automatically maps account names (<code>Jadoo Diet → MA1</code>, <code>DBC 2 → MA2</code>, <code>Dr Bimal's → MA4</code>, <code>RS NPD → FA2</code>, <code>Flank Acc 3 → FA3</code>, <code>RS AT 2 → FA5</code>) &amp; looks up IDs or Campaign/Ad Set Names — review the full list before pushing.</p>
         </div>
         <div class="flex items-center gap-1.5">
           <button type="button" onclick="copyPanelSheetPattern()" class="px-2.5 py-1.5 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 font-semibold hover:bg-indigo-100">📋 Copy Pattern Headers</button>
@@ -3624,16 +3633,24 @@
       </div>
 
       <div class="rounded-xl bg-slate-50 border border-slate-200 p-2.5 text-[11px] space-y-1">
-        <div class="font-bold text-slate-700">Exact Column Pattern: <code class="font-mono text-indigo-700">Account | Target ID | Action | Budget | Bid / ROAS | Rename | IG | Include Location | Exclude Location | Age | Gender</code></div>
-        <div class="text-slate-500">Examples: Action = <code>PAUSED</code>, <code>ACTIVE</code>, or <code>LAUNCH</code> · Budget = <code>600</code>, <code>+20%</code>, <code>-40%</code> · Bid/ROAS = <code>130</code> or <code>1.5x</code> · Include Location = <code>Maharashtra</code> (or <code>+Gujarat</code> to add) · Exclude = <code>Hyderabad, Pune</code> (or <code>clear</code>) · IG = <code>IG9b</code> or <code>Broad</code> · Age = <code>25-55</code> · Gender = <code>Male</code>/<code>Female</code>/<code>All</code></div>
+        <div class="font-bold text-slate-700">Supports Standard Sheet OR Multi-Tab Action Workbooks (<code>Pause</code>, <code>Turn On</code>, <code>Budget Up</code>, <code>Bid Change</code>, <code>Campaign PAUSE</code>, <code>Ad Set Budget UP</code>...)</div>
+        <div class="text-slate-500">Standard Pattern: <code class="font-mono text-indigo-700">Account | Target ID | Action | Budget | Bid / ROAS | Rename | IG | Include Location | Exclude Location | Age | Gender</code> · Account can be <code>MA1</code> or Meta name like <code>Jadoo Diet</code> / <code>Dr Bimal's</code>.</div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/50 p-2.5">
+        <input id="panelSheetFile" type="file" accept=".xlsx,.xls,.csv,.tsv" onchange="handlePanelSheetFileUpload(this)" class="hidden" />
+        <button type="button" onclick="document.getElementById('panelSheetFile').click()" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold shadow-sm">📂 Upload Excel Sheet (.xlsx / .xls / .csv)</button>
+        <span id="panelSheetFileLabel" class="text-[11px] font-semibold text-slate-700">No Excel file uploaded</span>
+        <select id="panelSheetTabSelect" onchange="previewPanelSheet()" class="hidden rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold" title="Filter workbook sheet tab"></select>
+        <button type="button" id="btnClearPanelSheetFile" onclick="clearPanelSheetFile()" class="hidden px-2 py-1 rounded-lg bg-white border border-slate-300 text-slate-600 hover:bg-slate-100 text-[10px] font-bold">✕ Clear File</button>
       </div>
 
       <div class="grid grid-cols-1 md:grid-cols-4 gap-2">
-        <input id="panelSheetUrl" type="text" placeholder="Paste Google Sheet Link (set Sheet View access: Anyone with link)..." class="md:col-span-3 rounded-xl border border-slate-300 px-3 py-2 text-xs" />
-        <button type="button" id="btnPreviewPanelSheet" onclick="previewPanelSheet()" class="rounded-xl bg-slate-900 text-white font-bold px-3 py-2 hover:bg-slate-800">🔍 Preview Changes</button>
+        <input id="panelSheetUrl" type="text" placeholder="OR Paste Google Sheet Link (set Sheet View access: Anyone with link)..." class="md:col-span-3 rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+        <button type="button" id="btnPreviewPanelSheet" onclick="previewPanelSheet()" class="rounded-xl bg-slate-900 text-white font-bold px-3 py-2 hover:bg-slate-800">🔍 Generate Cross-Check List</button>
       </div>
 
-      <textarea id="panelSheetPaste" rows="3" placeholder="OR paste rows directly from Google Sheets / Excel here (Tab or Comma separated)..." class="w-full rounded-xl border border-slate-300 px-3 py-2 text-[11px] font-mono"></textarea>
+      <textarea id="panelSheetPaste" rows="3" oninput="if(STATE.panelSheetUpload) clearPanelSheetFile()" placeholder="OR paste rows directly from Google Sheets / Excel here (Tab or Comma separated)..." class="w-full rounded-xl border border-slate-300 px-3 py-2 text-[11px] font-mono"></textarea>
 
       <!-- PICK ANY TARGET ID (CAMPAIGN, AD SET, AD) DIRECTLY INTO SHEET TABLE -->
       <details id="panelSheetIdPickerDetails" class="rounded-xl border border-indigo-200 bg-indigo-50/40 p-2.5">
@@ -3676,15 +3693,38 @@
         </div>
       </details>
 
-      <div id="panelSheetPreviewWrap" class="flex-1 overflow-y-auto thin-scroll border border-slate-200 rounded-xl bg-slate-50/50">
-        <p class="p-6 text-center text-slate-400">Paste a Google Sheet URL or rows above and click <strong>Preview Changes</strong> to inspect every row before applying to Meta.</p>
+      <div id="panelSheetCrossCheckBar" class="hidden flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px]">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <select id="panelSheetFilterTab" onchange="renderPanelSheetCrossCheckTable()" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold">
+            <option value="ALL">All Tabs</option>
+          </select>
+          <select id="panelSheetFilterAcct" onchange="renderPanelSheetCrossCheckTable()" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold">
+            <option value="ALL">All Accounts</option>
+          </select>
+          <select id="panelSheetFilterKind" onchange="renderPanelSheetCrossCheckTable()" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold">
+            <option value="ALL">All Rows</option>
+            <option value="SELECTED">Selected to Push</option>
+            <option value="ACTIONABLE">Actionable Changes Only</option>
+            <option value="NOCHANGE">Already Done / No Change</option>
+            <option value="ERROR">Errors / Unmatched</option>
+          </select>
+          <input id="panelSheetFilterSearch" type="text" oninput="renderPanelSheetCrossCheckTable()" placeholder="Search campaign, adset, ID..." class="w-44 rounded-lg border border-slate-300 bg-white px-2 py-1" />
+        </div>
+        <div class="flex items-center gap-1.5">
+          <button type="button" onclick="selectPanelSheetRows('ACTIONABLE')" class="px-2 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold hover:bg-emerald-100">Tick Actionable</button>
+          <button type="button" onclick="selectPanelSheetRows('NONE')" class="px-2 py-1 rounded-lg bg-white border border-slate-300 font-semibold hover:bg-slate-100">Untick All</button>
+        </div>
       </div>
 
-      <div class="flex items-center justify-between gap-2 border-t border-slate-200 pt-2">
+      <div id="panelSheetPreviewWrap" class="flex-1 overflow-y-auto thin-scroll border border-slate-200 rounded-xl bg-slate-50/50">
+        <p class="p-6 text-center text-slate-400">Upload an Excel / CSV file, paste a Google Sheet URL, or paste rows above and click <strong>Generate Cross-Check List</strong> to review every action before pushing to Meta.</p>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-2">
         <span id="panelSheetSummary" class="font-semibold text-slate-600">0 rows parsed</span>
         <div class="flex items-center gap-2">
           <button type="button" onclick="closeModal('modalPanelSheet')" class="px-4 py-2 rounded-xl font-semibold bg-slate-100">Cancel</button>
-          <button type="button" id="btnApplyPanelSheet" onclick="applyPanelSheetChanges()" class="px-4 py-2 rounded-xl font-bold bg-emerald-600 text-white hover:bg-emerald-700">⚡ Execute Valid Changes</button>
+          <button type="button" id="btnApplyPanelSheet" onclick="applyPanelSheetChanges()" class="px-4 py-2 rounded-xl font-bold bg-emerald-600 text-white hover:bg-emerald-700">⚡ Push Selected Changes (0)</button>
         </div>
       </div>
     </div>
