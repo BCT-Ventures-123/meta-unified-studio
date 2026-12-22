@@ -587,6 +587,17 @@ function connectSSE() {
     setTimeout(hideLiveBanner, 2500);
   });
 
+  es.addEventListener('sheet_sync_done', async e => {
+    const d = JSON.parse(e.data || '{}');
+    if (!d.ok && d.error) showErrorBanner(d.error);
+    else if (d.ok) {
+      const msg = `Sheet Sync done (${d.campaignsChecked || 0} camp): +${d.campaignsCreated || 0} new camp, +${d.adsetsCreated || 0} missing ad set(s), +${d.adsPushed || 0} ads pushed, ${d.adsPaused || 0} extra ads paused (${(d.emptyDriveSkipped || []).length} Drive-empty skipped).`;
+      showToast(msg, (d.errors && d.errors.length) ? 'warn' : 'success');
+    }
+    await refreshBootstrapQuiet();
+    setTimeout(hideLiveBanner, 2500);
+  });
+
   es.addEventListener('analyzer_progress', e => {
     const d = JSON.parse(e.data || '{}');
     if (STATE.activeAnalyzerJobId && d.jobId && d.jobId !== STATE.activeAnalyzerJobId) return;
@@ -11724,6 +11735,7 @@ async function renderTopDeployTargetOptions() {
   if (!ctx) return;
   const mode = document.getElementById('topDeployMode').value;
   const limitMode = document.getElementById('topDeployLimitMode')?.value || 'cap_total';
+  const trimToCap = limitMode === 'replace_to_cap';
   const targetTotalMode = limitMode !== 'max_push';
   const q = document.getElementById('topDeploySearch').value || '';
   const sameRLOnly = true; // root + language match is always on
@@ -11739,7 +11751,7 @@ async function renderTopDeployTargetOptions() {
   if (maxLbl) {
     maxLbl.textContent = mode === 'new_adset'
       ? 'Ads to Create in New Ad Set'
-      : (targetTotalMode ? 'Target Active Ads (Cap)' : 'Max Ads to Push');
+      : (trimToCap ? 'Max Active Ads to Keep (Pause Extras)' : (targetTotalMode ? 'Target Active Ads (Cap)' : 'Max Ads to Push'));
   }
   const nameIn = document.getElementById('topDeployNameInput');
   if (nameIn) nameIn.classList.toggle('hidden', mode !== 'new_adset');
@@ -11784,13 +11796,19 @@ async function renderTopDeployTargetOptions() {
       const relevantAds = ctx.sourceAds.filter(a => uiAdProduct(a) === uiCampaignProduct(m.campaignName) && (!m.offer || uiRootKey(a.offer) === uiRootKey(m.offer)) && (!m.lang || uiLangOrHindi(a.lang).toLowerCase() === uiLangOrHindi(m.lang).toLowerCase()));
       const missingCnt = relevantAds.filter(a => !isAdAlreadyInIndexMeta(a, m)).length;
       const liveActive = Number(m.activeAdsCount || 0);
-      const slotsLeft = targetTotalMode ? Math.max(0, maxCap - liveActive) : maxCap;
+      const slotsLeft = trimToCap ? maxCap : (targetTotalMode ? Math.max(0, maxCap - liveActive) : maxCap);
       const willPush = Math.min(slotsLeft, missingCnt);
       let badgeTxt = '';
       let badgeCls = 'text-slate-400';
       if (!relevantAds.length) {
         badgeTxt = `${liveActive} active · 0 matching ads (prod/root/lang)`;
         badgeCls = 'text-rose-600 font-semibold';
+      } else if (trimToCap) {
+        const extraPause = Math.max(0, liveActive + willPush - maxCap);
+        badgeTxt = willPush > 0
+          ? `${liveActive} active · +${willPush} top${extraPause ? `, -${extraPause} pause` : ''} → ${maxCap}`
+          : (liveActive > maxCap ? `${liveActive} active · Trim -${liveActive - maxCap} → ${maxCap}` : `${liveActive} active · All present`);
+        badgeCls = (willPush > 0 || liveActive > maxCap) ? 'text-emerald-700 font-bold' : 'text-slate-400';
       } else if (targetTotalMode && slotsLeft <= 0) {
         badgeTxt = `${liveActive} active · At cap (${maxCap})`;
       } else if (willPush > 0) {
@@ -11866,6 +11884,7 @@ async function confirmTopAdsDeployExecution() {
   if (!ctx) return;
   const mode = document.getElementById('topDeployMode').value;
   const limitMode = document.getElementById('topDeployLimitMode')?.value || 'cap_total';
+  const trimToCap = limitMode === 'replace_to_cap';
   const targetTotalMode = limitMode !== 'max_push';
   const maxAds = parseInt(document.getElementById('topDeployMaxAds').value, 10) || 6;
   const budgetRs = parseFloat(document.getElementById('topDeployBudget').value) || 500;
@@ -11901,15 +11920,17 @@ async function confirmTopAdsDeployExecution() {
   try {
     const res = await api('/api/top-ads/launch', {
       method: 'POST',
-      body: JSON.stringify({ sourceAds: ctx.sourceAds, targetMode: mode, targets, maxAds, targetTotalMode, matchSameRootLang })
+      body: JSON.stringify({ sourceAds: ctx.sourceAds, targetMode: mode, targets, maxAds, targetTotalMode, trimToCap, matchSameRootLang })
     });
     STATE.activeTopAdsJobId = res.jobId || null;
     showLiveBanner(15, `Launching Top Ads to ${targets.length} target(s)...`);
     renderApplyBannerProgress('topAdsStatusBanner', mode === 'new_adset'
       ? `Creating new Ad Set(s) with up to ${maxAds} Top Ads (Budget ₹${budgetRs}${bidRs ? `, Bid Cap ₹${bidRs}` : ''})...`
-      : (targetTotalMode
-        ? `Filling open active slots up to Target ${maxAds} across ${targets.length} existing Ad Set(s) (skipping duplicates)...`
-        : `Pushing up to ${maxAds} Top Ad(s) into ${targets.length} selected Ad Set(s) (skipping duplicates)...`));
+      : (trimToCap
+        ? `Pushing Top Ads & auto-pausing extras to keep max ${maxAds} active across ${targets.length} Ad Set(s)...`
+        : (targetTotalMode
+          ? `Filling open active slots up to Target ${maxAds} across ${targets.length} existing Ad Set(s) (skipping duplicates)...`
+          : `Pushing up to ${maxAds} Top Ad(s) into ${targets.length} selected Ad Set(s) (skipping duplicates)...`)));
   } catch (e) { showErrorBanner(e.message); }
 }
 
@@ -13363,9 +13384,23 @@ async function commitSheetLaunch(mode = 'queue') {
     launchStatus: stOverride === 'SHEET' ? (c.launchStatus || 'ACTIVE') : stOverride
   }));
 
-  const btnId = mode === 'launch' ? 'btnSheetLaunchNow' : 'btnSheetStageQueue';
-  await withBusyAction('sheet_launch_commit', mode === 'launch' ? `Launching ${itemsToStage.length} Sheet Campaign(s)...` : `Adding ${itemsToStage.length} Sheet Campaign(s) to Queue...`, 'Staging campaigns and starting Meta launch pipeline...', btnId, async () => {
+  const btnId = mode === 'launch' ? 'btnSheetLaunchNow' : (mode === 'sync' ? 'btnSheetSyncExisting' : 'btnSheetStageQueue');
+  const busyTitle = mode === 'sync'
+    ? `Syncing / Fixing ${itemsToStage.length} Sheet Campaign(s)...`
+    : (mode === 'launch' ? `Launching ${itemsToStage.length} Sheet Campaign(s)...` : `Adding ${itemsToStage.length} Sheet Campaign(s) to Queue...`);
+  await withBusyAction('sheet_launch_commit', busyTitle, mode === 'sync' ? 'Checking live Meta, filling missing sets & Top Ads, and trimming to 6 active...' : 'Staging campaigns and starting Meta launch pipeline...', btnId, async () => {
     try {
+      if (mode === 'sync') {
+        closeModal('modalSheetLaunch');
+        const chosenStatus = stOverride === 'SHEET' ? (itemsToStage[0].launchStatus || 'ACTIVE') : stOverride;
+        showLiveBanner(8, `Syncing / Fixing ${itemsToStage.length} Sheet campaign(s) (no duplicates, max 6 active ads)...`);
+        await api('/api/launch/sheet-sync', {
+          method: 'POST',
+          body: JSON.stringify({ campaigns: itemsToStage, launchStatus: chosenStatus })
+        });
+        showToast(`Started Sheet Sync / Fix for ${itemsToStage.length} campaign(s)! Check Live Logs for progress.`, 'success');
+        return;
+      }
       let lastRes = null;
       for (let i = itemsToStage.length - 1; i >= 0; i--) {
         lastRes = await api('/api/queue/item', { method: 'POST', body: JSON.stringify({ item: itemsToStage[i] }) });

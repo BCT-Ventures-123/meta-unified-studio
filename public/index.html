@@ -2952,6 +2952,7 @@
           <label class="block font-semibold mb-1">Ads Count Mode</label>
           <select id="topDeployLimitMode" onchange="renderTopDeployTargetOptions()" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-semibold">
             <option value="cap_total" selected>Match Total Active Ads (Cap)</option>
+            <option value="replace_to_cap">Push Top Ads &amp; Auto-Pause Extras (Keep Max N Active)</option>
             <option value="max_push">Max Ads to Push</option>
           </select>
         </div>
@@ -3127,6 +3128,7 @@
         <span id="sheetLaunchSelCount" class="text-[11px] font-semibold text-slate-600">0 campaign(s) selected</span>
         <div class="flex items-center gap-2">
           <button type="button" onclick="closeModal('modalSheetLaunch')" class="px-4 py-2 rounded-xl font-semibold bg-slate-100">Cancel</button>
+          <button type="button" onclick="commitSheetLaunch('sync')" id="btnSheetSyncExisting" class="px-4 py-2 rounded-xl font-bold bg-amber-600 hover:bg-amber-700 text-white shadow-sm" title="Check live Meta without duplicating existing campaigns: add missing ad sets, push missing Ad # / Top Ads, and pause extras above target (6)">🔧 Sync / Fix Existing (Keep 6)</button>
           <button type="button" onclick="commitSheetLaunch('queue')" id="btnSheetStageQueue" class="px-4 py-2 rounded-xl font-semibold bg-indigo-600 hover:bg-indigo-700 text-white">Add Selected to Queue</button>
           <button type="button" onclick="commitSheetLaunch('launch')" id="btnSheetLaunchNow" class="px-4 py-2 rounded-xl font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm">⚡ Launch Selected Now</button>
         </div>
