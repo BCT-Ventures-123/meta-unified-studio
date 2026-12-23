@@ -191,6 +191,11 @@ const {
   saveUserPanelViews
 } = require('./lib/panel');
 const {
+  getPublicShopifyConfig,
+  saveShopifyConfig,
+  testShopifyConnection
+} = require('./lib/shopify');
+const {
   analyzeAdSets,
   applyAnalyzerActions,
   scanZeroSpendAds,
@@ -2829,6 +2834,28 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const saved = saveUserPanelViews(session.username, body || {});
       return sendJson(res, 200, { ok: true, ...saved });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/shopify/config') {
+      return sendJson(res, 200, { ok: true, shopify: getPublicShopifyConfig() });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/shopify/config') {
+      if (!requireAdmin()) return;
+      const body = await readJsonBody(req);
+      saveShopifyConfig(body || {});
+      let test = null;
+      let testError = '';
+      if ((body && body.enabled !== false) && getPublicShopifyConfig().configured) {
+        try { test = await testShopifyConnection(); } catch (e) { testError = e.message || String(e); }
+      }
+      return sendJson(res, 200, { ok: true, shopify: getPublicShopifyConfig(), test, testError });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/shopify/test') {
+      if (!requireAdmin()) return;
+      const test = await testShopifyConnection();
+      return sendJson(res, 200, { ok: true, ...test, shopify: getPublicShopifyConfig() });
     }
 
     if (req.method === 'POST' && pathname === '/api/panel/fetch') {

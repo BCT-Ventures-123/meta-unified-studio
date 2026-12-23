@@ -3984,6 +3984,11 @@ function mapClientPanelRow(r, mode) {
     panelCvr: Number(r.panelCvr || 0),
     realSales: Number(r.realSales || 0),
     metaPurchases: Number(r.metaPurchases || 0),
+    shopifyUnits: (r.shopifyUnits != null && r.shopifyUnits !== '') ? Number(r.shopifyUnits) : null,
+    shopifyOrders: (r.shopifyOrders != null && r.shopifyOrders !== '') ? Number(r.shopifyOrders) : null,
+    shopifyRevenue: (r.shopifyRevenue != null && r.shopifyRevenue !== '') ? Number(r.shopifyRevenue) : null,
+    shopifyCpt: (r.shopifyCpt != null && r.shopifyCpt !== '') ? Number(r.shopifyCpt) : null,
+    shopifyRoas: (r.shopifyRoas != null && r.shopifyRoas !== '') ? Number(r.shopifyRoas) : null,
     roas: Number(r.panelRoas != null ? r.panelRoas : (r.roas || 0)),
     panelRoas: Number(r.panelRoas != null ? r.panelRoas : (r.roas || 0)),
     realRoas: Number(r.realRoas || 0),
@@ -4021,6 +4026,9 @@ const PANEL_ALL_COLUMNS = [
   { id: 'panelCpt', label: 'Panel CPT', sortKey: 'panelCpt', desc: 'Cost per Meta Purchase (₹)' },
   { id: 'purchases', label: 'Purchases', sortKey: 'purchases', desc: 'Standard Meta Purchases count' },
   { id: 'realSales', label: 'Real Orders', sortKey: 'sales', desc: 'Account Real Purchase / Real Order custom conversion' },
+  { id: 'shopifyUnits', label: 'Shopify Units', sortKey: 'shopifyUnits', desc: 'Verified product units sold in Shopify matched via Meta Campaign / Ad Set / Ad UTM IDs' },
+  { id: 'shopifyCpt', label: 'Shopify CPT', sortKey: 'shopifyCpt', desc: 'Spend ÷ Shopify Units (₹)' },
+  { id: 'shopifyRoas', label: 'Shopify ROAS', sortKey: 'shopifyRoas', desc: 'Shopify Revenue ÷ Spend (x)' },
   { id: 'realRoas', label: 'Real ROAS', sortKey: 'realRoas', desc: 'Real Purchase / Real Order ROAS (x)' },
   { id: 'roas', label: 'Panel ROAS', sortKey: 'roas', desc: 'Meta Purchase Return on Ad Spend (x)' },
   { id: 'purchRatio', label: 'Purch / Real', sortKey: 'purchRatio', desc: 'Ratio: Meta Purchases ÷ Real Orders' }
@@ -4989,6 +4997,9 @@ function sortPanelRowsArray(arr, sortBy = 'state_series') {
     if (key === 'panelCvr') return Number(r.panelCvr || 0);
     if (key === 'purchases') return Number(r.metaPurchases || 0);
     if (key === 'sales') return Number(r.realSales || 0);
+    if (key === 'shopifyUnits') return Number(r.shopifyUnits || 0);
+    if (key === 'shopifyCpt') return (r.shopifyCpt != null && Number(r.shopifyCpt) > 0) ? Number(r.shopifyCpt) : (dir === 'asc' ? 999999999 : -1);
+    if (key === 'shopifyRoas') return Number(r.shopifyRoas || 0);
     if (key === 'roas') return Number(r.panelRoas != null ? r.panelRoas : (r.roas || 0));
     if (key === 'realRoas') return Number(r.realRoas || 0);
     if (key === 'cpt') return (r.cpt != null && Number(r.cpt) > 0) ? Number(r.cpt) : (dir === 'asc' ? 999999999 : -1);
@@ -5135,8 +5146,8 @@ function toggleAllPanelColumns(visible) {
 function applyPanelColPreset(preset) {
   const orderMap = {
     default: PANEL_ALL_COLUMNS.map(c => c.id),
-    cpt_roas: ['cpt', 'panelCpt', 'realSales', 'purchases', 'purchRatio', 'realRoas', 'roas', 'spend', 'curBudget', 'newBudget', 'curBid', 'newBid', 'cpm', 'ctr', 'cpc', 'linkClicks', 'cvr', 'panelCvr'],
-    cvr_ctr: ['cvr', 'panelCvr', 'ctr', 'cpc', 'cpm', 'linkClicks', 'spend', 'cpt', 'panelCpt', 'realSales', 'purchases', 'purchRatio', 'realRoas', 'roas', 'curBudget', 'newBudget', 'curBid', 'newBid']
+    cpt_roas: ['cpt', 'shopifyUnits', 'shopifyCpt', 'panelCpt', 'realSales', 'purchases', 'purchRatio', 'shopifyRoas', 'realRoas', 'roas', 'spend', 'curBudget', 'newBudget', 'curBid', 'newBid', 'cpm', 'ctr', 'cpc', 'linkClicks', 'cvr', 'panelCvr'],
+    cvr_ctr: ['cvr', 'panelCvr', 'ctr', 'cpc', 'cpm', 'linkClicks', 'spend', 'shopifyUnits', 'shopifyCpt', 'cpt', 'panelCpt', 'realSales', 'purchases', 'purchRatio', 'shopifyRoas', 'realRoas', 'roas', 'curBudget', 'newBudget', 'curBid', 'newBid']
   };
   const order = orderMap[preset] || orderMap.default;
   const cols = order.filter(id => PANEL_COL_DEF_MAP[id]).map(id => ({ id, visible: true }));
@@ -5318,6 +5329,24 @@ function renderPanelMetricCell(colId, r, rowLevel, aboCur, aboPrev) {
       return `<td class="px-2.5 py-2 whitespace-nowrap tabular-nums font-semibold text-indigo-800">${Number(r.metaPurchases || 0)}</td>`;
     case 'realSales':
       return `<td class="px-2.5 py-2 whitespace-nowrap tabular-nums font-bold ${Number(r.realSales || 0) > 0 ? 'text-emerald-700' : 'text-slate-400'}">${Number(r.realSales || 0)}</td>`;
+    case 'shopifyUnits': {
+      const su = r.shopifyUnits;
+      if (su == null) return '<td class="px-2.5 py-2 whitespace-nowrap text-slate-300" title="Shopify not configured">—</td>';
+      const so = Number(r.shopifyOrders || 0);
+      const rev = Number(r.shopifyRevenue || 0);
+      return `<td class="px-2.5 py-2 whitespace-nowrap tabular-nums font-bold ${su > 0 ? 'text-teal-700' : 'text-slate-400'}" title="${so} Shopify order(s) · ₹${rev.toLocaleString()}">${su}${so > 0 && so !== su ? ` <span class="text-[10px] font-normal text-slate-400">(${so}o)</span>` : ''}</td>`;
+    }
+    case 'shopifyCpt': {
+      const sc = r.shopifyCpt;
+      if (r.shopifyUnits == null) return '<td class="px-2.5 py-2 whitespace-nowrap text-slate-300">—</td>';
+      const scCls = sc ? (sc <= 250 ? 'text-teal-700 font-bold' : (sc > 300 ? 'text-rose-700 font-bold' : 'text-amber-700 font-bold')) : 'text-slate-400';
+      return `<td class="px-2.5 py-2 whitespace-nowrap tabular-nums ${scCls}">${sc ? `₹${sc}` : '—'}</td>`;
+    }
+    case 'shopifyRoas': {
+      if (r.shopifyUnits == null) return '<td class="px-2.5 py-2 whitespace-nowrap text-slate-300">—</td>';
+      const sr = Number(r.shopifyRoas || 0);
+      return `<td class="px-2.5 py-2 whitespace-nowrap tabular-nums font-bold ${sr >= 1 ? 'text-teal-700' : 'text-slate-400'}">${sr > 0 ? `${sr.toFixed(2)}x` : '—'}</td>`;
+    }
     case 'realRoas':
       return `<td class="px-2.5 py-2 whitespace-nowrap tabular-nums font-bold ${Number(r.realRoas || 0) >= 1 ? 'text-emerald-700' : 'text-slate-400'}">${Number(r.realRoas || 0) > 0 ? `${Number(r.realRoas).toFixed(2)}x` : '—'}</td>`;
     case 'roas': {
@@ -9045,17 +9074,112 @@ function closeSettingsModal() {
 }
 
 function switchSettingsTab(tab) {
-  ['accounts', 'locations', 'library', 'team'].forEach(t => {
-    document.getElementById(`setView-${t}`).classList.toggle('hidden', t !== tab);
-    document.getElementById(`setTabBtn-${t}`).className = t === tab
-      ? 'px-3 py-1 rounded-lg bg-white text-slate-900 shadow-sm'
-      : 'px-3 py-1 rounded-lg text-slate-600';
+  ['accounts', 'locations', 'library', 'shopify', 'team'].forEach(t => {
+    const v = document.getElementById(`setView-${t}`);
+    const b = document.getElementById(`setTabBtn-${t}`);
+    if (v) v.classList.toggle('hidden', t !== tab);
+    if (b) {
+      b.className = t === tab
+        ? 'px-3 py-1 rounded-lg bg-white text-slate-900 shadow-sm'
+        : 'px-3 py-1 rounded-lg text-slate-600';
+    }
   });
   if (tab === 'accounts') renderAccountsGrid();
   if (tab === 'locations') renderLocationsView();
   if (tab === 'library') renderLibraryView();
+  if (tab === 'shopify') loadShopifySettings();
   if (tab === 'team') { loadTeamAndLimitsSettings(); loadMediaCacheStats(); }
   renderUserAdminBadge();
+}
+
+async function loadShopifySettings() {
+  try {
+    const res = await api('/api/shopify/config');
+    const c = (res && res.shopify) || {};
+    const domEl = document.getElementById('shopifyDomainInput');
+    const cidEl = document.getElementById('shopifyClientIdInput');
+    const secEl = document.getElementById('shopifyClientSecretInput');
+    const excEl = document.getElementById('shopifyExcludeCancelledInput');
+    const enEl = document.getElementById('shopifyEnabledInput');
+    const badgeEl = document.getElementById('shopifyStatusBadge');
+    const resEl = document.getElementById('shopifyTestResult');
+    if (domEl) domEl.value = c.shopDomain || '';
+    if (cidEl) cidEl.value = c.clientId || '';
+    if (secEl) {
+      secEl.value = '';
+      secEl.placeholder = c.hasClientSecret ? `Saved (${c.clientSecretMasked}) — leave blank to keep` : 'shpss_...';
+    }
+    if (excEl) excEl.checked = c.excludeCancelled !== false;
+    if (enEl) enEl.checked = c.enabled !== false;
+    if (badgeEl) {
+      badgeEl.className = c.configured
+        ? 'px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800'
+        : 'px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600';
+      badgeEl.textContent = c.configured ? `Connected (${c.shopDomain})` : 'Not configured';
+    }
+    if (resEl) resEl.textContent = '';
+  } catch (e) {
+    showErrorBanner(e.message);
+  }
+}
+
+async function saveShopifySettings() {
+  const shopDomain = (document.getElementById('shopifyDomainInput')?.value || '').trim();
+  const clientId = (document.getElementById('shopifyClientIdInput')?.value || '').trim();
+  const clientSecret = (document.getElementById('shopifyClientSecretInput')?.value || '').trim();
+  const excludeCancelled = !!document.getElementById('shopifyExcludeCancelledInput')?.checked;
+  const enabled = !!document.getElementById('shopifyEnabledInput')?.checked;
+  const resEl = document.getElementById('shopifyTestResult');
+  const btn = document.getElementById('btnSaveShopify');
+  if (btn) { btn.disabled = true; btn.textContent = 'Connecting...'; }
+  try {
+    const out = await api('/api/shopify/config', {
+      method: 'POST',
+      body: JSON.stringify({ shopDomain, clientId, clientSecret, excludeCancelled, enabled })
+    });
+    await loadShopifySettings();
+    if (out.test && out.test.ok) {
+      if (resEl) {
+        resEl.className = 'text-[11px] font-semibold text-emerald-700';
+        resEl.textContent = `✓ Connected! Today: ${out.test.totalOrdersToday} orders · ${out.test.totalUnitsToday} units (Latest ${out.test.latestOrderName || '-'})`;
+      }
+      showToast('Shopify connected & synced!', 'success');
+    } else if (out.testError) {
+      if (resEl) {
+        resEl.className = 'text-[11px] font-semibold text-rose-700';
+        resEl.textContent = `Saved, but connection check failed: ${out.testError}`;
+      }
+      showErrorBanner(out.testError);
+    } else {
+      showToast('Shopify settings saved.', 'success');
+    }
+  } catch (e) {
+    showErrorBanner(e.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Save & Connect Shopify'; }
+  }
+}
+
+async function testShopifySettings() {
+  const resEl = document.getElementById('shopifyTestResult');
+  const btn = document.getElementById('btnTestShopify');
+  if (btn) { btn.disabled = true; btn.textContent = 'Testing...'; }
+  try {
+    const out = await api('/api/shopify/test', { method: 'POST', body: '{}' });
+    if (resEl) {
+      resEl.className = 'text-[11px] font-semibold text-emerald-700';
+      resEl.textContent = `✓ Live Today: ${out.totalOrdersToday} orders · ${out.totalUnitsToday} units · ₹${Number(out.totalRevenueToday || 0).toLocaleString()} (Latest ${out.latestOrderName || '-'})`;
+    }
+    showToast(`Shopify Today: ${out.totalUnitsToday} units across ${out.totalOrdersToday} orders`, 'success');
+  } catch (e) {
+    if (resEl) {
+      resEl.className = 'text-[11px] font-semibold text-rose-700';
+      resEl.textContent = `✗ ${e.message}`;
+    }
+    showErrorBanner(e.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Test Today Orders'; }
+  }
 }
 
 async function loadMediaCacheStats() {

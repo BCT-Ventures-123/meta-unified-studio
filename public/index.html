@@ -2697,6 +2697,7 @@
             <button onclick="switchSettingsTab('accounts')" id="setTabBtn-accounts" class="px-3 py-1 rounded-lg bg-white text-slate-900 shadow-sm">Accounts &amp; Quota</button>
             <button onclick="switchSettingsTab('locations')" id="setTabBtn-locations" class="px-3 py-1 rounded-lg text-slate-600">Locations</button>
             <button onclick="switchSettingsTab('library')" id="setTabBtn-library" class="px-3 py-1 rounded-lg text-slate-600">IGs &amp; Ad Texts</button>
+            <button onclick="switchSettingsTab('shopify')" id="setTabBtn-shopify" class="px-3 py-1 rounded-lg text-slate-600">Shopify</button>
             <button onclick="switchSettingsTab('team')" id="setTabBtn-team" class="px-3 py-1 rounded-lg text-slate-600">Team &amp; API Limits</button>
           </div>
         </div>
@@ -2803,6 +2804,48 @@
           <div class="space-y-3">
             <h4 class="text-xs font-bold uppercase text-slate-600">Language Ad Copies (<span id="libCopyCount">0</span>)</h4>
             <div id="libraryCopiesContainer" class="space-y-2 max-h-[420px] overflow-y-auto thin-scroll"></div>
+          </div>
+        </div>
+
+        <!-- SETTINGS 3B: SHOPIFY CONNECTION -->
+        <div id="setView-shopify" class="hidden space-y-4 text-xs">
+          <div class="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-4 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 class="text-sm font-bold text-slate-900">Shopify Store Connection (Shopify Units &amp; CPT in Panel)</h4>
+                <p class="text-[11px] text-slate-600">Pulls real unit counts per Meta Campaign / Ad Set / Ad via Shopify Admin API (auto-refreshes token every 24h using Client Credentials).</p>
+              </div>
+              <span id="shopifyStatusBadge" class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600">Not configured</span>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block font-semibold text-slate-700 mb-1">Shopify Domain (*.myshopify.com)</label>
+                <input id="shopifyDomainInput" type="text" placeholder="samaatra.myshopify.com" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-mono admin-lockable" />
+              </div>
+              <div>
+                <label class="block font-semibold text-slate-700 mb-1">Client ID (Dev Dashboard)</label>
+                <input id="shopifyClientIdInput" type="text" placeholder="deb90220300..." class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-mono admin-lockable" />
+              </div>
+              <div>
+                <label class="block font-semibold text-slate-700 mb-1">Client Secret (leave blank to keep saved)</label>
+                <input id="shopifyClientSecretInput" type="password" placeholder="shpss_..." class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-mono admin-lockable" />
+              </div>
+              <div class="flex flex-col justify-end gap-2">
+                <label class="inline-flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+                  <input id="shopifyExcludeCancelledInput" type="checkbox" checked class="rounded border-slate-300 admin-lockable" />
+                  <span>Exclude Cancelled / Zero-Unit Orders</span>
+                </label>
+                <label class="inline-flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+                  <input id="shopifyEnabledInput" type="checkbox" checked class="rounded border-slate-300 admin-lockable" />
+                  <span>Enable Shopify Units in Panel Control</span>
+                </label>
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 pt-1">
+              <button type="button" onclick="saveShopifySettings()" id="btnSaveShopify" class="px-4 py-2 rounded-xl bg-emerald-600 text-white font-semibold hover:bg-emerald-700 admin-lockable">Save &amp; Connect Shopify</button>
+              <button type="button" onclick="testShopifySettings()" id="btnTestShopify" class="px-3.5 py-2 rounded-xl bg-white border border-slate-300 text-slate-800 font-semibold hover:bg-slate-50 admin-lockable">Test Today Orders</button>
+              <span id="shopifyTestResult" class="text-[11px] font-semibold text-slate-600"></span>
+            </div>
           </div>
         </div>
 
