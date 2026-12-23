@@ -30,7 +30,8 @@
   function filterParams(extra = {}) {
     const p = new URLSearchParams();
     p.set('cat', extra.cat || LOG_STATE.cat);
-    const acct = document.getElementById('actLogAccount')?.value || 'ALL';
+    const acctList = window.AcctMulti ? AcctMulti.list('actLogAccount') : [document.getElementById('actLogAccount')?.value || 'ALL'];
+    const acct = acctList.includes('ALL') ? 'ALL' : acctList.join(',');
     const status = document.getElementById('actLogStatus')?.value || 'ALL';
     const kind = document.getElementById('actLogKind')?.value || 'all';
     const since = document.getElementById('actLogSince')?.value || '';
@@ -59,11 +60,17 @@
 
   function renderAccountFilter() {
     const sel = document.getElementById('actLogAccount');
-    if (!sel || sel.options.length) return;
-    const names = (typeof STATE !== 'undefined' && STATE.accounts && STATE.accounts.length)
-      ? STATE.accounts.map(a => a.name)
-      : ['MA1', 'MA2', 'MA3', 'MA4', 'FA1', 'FA2', 'FA3', 'FA5'];
-    sel.innerHTML = ['ALL', ...names].map(n => `<option value="${h(n)}">${n === 'ALL' ? 'All accounts' : h(n)}</option>`).join('');
+    if (!sel) return;
+    if (!sel.options.length) {
+      const names = (typeof STATE !== 'undefined' && STATE.accounts && STATE.accounts.length)
+        ? STATE.accounts.map(a => a.name)
+        : ['MA1', 'MA2', 'MA3', 'MA4', 'FA1', 'FA2', 'FA3', 'FA5'];
+      sel.innerHTML = ['ALL', ...names].map(n => `<option value="${h(n)}">${n === 'ALL' ? 'All accounts' : h(n)}</option>`).join('');
+    }
+    if (window.AcctMulti) {
+      AcctMulti.enhance('actLogAccount', { onChange: () => loadActivityLogs() });
+      AcctMulti.refresh('actLogAccount');
+    }
   }
 
   function renderRows() {

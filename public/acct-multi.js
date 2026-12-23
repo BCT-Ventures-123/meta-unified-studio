@@ -28,7 +28,12 @@
     const el = document.getElementById(id);
     if (!el) return;
     const list = picked(id);
-    el.value = list.length === 1 ? list[0] : 'ALL';
+    if (list.length === 1) {
+      el.value = list[0];
+    } else {
+      const defAll = Array.from(el.options).find(o => o.value === 'ALL' || o.value === '');
+      el.value = defAll ? defAll.value : 'ALL';
+    }
   }
   function render(id) {
     const m = meta[id];

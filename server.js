@@ -231,6 +231,8 @@ const {
   pauseSimilarAdSets,
   scanAdsTrimmer,
   pauseTrimmedAds,
+  scanAdSetsTrimmer,
+  pauseTrimmedAdSets,
   logCleanupDryRun
 } = require('./lib/cleanup_tools');
 const {
@@ -3689,30 +3691,46 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/api/tools/free-quota') {
       if (!requireAdmin()) return;
       const body = await readJsonBody(req);
-      const name = String(body.account || '').trim().toUpperCase();
       const kind = String(body.kind || 'ads').trim().toLowerCase();
       const st = loadStore();
-      const acct = st.accounts[name];
-      if (!acct) return sendJson(res, 404, { ok: false, error: `Account not found: ${name}` });
+      const rawAccts = Array.isArray(body.accounts) ? body.accounts : (body.account ? [body.account] : []);
+      const cleanAccts = rawAccts.map(x => String(x || '').trim().toUpperCase()).filter(Boolean);
+      const targetNames = (!cleanAccts.length || cleanAccts.includes('ALL'))
+        ? Object.keys(st.accounts || {}).filter(k => st.accounts[k] && st.accounts[k].token && st.accounts[k].id)
+        : cleanAccts;
+      const validAccts = targetNames.map(n => st.accounts[n]).filter(Boolean);
+      if (!validAccts.length) return sendJson(res, 404, { ok: false, error: 'No matching account(s) found.' });
+
       const reqCount = parseInt(body.count, 10) || (kind === 'adsets' ? 20 : 10);
       let deletedCount = 0;
       let deletedAdSets = 0;
       let deletedAds = 0;
-      if (kind === 'adsets') {
-        deletedAdSets = await freeAccountAdSetQuota(acct, reqCount);
-        deletedCount = deletedAdSets;
-        appendTeamActivity({ user: session.displayName, module: 'Quota Cleanup', account: name, summary: `Deleted ${deletedAdSets} oldest paused ad sets` });
-      } else if (kind === 'both') {
-        deletedAdSets = await freeAccountAdSetQuota(acct, reqCount);
-        deletedAds = await freeAccountQuota(acct, reqCount);
-        deletedCount = deletedAdSets + deletedAds;
-        appendTeamActivity({ user: session.displayName, module: 'Quota Cleanup', account: name, summary: `Deleted ${deletedAdSets} oldest paused ad sets & ${deletedAds} oldest paused ads` });
-      } else {
-        deletedAds = await freeAccountQuota(acct, reqCount);
-        deletedCount = deletedAds;
-        appendTeamActivity({ user: session.displayName, module: 'Quota Cleanup', account: name, summary: `Deleted ${deletedAds} oldest paused ads` });
+      const perAccount = [];
+      for (const acct of validAccts) {
+        const name = acct.name;
+        let aSets = 0;
+        let aAds = 0;
+        if (kind === 'adsets') {
+          aSets = await freeAccountAdSetQuota(acct, reqCount);
+          deletedAdSets += aSets;
+          deletedCount += aSets;
+          appendTeamActivity({ user: session.displayName, module: 'Quota Cleanup', account: name, summary: `Deleted ${aSets} oldest paused ad sets` });
+        } else if (kind === 'both') {
+          aSets = await freeAccountAdSetQuota(acct, reqCount);
+          aAds = await freeAccountQuota(acct, reqCount);
+          deletedAdSets += aSets;
+          deletedAds += aAds;
+          deletedCount += aSets + aAds;
+          appendTeamActivity({ user: session.displayName, module: 'Quota Cleanup', account: name, summary: `Deleted ${aSets} oldest paused ad sets & ${aAds} oldest paused ads` });
+        } else {
+          aAds = await freeAccountQuota(acct, reqCount);
+          deletedAds += aAds;
+          deletedCount += aAds;
+          appendTeamActivity({ user: session.displayName, module: 'Quota Cleanup', account: name, summary: `Deleted ${aAds} oldest paused ads` });
+        }
+        perAccount.push({ account: name, deletedAdSets: aSets, deletedAds: aAds, deletedCount: aSets + aAds });
       }
-      return sendJson(res, 200, { ok: true, account: name, kind, deletedCount, deletedAdSets, deletedAds });
+      return sendJson(res, 200, { ok: true, account: targetNames.join(', '), accounts: targetNames, kind, deletedCount, deletedAdSets, deletedAds, perAccount });
     }
 
     if (req.method === 'POST' && pathname === '/api/tools/geo-expansion/scan') {
@@ -3813,6 +3831,48 @@ const server = http.createServer(async (req, res) => {
       const job = registerJob({ owner: session.username, task: 'Ads Trimmer Cleanup', accounts: accts });
       try {
         const data = await pauseTrimmedAds({ items, userName: session.displayName, jobId: job.jobId });
+        return sendJson(res, 200, data);
+      } finally {
+        finishJob(job.jobId);
+      }
+    }
+
+    if (req.method === 'POST' && pathname === '/api/tools/adsets-trimmer/scan') {
+      const body = await readJsonBody(req);
+      const data = await scanAdSetsTrimmer({
+        accounts: body.accounts || ['ALL'],
+        campaigns: body.campaigns || ['ALL'],
+        maxAdsets: body.maxAdsets,
+        perfDays: body.perfDays,
+        minAgeDays: body.minAgeDays,
+        noSpendDays: body.noSpendDays,
+        noSpendMaxRs: body.noSpendMaxRs,
+        refCpt: body.refCpt
+      });
+      if (body.dryRun) {
+        const toPause = (data.rows || []).filter(r => r.role === 'PAUSE');
+        logCleanupDryRun({
+          items: toPause,
+          idField: 'adsetId',
+          nameField: 'adsetName',
+          actionLabel: 'TRIM PAUSE ADSET',
+          moduleLabel: 'Cleanup: AdSets Trimmer',
+          userName: session.displayName
+        });
+      }
+      return sendJson(res, 200, data);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/tools/adsets-trimmer/pause') {
+      const body = await readJsonBody(req);
+      const items = Array.isArray(body.items) ? body.items : [];
+      if (!items.length) return sendJson(res, 400, { ok: false, error: 'Select at least one ad set to pause.' });
+      const accts = Array.from(new Set(items.map(i => String(i.account || '').toUpperCase()).filter(Boolean)));
+      const preflight = preFlightCheckAccounts(accts, items.length, { allowBusyQueue: true });
+      if (!preflight.ok) return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
+      const job = registerJob({ owner: session.username, task: 'AdSets Trimmer Cleanup', accounts: accts });
+      try {
+        const data = await pauseTrimmedAdSets({ items, userName: session.displayName, jobId: job.jobId });
         return sendJson(res, 200, data);
       } finally {
         finishJob(job.jobId);

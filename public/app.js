@@ -1186,11 +1186,13 @@ function renderDailyCounterStrip() {
     if (d.today) dateInput.max = d.today;
   }
   if (acctSel) {
-    const curVal = acctSel.value || d.account || 'ALL';
     const names = STATE.accounts.length ? STATE.accounts.map(a => a.name) : Object.keys(d.byAccount || {});
     const opts = ['<option value="ALL">All Accounts</option>', ...names.map(n => `<option value="${esc(n)}">${esc(n)}</option>`)].join('');
     if (acctSel.innerHTML !== opts) acctSel.innerHTML = opts;
-    acctSel.value = names.includes(curVal) || curVal === 'ALL' ? curVal : 'ALL';
+    if (window.AcctMulti) {
+      AcctMulti.enhance('dailyCounterAcctSelect', { onChange: () => fetchDailyCounters({}) });
+      AcctMulti.refresh('dailyCounterAcctSelect');
+    }
   }
   const activeCls = 'bg-[#1877F2] text-white shadow-sm';
   const idleCls = 'text-slate-600 hover:bg-white';
@@ -1248,7 +1250,12 @@ function renderCountersPanelSection() {
     const names = STATE.accounts.length ? STATE.accounts.map(a => a.name) : Object.keys(d.byAccount || {});
     const opts = ['<option value="ALL">All Accounts</option>', ...names.map(n => `<option value="${esc(n)}">${esc(n)}</option>`)].join('');
     if (pAcct.innerHTML !== opts) pAcct.innerHTML = opts;
-    pAcct.value = names.includes(d.account) || d.account === 'ALL' ? d.account : 'ALL';
+    if (window.AcctMulti) {
+      AcctMulti.enhance('panelCounterAcctSelect', { onChange: () => { const sel = AcctMulti.list('panelCounterAcctSelect'); AcctMulti.set('dailyCounterAcctSelect', sel, true); fetchDailyCounters({ account: sel.includes('ALL') ? 'ALL' : sel.join(',') }); } });
+      AcctMulti.refresh('panelCounterAcctSelect');
+    } else {
+      pAcct.value = names.includes(d.account) || d.account === 'ALL' ? d.account : 'ALL';
+    }
   }
   if (dLbl) dLbl.textContent = d.date || 'Today';
   if (sLbl) sLbl.textContent = d.account === 'ALL' ? 'All Accounts' : d.account;
@@ -1470,15 +1477,59 @@ function setAgeBucketFilter(bucketKey) {
   renderAgeCampaignsList();
 }
 
+function getSelectedAgeAccounts(data) {
+  const list = window.AcctMulti ? AcctMulti.list('ageAcctFilter') : [document.getElementById('ageAcctFilter')?.value || 'ALL'];
+  if (!list.length || list.includes('ALL')) return { isAll: true, list: ['ALL'], label: 'All Accounts' };
+  const avail = (data && data.accounts) ? list.filter(a => data.accounts.includes(a)) : list;
+  if (!avail.length) return { isAll: true, list: ['ALL'], label: 'All Accounts' };
+  return { isAll: false, list: avail, label: avail.join(' + ') };
+}
+
+function mergeAgeScopeForAccounts(data, acctNames) {
+  const keys = ['total', 'd0', 'd1', 'd2', 'd3', 'd4', 'd5p'];
+  const zeroCnt = () => ({ total: 0, d0: 0, d1: 0, d2: 0, d3: 0, d4: 0, d5p: 0 });
+  const zeroMet = () => Object.fromEntries(keys.map(k => [k, { count: 0, spend: 0, sales: 0, cpt: null, shopifyUnits: 0, shopifyCpt: null }]));
+  const out = { campaigns: zeroCnt(), adsets: zeroCnt(), ads: zeroCnt(), metrics: { campaigns: zeroMet(), adsets: zeroMet(), ads: zeroMet() } };
+  for (const name of acctNames) {
+    const src = data.byAccount && data.byAccount[name];
+    if (!src) continue;
+    for (const lvl of ['campaigns', 'adsets', 'ads']) {
+      for (const k of keys) {
+        out[lvl][k] += Number((src[lvl] && src[lvl][k]) || 0);
+        const sm = src.metrics && src.metrics[lvl] && src.metrics[lvl][k];
+        if (sm) {
+          out.metrics[lvl][k].count += Number(sm.count || 0);
+          out.metrics[lvl][k].spend += Number(sm.spend || 0);
+          out.metrics[lvl][k].sales += Number(sm.sales || 0);
+          out.metrics[lvl][k].shopifyUnits += Number(sm.shopifyUnits || 0);
+        }
+      }
+    }
+  }
+  for (const lvl of ['campaigns', 'adsets', 'ads']) {
+    for (const k of keys) {
+      const m = out.metrics[lvl][k];
+      m.spend = Math.round(m.spend * 100) / 100;
+      m.sales = Math.round(m.sales * 100) / 100;
+      m.shopifyUnits = Math.round(m.shopifyUnits * 100) / 100;
+      m.cpt = m.sales > 0 ? Math.round(m.spend / m.sales) : null;
+      m.shopifyCpt = m.shopifyUnits > 0 ? Math.round(m.spend / m.shopifyUnits) : null;
+    }
+  }
+  return out;
+}
+
 function renderAgeBreakdownView() {
   const data = STATE.ageBreakdown;
   const sumEl = document.getElementById('ageSummaryWrap');
   if (!data || !sumEl) return;
 
-  const acctFilter = document.getElementById('ageAcctFilter')?.value || 'ALL';
-  const scopeAcct = acctFilter !== 'ALL' && data.byAccount && data.byAccount[acctFilter]
-    ? data.byAccount[acctFilter]
-    : data.summary;
+  const selAccts = getSelectedAgeAccounts(data);
+  const scopeAcct = selAccts.isAll
+    ? data.summary
+    : (selAccts.list.length === 1 && data.byAccount && data.byAccount[selAccts.list[0]]
+      ? data.byAccount[selAccts.list[0]]
+      : mergeAgeScopeForAccounts(data, selAccts.list));
   const metricsRoot = scopeAcct.metrics || {};
   const presetLabel = agePresetLabelText(data.datePreset || 'today');
   const shopOn = !!data.shopifyConfigured;
@@ -1523,9 +1574,9 @@ function renderAgeBreakdownView() {
 
   sumEl.innerHTML = `
     <div class="space-y-3">
-      ${renderMetricBucketRow(`Campaigns by Age (${acctFilter === 'ALL' ? 'All Accounts' : acctFilter})`, scopeAcct.campaigns || {}, metricsRoot.campaigns || {})}
-      ${renderMetricBucketRow(`Ad Sets by Age (${acctFilter === 'ALL' ? 'All Accounts' : acctFilter})`, scopeAcct.adsets || {}, metricsRoot.adsets || {})}
-      ${renderMetricBucketRow(`Ads by Age — Today Ads (0d) & Aged Ads (${acctFilter === 'ALL' ? 'All Accounts' : acctFilter})`, scopeAcct.ads || {}, metricsRoot.ads || {}, true)}
+      ${renderMetricBucketRow(`Campaigns by Age (${selAccts.label})`, scopeAcct.campaigns || {}, metricsRoot.campaigns || {})}
+      ${renderMetricBucketRow(`Ad Sets by Age (${selAccts.label})`, scopeAcct.adsets || {}, metricsRoot.adsets || {})}
+      ${renderMetricBucketRow(`Ads by Age — Today Ads (0d) & Aged Ads (${selAccts.label})`, scopeAcct.ads || {}, metricsRoot.ads || {}, true)}
     </div>`;
 
   renderAgeCohortCards();
@@ -1551,7 +1602,8 @@ function renderAgeCohortCards() {
   if (winBadge) winBadge.textContent = data.windowLabel || '12:00 AM – Now IST';
   const metricSel = document.getElementById('ageCohortMetric')?.value || 'meta';
   const useShopify = metricSel === 'shopify' && !!data.shopifyConfigured;
-  const acctFilter = document.getElementById('ageAcctFilter')?.value || 'ALL';
+  const selAccts = getSelectedAgeAccounts(data);
+  const acctFilter = selAccts.isAll ? 'ALL' : (selAccts.list.length === 1 ? selAccts.list[0] : 'MULTI');
   const entityWord = data.entity === 'adset' ? 'ad set age' : 'campaign age';
 
   const rowDefs = [
@@ -1566,7 +1618,7 @@ function renderAgeCohortCards() {
   const renderCard = (title, grid, acctKey = '') => {
     const selectedBorder = (acctKey && acctFilter === acctKey) ? 'ring-2 ring-[#1877F2]' : '';
     const clickAttr = acctKey
-      ? `onclick="document.getElementById('ageAcctFilter').value='${esc(acctKey)}';saveUserPrefs({ageAcctFilter:'${esc(acctKey)}'});onAgeFilterChange();" class="border border-slate-200 rounded-xl overflow-hidden bg-white shadow-sm cursor-pointer hover:border-[#1877F2] transition ${selectedBorder}"`
+      ? `onclick="if(window.AcctMulti){AcctMulti.set('ageAcctFilter',['${esc(acctKey)}']);}else{document.getElementById('ageAcctFilter').value='${esc(acctKey)}';onAgeFilterChange();}saveUserPrefs({ageAcctFilter:['${esc(acctKey)}']});" class="border border-slate-200 rounded-xl overflow-hidden bg-white shadow-sm cursor-pointer hover:border-[#1877F2] transition ${selectedBorder}"`
       : `class="border border-slate-300 rounded-xl overflow-hidden bg-white shadow-sm"`;
     return `
       <div ${clickAttr}>
@@ -1609,15 +1661,44 @@ function renderAgeCohortCards() {
   };
 
   const cards = [];
-  if (acctFilter === 'ALL') {
+  if (selAccts.isAll) {
     cards.push(renderCard(`ALL ACCOUNTS — ${useShopify ? 'units' : 'sales'} by ${entityWord}`, data.allAccounts, ''));
     for (const acctName of (data.accounts || [])) {
       if (data.byAccount && data.byAccount[acctName]) {
         cards.push(renderCard(`${acctName} — ${useShopify ? 'units' : 'sales'} by ${entityWord}`, data.byAccount[acctName], acctName));
       }
     }
-  } else if (data.byAccount && data.byAccount[acctFilter]) {
-    cards.push(renderCard(`${acctFilter} — ${useShopify ? 'units' : 'sales'} by ${entityWord}`, data.byAccount[acctFilter], acctFilter));
+  } else {
+    if (selAccts.list.length > 1) {
+      const merged = {};
+      for (const d of data.dates) {
+        merged[d] = {};
+        for (const rk of ['d0', 'd1', 'd2', 'd3', 'd4p', 'total']) {
+          const cell = { spend: 0, sales: 0, cpt: null, shopifyUnits: 0, shopifyRevenue: 0, shopifyCpt: null };
+          for (const an of selAccts.list) {
+            const c = data.byAccount?.[an]?.[d]?.[rk];
+            if (c) {
+              cell.spend += Number(c.spend || 0);
+              cell.sales += Number(c.sales || 0);
+              cell.shopifyUnits += Number(c.shopifyUnits || 0);
+              cell.shopifyRevenue += Number(c.shopifyRevenue || 0);
+            }
+          }
+          cell.spend = Math.round(cell.spend * 100) / 100;
+          cell.sales = Math.round(cell.sales * 100) / 100;
+          cell.shopifyUnits = Math.round(cell.shopifyUnits * 100) / 100;
+          cell.cpt = cell.sales > 0 ? Math.round(cell.spend / cell.sales) : null;
+          cell.shopifyCpt = cell.shopifyUnits > 0 ? Math.round(cell.spend / cell.shopifyUnits) : null;
+          merged[d][rk] = cell;
+        }
+      }
+      cards.push(renderCard(`${selAccts.label} — ${useShopify ? 'units' : 'sales'} by ${entityWord}`, merged, ''));
+    }
+    for (const an of selAccts.list) {
+      if (data.byAccount && data.byAccount[an]) {
+        cards.push(renderCard(`${an} — ${useShopify ? 'units' : 'sales'} by ${entityWord}`, data.byAccount[an], an));
+      }
+    }
   }
 
   wrap.innerHTML = `<div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">${cards.join('')}</div>`;
@@ -1628,13 +1709,13 @@ function renderAgeCampaignsList() {
   const wrap = document.getElementById('ageCampaignsWrap');
   if (!data || !wrap) return;
 
-  const acctFilter = document.getElementById('ageAcctFilter')?.value || 'ALL';
+  const selAccts = getSelectedAgeAccounts(data);
   const bucketFilter = STATE.ageBucketFilter || 'ALL';
   const q = String(document.getElementById('ageSearchInput')?.value || '').trim().toLowerCase();
   const expanded = STATE.ageExpandedIds || new Set();
 
   const camps = (data.campaigns || []).filter(c => {
-    if (acctFilter !== 'ALL' && c.account !== acctFilter) return false;
+    if (!selAccts.isAll && !selAccts.list.includes(c.account)) return false;
     if (bucketFilter !== 'ALL') {
       const campHit = c.ageBucket === bucketFilter;
       const setHit = (c.adsets || []).some(a => a.ageBucket === bucketFilter);
@@ -1813,7 +1894,10 @@ function renderDailyCounterPopoverBody(d) {
 
 async function fetchDailyCounters({ date = '', account = '', refresh = false } = {}) {
   const dateVal = date || document.getElementById('dailyCounterDateInput')?.value || '';
-  const acctVal = account || document.getElementById('dailyCounterAcctSelect')?.value || 'ALL';
+  const acctList = account
+    ? [account]
+    : (window.AcctMulti ? AcctMulti.list('dailyCounterAcctSelect') : [document.getElementById('dailyCounterAcctSelect')?.value || 'ALL']);
+  const acctVal = acctList.includes('ALL') ? 'ALL' : acctList.join(',');
   try {
     const qs = new URLSearchParams();
     if (dateVal) qs.set('date', dateVal);
@@ -1985,12 +2069,15 @@ function populateDropdowns() {
   };
 
   preserveSelect('fAccount', acctOpts);
-  preserveSelect('toolQuotaAccount', acctOpts);
+  preserveSelect('toolQuotaAccount', allAcctOpts, 'ALL');
   const allAcctOpts = `<option value="ALL">All ${STATE.accounts.length} Accounts</option>` + acctOpts;
   preserveSelect('panelAccountFilter', allAcctOpts, 'ALL');
   preserveSelect('anaAccountFilter', allAcctOpts, 'ALL');
   preserveSelect('autoLogAccountFilter', `<option value="ALL">All Accounts</option>` + acctOpts, 'ALL');
   preserveSelect('anaLogAccountFilter', `<option value="ALL">All Accounts</option>` + acctOpts, 'ALL');
+  preserveSelect('ageAcctFilter', allAcctOpts, 'ALL');
+  preserveSelect('dailyCounterAcctSelect', allAcctOpts, 'ALL');
+  preserveSelect('panelCounterAcctSelect', allAcctOpts, 'ALL');
 
   const fStateHtml = STATE.locations.map(l => `<option value="${esc(l.name)}">${esc(l.name)}${!l.builtIn ? ' ★' : ''}</option>`).join('');
   preserveSelect('fState', fStateHtml, STATE.states.includes('APTS') ? 'APTS' : '');
@@ -2003,7 +2090,8 @@ function populateDropdowns() {
   preserveSelect('geoCleanupAccountFilter', allAcctOpts, 'ALL');
   preserveSelect('dupAdsetAccountFilter', allAcctOpts, 'ALL');
   preserveSelect('trimAdsAccountFilter', allAcctOpts, 'ALL');
-  preserveSelect('cleanupQuotaAccount', acctOpts);
+  preserveSelect('trimAdsetsAccountFilter', allAcctOpts, 'ALL');
+  preserveSelect('cleanupQuotaAccount', allAcctOpts, 'ALL');
   preserveSelect('topAdSetsTgtAcctFilter', allAcctOpts, 'ALL');
   preserveSelect('topDeployTgtAcctFilter', allAcctOpts, 'ALL');
   if (window.AcctMulti) {
@@ -2016,8 +2104,30 @@ function populateDropdowns() {
     AcctMulti.enhance('geoCleanupAccountFilter');
     AcctMulti.enhance('dupAdsetAccountFilter');
     AcctMulti.enhance('trimAdsAccountFilter');
+    AcctMulti.enhance('trimAdsetsAccountFilter');
+    AcctMulti.enhance('cleanupQuotaAccount');
+    AcctMulti.enhance('toolQuotaAccount');
+    AcctMulti.enhance('ageAcctFilter', { onChange: () => { saveUserPrefs({ ageAcctFilter: AcctMulti.list('ageAcctFilter') }); onAgeFilterChange(); } });
+    AcctMulti.enhance('dailyCounterAcctSelect', { onChange: () => fetchDailyCounters({}) });
+    AcctMulti.enhance('panelCounterAcctSelect', { onChange: () => { const sel = AcctMulti.list('panelCounterAcctSelect'); if (window.AcctMulti) AcctMulti.set('dailyCounterAcctSelect', sel, true); fetchDailyCounters({ account: sel.includes('ALL') ? 'ALL' : sel.join(',') }); } });
+    AcctMulti.enhance('autoLogAccountFilter', { onChange: () => renderAutomationLogs() });
+    AcctMulti.enhance('anaLogAccountFilter', { onChange: () => renderAnalyzerLogs() });
     AcctMulti.enhance('panelLogAccountFilter', { onChange: () => renderPanelEditLogs() });
-    ['panelAccountFilter', 'anaAccountFilter', 'aslAccountFilter', 'topAdsAccountFilter', 'topAdSetsTgtAcctFilter', 'topDeployTgtAcctFilter', 'geoCleanupAccountFilter', 'dupAdsetAccountFilter', 'trimAdsAccountFilter', 'panelLogAccountFilter'].forEach(id => AcctMulti.refresh(id));
+    [
+      'panelAccountFilter', 'anaAccountFilter', 'aslAccountFilter', 'topAdsAccountFilter',
+      'topAdSetsTgtAcctFilter', 'topDeployTgtAcctFilter', 'geoCleanupAccountFilter', 'dupAdsetAccountFilter',
+      'trimAdsAccountFilter', 'trimAdsetsAccountFilter', 'cleanupQuotaAccount', 'toolQuotaAccount',
+      'ageAcctFilter', 'dailyCounterAcctSelect', 'panelCounterAcctSelect',
+      'autoLogAccountFilter', 'anaLogAccountFilter', 'panelLogAccountFilter'
+    ].forEach(id => AcctMulti.refresh(id));
+  }
+  if (window.CampMulti) {
+    CampMulti.enhance('panelCampFilter', { onChange: () => renderPanelTable(), allLabel: 'All Campaigns' });
+    CampMulti.enhance('anaCampFilter', { onChange: () => renderAnalyzerTable(), allLabel: 'All Campaigns' });
+    CampMulti.enhance('geoCleanupCampFilter', { onChange: () => renderGeoCleanupTable(), allLabel: 'All Campaigns' });
+    CampMulti.enhance('dupAdsetCampFilter', { onChange: () => renderDupAdsetCleanupTable(), allLabel: 'All Campaigns' });
+    CampMulti.enhance('trimAdsCampFilter', { onChange: () => renderTrimAdsCleanupTable(), allLabel: 'All Campaigns' });
+    CampMulti.enhance('trimAdsetsCampFilter', { onChange: () => renderTrimAdsetsCleanupTable(), allLabel: 'All Campaigns' });
   }
   if (window.StateMulti) {
     StateMulti.enhance('panelStateFilter', { onChange: () => renderPanelTable(), allLabel: 'All States' });
@@ -4188,10 +4298,12 @@ async function refreshLaunchLogs(showFeedback = false) {
     LAUNCH_LOGS_CACHE = Array.isArray(res.logs) ? res.logs : [];
     const sel = document.getElementById('launchLogAcctFilter');
     if (sel) {
-      const prev = sel.value || 'ALL';
       const accts = Array.from(new Set(LAUNCH_LOGS_CACHE.map(l => l.account).filter(Boolean))).sort();
       sel.innerHTML = `<option value="ALL">All Accounts</option>` + accts.map(a => `<option value="${esc(a)}">${esc(a)}</option>`).join('');
-      if (accts.includes(prev)) sel.value = prev;
+      if (window.AcctMulti) {
+        AcctMulti.enhance('launchLogAcctFilter', { onChange: () => renderLaunchLogsModal() });
+        AcctMulti.refresh('launchLogAcctFilter');
+      }
     }
     renderLaunchLogsModal();
     if (showFeedback) showToast(`Loaded ${LAUNCH_LOGS_CACHE.length} Launch log(s).`, 'info');
@@ -4203,10 +4315,9 @@ async function refreshLaunchLogs(showFeedback = false) {
 function renderLaunchLogsModal() {
   const tbody = document.getElementById('launchLogsTableBody');
   if (!tbody) return;
-  const acctF = document.getElementById('launchLogAcctFilter')?.value || 'ALL';
   const q = String(document.getElementById('launchLogSearch')?.value || '').trim().toLowerCase();
   const rows = (LAUNCH_LOGS_CACHE || []).filter(l => {
-    if (acctF !== 'ALL' && l.account !== acctF) return false;
+    if (window.AcctMulti ? !AcctMulti.has('launchLogAcctFilter', l.account) : ((document.getElementById('launchLogAcctFilter')?.value || 'ALL') !== 'ALL' && l.account !== document.getElementById('launchLogAcctFilter')?.value)) return false;
     if (q) {
       const hay = `${l.account || ''} ${l.campaignName || ''} ${l.campaignId || ''} ${l.adsetName || ''} ${l.stage || ''} ${l.detail || ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
@@ -5100,6 +5211,7 @@ async function loadPanelData(mergeExisting = false) {
       const errTxt = res.errors && res.errors.length ? ` · Errors: ${res.errors.join(', ')}` : '';
       document.getElementById('panelMetaSummary').textContent = `Loaded ${STATE.panelRows.length} ${label.toLowerCase()}${skippedTxt}${errTxt}`;
       populatePanelStateFilter();
+      populatePanelCampFilter();
       renderPanelTable();
       refreshTeamStatusQuiet();
     } catch (e) { showErrorBanner(e.message); }
@@ -5215,11 +5327,14 @@ function getFilteredPanelRows() {
   const mode = STATE.panelMode;
   let baseRows = (STATE.panelRows || []).slice();
 
-  // 1b. Multi-State filter
+  // 1b. Multi-State & Multi-Campaign filters
   baseRows = baseRows.filter(r => {
     const st = r.state || uiResolveState(r.campaignName || r.name || '');
     r.state = st;
-    return !window.StateMulti || StateMulti.has('panelStateFilter', st);
+    if (window.StateMulti && !StateMulti.has('panelStateFilter', st)) return false;
+    const cid = mode === 'campaigns' ? String(r.id || '') : String(r.campaignId || '');
+    if (window.CampMulti && cid && !CampMulti.has('panelCampFilter', cid)) return false;
+    return true;
   });
 
   // 1. Strictly enforce parent hierarchy filters client-side so child tabs never leak unrelated rows
@@ -6523,6 +6638,10 @@ function openPanelSheetModal() {
   if (acctSel) {
     acctSel.innerHTML = '<option value="ALL">All Accounts</option>'
       + (STATE.accounts || []).map(a => `<option value="${esc(a.name)}">${esc(a.name)}${a.metaName && a.metaName !== a.name ? ` (${esc(a.metaName)})` : ''}</option>`).join('');
+    if (window.AcctMulti) {
+      AcctMulti.enhance('panelSheetPickAcct', { onChange: () => renderPanelSheetIdPicker() });
+      AcctMulti.refresh('panelSheetPickAcct');
+    }
   }
   const lvlSel = document.getElementById('panelSheetPickLevel');
   if (lvlSel && ['campaigns', 'adsets', 'ads'].includes(STATE.panelMode)) lvlSel.value = STATE.panelMode;
@@ -6547,11 +6666,10 @@ function getPanelSheetPickerPool() {
 }
 
 function getFilteredPanelSheetPickerRows() {
-  const acct = document.getElementById('panelSheetPickAcct')?.value || 'ALL';
   const q = String(document.getElementById('panelSheetPickSearch')?.value || '').trim().toLowerCase();
   const terms = q ? q.split(',').map(s => s.trim()).filter(Boolean) : [];
   return getPanelSheetPickerPool().filter(r => {
-    if (acct !== 'ALL' && r.account !== acct) return false;
+    if (window.AcctMulti ? !AcctMulti.has('panelSheetPickAcct', r.account) : ((document.getElementById('panelSheetPickAcct')?.value || 'ALL') !== 'ALL' && r.account !== document.getElementById('panelSheetPickAcct')?.value)) return false;
     if (!terms.length) return true;
     const hay = `${r.account} ${r.name} ${r.id} ${r.campaignName || ''} ${r.adsetName || ''}`.toLowerCase();
     return terms.some(t => hay.includes(t));
@@ -6803,12 +6921,11 @@ function clearPanelSheetFile() {
 function getFilteredPanelSheetRows() {
   const rows = STATE.panelSheetPreviewRows || [];
   const fTab = document.getElementById('panelSheetFilterTab')?.value || 'ALL';
-  const fAcct = document.getElementById('panelSheetFilterAcct')?.value || 'ALL';
   const fKind = document.getElementById('panelSheetFilterKind')?.value || 'ALL';
   const q = String(document.getElementById('panelSheetFilterSearch')?.value || '').trim();
   return rows.map((r, idx) => ({ r, idx })).filter(({ r }) => {
     if (fTab !== 'ALL' && String(r.tabName || '') !== fTab) return false;
-    if (fAcct !== 'ALL' && String(r.account || '') !== fAcct) return false;
+    if (window.AcctMulti ? !AcctMulti.has('panelSheetFilterAcct', r.account) : ((document.getElementById('panelSheetFilterAcct')?.value || 'ALL') !== 'ALL' && String(r.account || '') !== document.getElementById('panelSheetFilterAcct')?.value)) return false;
     if (fKind === 'SELECTED' && !(r.ok && r.selected)) return false;
     if (fKind === 'ACTIONABLE' && !(r.ok && r.hasRealChange && !r._skipReason)) return false;
     if (fKind === 'NOCHANGE' && !(r.ok && (!r.hasRealChange || r._skipReason))) return false;
@@ -6831,13 +6948,15 @@ function updatePanelSheetCrossCheckFilters() {
   }
   const acctSel = document.getElementById('panelSheetFilterAcct');
   if (acctSel) {
-    const prev = acctSel.value || 'ALL';
     const accts = Array.from(new Set(rows.map(r => r.account).filter(Boolean)));
     acctSel.innerHTML = '<option value="ALL">All Accounts</option>' + accts.map(a => {
       const m = rows.find(x => x.account === a && x.metaAccountName)?.metaAccountName || STATE.accountMap?.[a]?.metaName || '';
       return `<option value="${esc(a)}">${esc(a)}${m && m !== a ? ` (${esc(m)})` : ''}</option>`;
     }).join('');
-    acctSel.value = accts.includes(prev) ? prev : 'ALL';
+    if (window.AcctMulti) {
+      AcctMulti.enhance('panelSheetFilterAcct', { onChange: () => renderPanelSheetCrossCheckTable() });
+      AcctMulti.refresh('panelSheetFilterAcct');
+    }
   }
 }
 
@@ -6975,6 +7094,7 @@ async function scanSimilarAdSetsCleanup(dryRun = false) {
       });
       STATE.dupAdsetCleanupRows = (res.rows || []).map(r => ({ ...r, resultMsg: '' }));
       STATE.dupAdsetCleanupSummary = res.summary || null;
+      populateCampFilterFromRows('dupAdsetCampFilter', STATE.dupAdsetCleanupRows, { idKey: 'campaignId', nameKey: 'campaignName' });
       renderDupAdsetCleanupTable();
       if ((res.rateLimitedAccounts || []).length) showRateLimitPopup(res.rateLimitedAccounts, 'dup_adset_cleanup');
       const s = res.summary || {};
@@ -6992,6 +7112,7 @@ function getFilteredDupAdsetRows() {
   const q = document.getElementById('dupAdsetSearch')?.value || '';
   return (STATE.dupAdsetCleanupRows || []).filter(r => {
     if (roleFilter !== 'ALL' && r.role !== roleFilter) return false;
+    if (window.CampMulti && r.campaignId && !CampMulti.has('dupAdsetCampFilter', r.campaignId)) return false;
     if (q && !matchesMultiSearch(q, [r.account, r.state, r.campaignName, r.offer, r.lang, r.adsetName, r.adsetId])) return false;
     return true;
   });
@@ -7125,6 +7246,7 @@ async function scanAdsTrimmerCleanup(dryRun = false) {
       });
       STATE.trimAdsCleanupRows = (res.rows || []).map(r => ({ ...r, resultMsg: '' }));
       STATE.trimAdsCleanupSummary = res.summary || null;
+      populateCampFilterFromRows('trimAdsCampFilter', STATE.trimAdsCleanupRows, { idKey: 'campaignId', nameKey: 'campaignName' });
       renderTrimAdsCleanupTable();
       if ((res.rateLimitedAccounts || []).length) showRateLimitPopup(res.rateLimitedAccounts, 'trim_ads_cleanup');
       const s = res.summary || {};
@@ -7142,6 +7264,7 @@ function getFilteredTrimAdsRows() {
   const q = document.getElementById('trimAdsSearch')?.value || '';
   return (STATE.trimAdsCleanupRows || []).filter(r => {
     if (roleFilter !== 'ALL' && r.role !== roleFilter) return false;
+    if (window.CampMulti && r.campaignId && !CampMulti.has('trimAdsCampFilter', r.campaignId)) return false;
     if (q && !matchesMultiSearch(q, [r.account, r.state, r.campaignName, r.adsetName, r.adName, r.adId, r.adsetId])) return false;
     return true;
   });
@@ -7256,6 +7379,207 @@ async function pauseSelectedTrimmedAds() {
       });
       renderTrimAdsCleanupTable();
       showToast(`Paused ${okCnt}/${items.length} trimmed ad(s).`, okCnt ? 'success' : 'error');
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+
+// ── CLEANUP SECTION 5: AD SETS TRIMMER (MAX AD SETS / CAMPAIGN + TODAY PERFORMANCE) ──
+async function scanAdSetsTrimmerCleanup(dryRun = false) {
+  const acctList = AcctMulti.list('trimAdsetsAccountFilter');
+  const acct = acctList.includes('ALL') ? 'ALL' : acctList.join(' + ');
+  const campList = window.CampMulti ? CampMulti.list('trimAdsetsCampFilter') : ['ALL'];
+  const maxAdsets = Math.max(1, Math.min(50, parseInt(document.getElementById('trimAdsetsMaxPerCamp')?.value || '6', 10) || 6));
+  const perfDays = Math.max(1, Math.min(30, parseInt(document.getElementById('trimAdsetsPerfDays')?.value || '1', 10) || 1));
+  const noSpendDays = Math.max(1, Math.min(14, parseInt(document.getElementById('trimAdsetsNoSpendDays')?.value || '1', 10) || 1));
+  const rawNsRs = parseFloat(document.getElementById('trimAdsetsNoSpendMaxRs')?.value);
+  const noSpendMaxRs = (Number.isFinite(rawNsRs) && rawNsRs >= 0) ? rawNsRs : 5;
+  const rawMinAge = parseFloat(document.getElementById('trimAdsetsMinAgeDays')?.value);
+  const minAgeDays = (Number.isFinite(rawMinAge) && rawMinAge >= 0) ? rawMinAge : 0;
+  const refCpt = Math.max(50, parseFloat(document.getElementById('trimAdsetsRefCpt')?.value || '250') || 250);
+  const dryEl = document.getElementById('trimAdsetsDryBanner');
+  if (dryEl) dryEl.classList.add('hidden');
+
+  await withBusyAction('trim_adsets_scan', dryRun ? 'Dry Run: Scanning Over-Cap Campaigns...' : 'Scanning Over-Cap Campaigns...', `Checking active campaigns > ${maxAdsets} ad sets (${perfDays === 1 ? 'Today' : `${perfDays}d`} perf) across ${acct}...`, dryRun ? 'btnDryTrimAdsets' : 'btnScanTrimAdsets', async () => {
+    try {
+      const res = await api('/api/tools/adsets-trimmer/scan', {
+        method: 'POST',
+        body: JSON.stringify({ accounts: acctList, campaigns: ['ALL'], maxAdsets, perfDays, noSpendDays, noSpendMaxRs, minAgeDays, refCpt, dryRun })
+      });
+      STATE.trimAdsetsCleanupRows = (res.rows || []).map(r => ({ ...r, resultMsg: '' }));
+      STATE.trimAdsetsCleanupSummary = res.summary || null;
+      STATE.trimAdsetsByAccount = res.byAccount || {};
+      STATE.trimAdsetsAcctFocus = 'ALL';
+      const campOptsSrc = (res.campaignsList || []).filter(c => c.overCap || (STATE.trimAdsetsCleanupRows || []).some(r => r.campaignId === c.campaignId));
+      populateCampFilterFromRows('trimAdsetsCampFilter', campOptsSrc.length ? campOptsSrc : (res.campaignsList || []), { idKey: 'campaignId', nameKey: 'campaignName' });
+      if (!campList.includes('ALL') && window.CampMulti) CampMulti.set('trimAdsetsCampFilter', campList, true);
+      renderTrimAdsetsAccountStrip();
+      renderTrimAdsetsCleanupTable();
+      if ((res.rateLimitedAccounts || []).length) showRateLimitPopup(res.rateLimitedAccounts, 'trim_adsets_cleanup');
+      const s = res.summary || {};
+      if (dryRun && dryEl) {
+        dryEl.innerHTML = `🧪 <strong>Dry Run Preview (saved to Tools Log — nothing changed on Meta):</strong> Scanned <strong>${s.totalCampaignsScanned || 0}</strong> active campaigns → <strong>${s.overCapCampaigns || 0}</strong> over Max ${s.maxAdsets} ad sets → would pause <strong>${s.pauseCount || 0}</strong> ad set(s), keep <strong>${s.keepCount || 0}</strong>, protect <strong>${s.protectedCount || 0}</strong>.`;
+        dryEl.classList.remove('hidden');
+      }
+      showToast(`Found ${s.overCapCampaigns || 0} campaign(s) above ${maxAdsets} ad sets (${s.pauseCount || 0} ad set(s) suggested to pause).`, 'success');
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+
+function setTrimAdsetsAccountFocus(acctName) {
+  STATE.trimAdsetsAcctFocus = acctName || 'ALL';
+  renderTrimAdsetsAccountStrip();
+  renderTrimAdsetsCleanupTable();
+}
+
+function renderTrimAdsetsAccountStrip() {
+  const strip = document.getElementById('trimAdsetsByAccountStrip');
+  if (!strip) return;
+  const byAcct = STATE.trimAdsetsByAccount || {};
+  const entries = Object.entries(byAcct);
+  if (!entries.length) {
+    strip.classList.add('hidden');
+    strip.innerHTML = '';
+    return;
+  }
+  const focus = STATE.trimAdsetsAcctFocus || 'ALL';
+  strip.classList.remove('hidden');
+  strip.innerHTML = `<button type="button" onclick="setTrimAdsetsAccountFocus('ALL')" class="px-2.5 py-1 rounded-lg border font-bold ${focus === 'ALL' ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'}">All (${entries.length})</button>`
+    + entries.map(([name, st]) => {
+      const active = focus === name;
+      const cls = active
+        ? 'bg-[#1877F2] text-white border-[#1877F2]'
+        : (st.overCapCampaigns > 0 ? 'bg-rose-50 text-rose-800 border-rose-200 hover:bg-rose-100' : 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100');
+      return `<button type="button" onclick="setTrimAdsetsAccountFocus('${esc(name)}')" class="px-2.5 py-1 rounded-lg border font-semibold ${cls}">${esc(name)}: ${st.overCapCampaigns || 0} over (${st.pauseCount || 0}P / ${st.keepCount || 0}K)</button>`;
+    }).join('');
+}
+
+function getFilteredTrimAdsetsRows() {
+  const roleFilter = document.getElementById('trimAdsetsRoleFilter')?.value || 'ALL';
+  const focusAcct = STATE.trimAdsetsAcctFocus || 'ALL';
+  const q = document.getElementById('trimAdsetsSearch')?.value || '';
+  return (STATE.trimAdsetsCleanupRows || []).filter(r => {
+    if (focusAcct !== 'ALL' && r.account !== focusAcct) return false;
+    if (roleFilter !== 'ALL' && r.role !== roleFilter) return false;
+    if (window.CampMulti && r.campaignId && !CampMulti.has('trimAdsetsCampFilter', r.campaignId)) return false;
+    if (q && !matchesMultiSearch(q, [r.account, r.state, r.campaignName, r.adsetName, r.adsetId, r.campaignId])) return false;
+    return true;
+  });
+}
+
+function renderTrimAdsetsCleanupTable() {
+  const body = document.getElementById('trimAdsetsTableBody');
+  const pill = document.getElementById('trimAdsetsSummaryPill');
+  if (!body) return;
+  const all = STATE.trimAdsetsCleanupRows || [];
+  const sum = STATE.trimAdsetsCleanupSummary;
+  if (pill) {
+    if (sum) {
+      const selCnt = all.filter(r => r.selected).length;
+      pill.textContent = `${sum.overCapCampaigns || 0}/${sum.totalCampaignsScanned || 0} Over Cap (>${sum.maxAdsets}) · ${sum.pauseCount || 0} Pause · ${sum.keepCount || 0} Keep (${selCnt} ticked)`;
+    } else {
+      pill.textContent = 'Not scanned yet';
+    }
+  }
+  const rows = getFilteredTrimAdsetsRows();
+  if (!rows.length) {
+    body.innerHTML = `<tr><td colspan="8" class="p-8 text-center text-slate-400">${sum ? 'No ad sets in over-cap campaigns match these filters.' : 'Set your <strong>Max Ad Sets</strong> &amp; performance window above and click <strong>Scan Over-Cap Ad Sets</strong> (or <strong>Dry Run</strong>).'}</td></tr>`;
+    return;
+  }
+  const nsDays = (sum && sum.noSpendDays) || 1;
+  const pDays = (sum && sum.perfDays) || 1;
+  const pTxt = pDays === 1 ? 'Today' : `${pDays}d`;
+  body.innerHTML = rows.map(r => {
+    const badgeCls = r.role === 'PAUSE'
+      ? 'bg-rose-100 text-rose-800'
+      : (r.role === 'PROTECTED'
+        ? 'bg-amber-100 text-amber-800'
+        : (r.role === 'PAUSED_DONE' ? 'bg-slate-200 text-slate-700' : 'bg-emerald-100 text-emerald-800'));
+    const badgeTxt = r.role === 'PAUSE' ? 'PAUSE' : (r.role === 'PROTECTED' ? 'PROTECTED' : (r.role === 'PAUSED_DONE' ? 'PAUSED' : 'KEEP'));
+    const disabled = r.role === 'PAUSED_DONE';
+    return `
+    <tr class="${r.role === 'PAUSE' ? 'bg-rose-50/25 hover:bg-rose-50/40' : 'hover:bg-slate-50/70'}">
+      <td class="p-3"><input type="checkbox" ${r.selected ? 'checked' : ''} ${disabled ? 'disabled' : ''} onchange="toggleTrimAdsetsRow('${esc(r.uid)}', this.checked)" /></td>
+      <td class="p-3">
+        <div class="font-bold text-slate-900">${esc(r.account)}</div>
+        <div class="text-[11px] text-indigo-700 font-semibold">${esc(r.state || 'Unmapped')}</div>
+      </td>
+      <td class="p-3 max-w-[240px]">
+        <p class="font-semibold text-slate-900 truncate" title="${esc(r.campaignName)}">${esc(r.campaignName)}</p>
+        <span class="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 text-[10px] font-bold">${r.activeInCamp} active → Max ${r.maxAdsets}</span>
+      </td>
+      <td class="p-3 max-w-[240px]">
+        <p class="font-semibold text-slate-900 truncate" title="${esc(r.adsetName)}">${esc(r.adsetName)}</p>
+        <p class="text-[10px] font-mono text-slate-400">${esc(r.adsetId)} · ₹${r.dailyBudgetRs || 0}/day · <strong class="text-slate-600">${r.ageDays}d old</strong></p>
+      </td>
+      <td class="p-3 whitespace-nowrap text-slate-700">
+        <div class="font-semibold">₹${r.noSpendSpend}</div>
+        <div class="text-[10px] text-slate-400">${nsDays === 1 ? 'today' : `last ${nsDays}d`}</div>
+      </td>
+      <td class="p-3 whitespace-nowrap">
+        <div class="font-bold ${r.perfSales > 0 ? 'text-emerald-700' : 'text-slate-700'}">${r.perfSales}s · ${r.perfSales > 0 ? `₹${r.perfCpt}` : '₹0 CPT'}</div>
+        <div class="text-[11px] text-slate-500">₹${r.perfSpend} (${pTxt}) · ${r.clicks || 0}c</div>
+      </td>
+      <td class="p-3 max-w-[240px]">
+        <span class="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${badgeCls}">${esc(badgeTxt)}</span>
+        <p class="text-[11px] text-slate-600 mt-0.5">${esc(r.reason || '')}</p>
+      </td>
+      <td class="p-3 text-[11px] font-semibold">${esc(r.resultMsg || '')}</td>
+    </tr>`;
+  }).join('');
+}
+
+function toggleTrimAdsetsRow(uid, checked) {
+  const r = (STATE.trimAdsetsCleanupRows || []).find(x => x.uid === uid);
+  if (r) r.selected = !!checked;
+  renderTrimAdsetsCleanupTable();
+}
+
+function toggleTrimAdsetsAllVisible(checked) {
+  const vis = new Set(getFilteredTrimAdsetsRows().filter(r => r.role !== 'PAUSED_DONE').map(r => r.uid));
+  (STATE.trimAdsetsCleanupRows || []).forEach(r => { if (vis.has(r.uid)) r.selected = !!checked; });
+  renderTrimAdsetsCleanupTable();
+}
+
+function selectTrimAdsetsRows(mode) {
+  const focusAcct = STATE.trimAdsetsAcctFocus || 'ALL';
+  (STATE.trimAdsetsCleanupRows || []).forEach(r => {
+    if (r.role === 'PAUSED_DONE') r.selected = false;
+    else if (mode === 'NONE') r.selected = false;
+    else if (mode === 'PAUSE') {
+      if (focusAcct !== 'ALL' && r.account !== focusAcct) return;
+      if (window.CampMulti && r.campaignId && !CampMulti.has('trimAdsetsCampFilter', r.campaignId)) return;
+      r.selected = (r.role === 'PAUSE');
+    }
+  });
+  renderTrimAdsetsCleanupTable();
+}
+
+async function pauseSelectedTrimmedAdsets() {
+  const items = (STATE.trimAdsetsCleanupRows || []).filter(r => r.selected);
+  if (!items.length) return showErrorBanner('Select at least one ad set to pause.');
+  await withBusyAction('trim_adsets_pause', `Pausing ${items.length} Ad Set(s)...`, 'Trimming campaigns down toward Max Active Ad Sets.', 'btnPauseTrimAdsets', async () => {
+    try {
+      const res = await api('/api/tools/adsets-trimmer/pause', {
+        method: 'POST',
+        body: JSON.stringify({ items: items.map(x => ({ uid: x.uid, account: x.account, state: x.state, campaignId: x.campaignId, campaignName: x.campaignName, adsetId: x.adsetId, adsetName: x.adsetName, reason: x.reason })) })
+      });
+      const resMap = new Map((res.results || []).map(x => [x.uid, x]));
+      let okCnt = 0;
+      (STATE.trimAdsetsCleanupRows || []).forEach(r => {
+        const hit = resMap.get(r.uid);
+        if (hit) {
+          if (hit.ok) {
+            r.role = 'PAUSED_DONE';
+            r.selected = false;
+            r.resultMsg = '✅ PAUSED';
+            okCnt++;
+          } else {
+            r.resultMsg = `❌ ${hit.message}`;
+          }
+        }
+      });
+      renderTrimAdsetsCleanupTable();
+      showToast(`Paused ${okCnt}/${items.length} trimmed ad set(s).`, okCnt ? 'success' : 'error');
     } catch (e) { showErrorBanner(e.message); }
   });
 }
@@ -7724,6 +8048,31 @@ async function runAnalyzerScan(mergeExisting = false) {
   });
 }
 
+function populateCampFilterFromRows(selectId, rows = [], { idKey = 'campaignId', nameKey = 'campaignName' } = {}) {
+  if (!window.CampMulti) return;
+  const byId = new Map();
+  for (const r of (rows || [])) {
+    const cid = String(r && r[idKey] ? r[idKey] : '').trim();
+    if (!cid) continue;
+    if (!byId.has(cid)) {
+      const acct = r.account ? `[${r.account}] ` : '';
+      const cname = String(r[nameKey] || r.name || cid).trim();
+      byId.set(cid, { value: cid, label: `${acct}${cname}` });
+    }
+  }
+  const entries = Array.from(byId.values()).sort((a, b) => a.label.localeCompare(b.label));
+  CampMulti.setOptions(selectId, entries);
+}
+
+function populatePanelCampFilter() {
+  const mode = STATE.panelMode;
+  if (mode === 'campaigns') {
+    populateCampFilterFromRows('panelCampFilter', STATE.panelRows || [], { idKey: 'id', nameKey: 'name' });
+  } else {
+    populateCampFilterFromRows('panelCampFilter', STATE.panelRows || [], { idKey: 'campaignId', nameKey: 'campaignName' });
+  }
+}
+
 function populateAnalyzerStateOptions() {
   const sel = document.getElementById('anaStateFilter');
   if (!sel) return;
@@ -7749,6 +8098,7 @@ function populateAnalyzerStateOptions() {
     sel.value = 'ALL';
     STATE.analyzerStateFilter = 'ALL';
   }
+  populateCampFilterFromRows('anaCampFilter', STATE.analyzerRows || [], { idKey: 'campaignId', nameKey: 'campaignName' });
 }
 
 function setAnalyzerStateFilter(val) {
@@ -7971,6 +8321,7 @@ function getFilteredAnalyzerRows({ ignoreCategory = false } = {}) {
     if (window.StateMulti) {
       if (!StateMulti.has('anaStateFilter', r.state || 'Unmapped')) return false;
     } else if (stateFilter !== 'ALL' && (r.state || 'Unmapped') !== stateFilter) return false;
+    if (window.CampMulti && r.campaignId && !CampMulti.has('anaCampFilter', r.campaignId)) return false;
     if (excQ && matchesMultiSearch(excQ, getHay(r))) return false;
     if (q) {
       if (!matchesMultiSearch(q, getHay(r))) return false;
@@ -8882,7 +9233,9 @@ function renderScopedLogPanel({
   const filtered = logs.filter(item => {
     if (stF !== 'ALL' && item.status !== stF) return false;
     if (modF !== 'ALL' && item.module !== modF) return false;
-    if (acctF !== 'ALL' && String(item.account || '').toUpperCase() !== acctF) return false;
+    if (Array.isArray(acctF)) {
+      if (!acctF.includes('ALL') && !acctF.includes(String(item.account || '').toUpperCase())) return false;
+    } else if (acctF !== 'ALL' && String(item.account || '').toUpperCase() !== acctF) return false;
     if (q) {
       if (!matchesMultiSearch(q, [item.moduleLabel, item.source, item.account, item.state, item.campaign, item.adset, item.target, item.targetId, item.action, item.detail, item.result, item.error, item.fixHint])) return false;
     }
@@ -8955,7 +9308,7 @@ function renderAutomationLogs() {
     btnPrefix: 'autoLogStatusBtn',
     filterStatus: STATE.autoLogFilterStatus,
     filterModule: STATE.autoLogFilterModule,
-    filterAccount: STATE.autoLogFilterAccount,
+    filterAccount: window.AcctMulti ? AcctMulti.list('autoLogAccountFilter') : STATE.autoLogFilterAccount,
     searchQuery: STATE.autoLogSearch,
     emptyLabel: 'No Pause, Unpause, or Budget actions logged yet.'
   });
@@ -8974,7 +9327,7 @@ function renderAnalyzerLogs() {
     btnPrefix: 'anaLogStatusBtn',
     filterStatus: STATE.anaLogFilterStatus,
     filterModule: STATE.anaLogFilterModule,
-    filterAccount: STATE.anaLogFilterAccount,
+    filterAccount: window.AcctMulti ? AcctMulti.list('anaLogAccountFilter') : STATE.anaLogFilterAccount,
     searchQuery: STATE.anaLogSearch,
     emptyLabel: 'No Analyzer (Relaunch / New Root / Stop) or Ad Pusher logs yet.'
   });
@@ -9721,15 +10074,16 @@ async function saveNewAccountFromModal() {
 }
 
 async function runToolFreeQuota(kind = 'ads') {
-  const acct = document.getElementById('toolQuotaAccount').value;
+  const acctList = window.AcctMulti ? AcctMulti.list('toolQuotaAccount') : [document.getElementById('toolQuotaAccount').value];
+  const acctLbl = acctList.includes('ALL') ? 'ALL Accounts' : acctList.join(' + ');
   const isAdsets = kind === 'adsets';
   const count = isAdsets ? 20 : 10;
   const label = isAdsets ? 'ad sets' : 'ads';
-  await withBusyAction('free_quota', `Freeing ${isAdsets ? 'Ad Set ' : ''}Quota on ${acct}...`, `Deleting ${count} oldest paused ${label} (keeping campaigns intact).`, null, async () => {
+  await withBusyAction('free_quota', `Freeing ${isAdsets ? 'Ad Set ' : ''}Quota on ${acctLbl}...`, `Deleting up to ${count} oldest paused ${label} per account (keeping campaigns intact).`, null, async () => {
     try {
-      const res = await api('/api/tools/free-quota', { method: 'POST', body: JSON.stringify({ account: acct, kind, count }) });
-      showToast(`Deleted ${res.deletedCount} oldest paused ${label} on ${acct}.`, 'success');
-      appendLog(`Deleted ${res.deletedCount} oldest paused ${label} on ${acct}.`, 'success');
+      const res = await api('/api/tools/free-quota', { method: 'POST', body: JSON.stringify({ accounts: acctList, kind, count }) });
+      showToast(`Deleted ${res.deletedCount} oldest paused ${label} across ${acctLbl}.`, 'success');
+      appendLog(`Deleted ${res.deletedCount} oldest paused ${label} across ${acctLbl}.`, 'success');
     } catch (e) { showErrorBanner(e.message); }
   });
 }
@@ -10564,6 +10918,10 @@ async function loadPushResults() {
     };
     fill('pushResultsKind', Array.from(new Set((d.rows || []).map(r => r.kind))).sort(), 'All push types');
     fill('pushResultsAcct', Array.from(new Set((d.rows || []).map(r => r.account))).sort(), 'All accounts');
+    if (window.AcctMulti) {
+      AcctMulti.enhance('pushResultsAcct', { onChange: () => renderPushResults() });
+      AcctMulti.refresh('pushResultsAcct');
+    }
     renderPushResults();
   } catch (e) {
     if (tbl) tbl.innerHTML = `<div class="p-4 text-rose-600">${esc(e.message)}</div>`;
@@ -10577,9 +10935,10 @@ function renderPushResults() {
   if (!d || !tbl) return;
   const good = parseFloat(document.getElementById('pushResultsGoodCpt')?.value || '250') || 250;
   const kind = document.getElementById('pushResultsKind')?.value || '';
-  const acct = document.getElementById('pushResultsAcct')?.value || '';
+  const acctList = window.AcctMulti ? AcctMulti.list('pushResultsAcct') : [document.getElementById('pushResultsAcct')?.value || 'ALL'];
   const terms = String(document.getElementById('pushResultsSearch')?.value || '').toLowerCase().split(',').map(t => t.trim()).filter(Boolean);
-  const rows = (d.rows || []).filter(r => (!kind || r.kind === kind) && (!acct || r.account === acct)
+  const rows = (d.rows || []).filter(r => (!kind || r.kind === kind)
+    && (acctList.includes('ALL') || acctList.includes(r.account))
     && (!terms.length || terms.some(t => `${r.name} ${r.offer} ${r.lang} ${r.campaignName}`.toLowerCase().includes(t))));
   const tot = rows.reduce((a, r) => { a.spend += r.spend; a.sales += r.sales; if (r.sales > 0) a.withSale++; if (r.cpt && r.cpt <= good) a.good++; return a; }, { spend: 0, sales: 0, withSale: 0, good: 0 });
   const card = (label, val, cls = 'text-slate-900') => `<div class="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2"><div class="text-[10px] uppercase text-slate-500 font-semibold">${label}</div><div class="text-base font-bold ${cls}">${val}</div></div>`;
@@ -12968,6 +13327,7 @@ async function scanGeoExpansionAdsets() {
         body: JSON.stringify({ accounts: acctList, includePaused })
       });
       STATE.geoCleanupRows = (res.rows || []).map(r => ({ ...r, selected: r.geoState === 'ON', resultMsg: '' }));
+      populateCampFilterFromRows('geoCleanupCampFilter', STATE.geoCleanupRows, { idKey: 'campaignId', nameKey: 'campaignName' });
       renderGeoCleanupTable();
       if ((res.rateLimitedAccounts || []).length) showRateLimitPopup(res.rateLimitedAccounts, 'geo_cleanup');
       const sum = res.summary || {};
@@ -12983,6 +13343,7 @@ function getFilteredGeoCleanupRows() {
     if (stFilter === 'ON' && r.geoState !== 'ON') return false;
     if (stFilter === 'ON_OR_DEFAULT' && r.geoState === 'OFF') return false;
     if (stFilter === 'OFF' && r.geoState !== 'OFF') return false;
+    if (window.CampMulti && r.campaignId && !CampMulti.has('geoCleanupCampFilter', r.campaignId)) return false;
     if (q && !matchesMultiSearch(q, [r.account, r.adsetName, r.campaignName, r.adsetId, r.locationsSummary])) return false;
     return true;
   });
@@ -13081,25 +13442,29 @@ function setCleanupQuotaCount(val) {
 }
 
 async function runCleanupQuotaTool(kind = 'ads') {
-  const acct = document.getElementById('cleanupQuotaAccount')?.value || '';
+  const acctList = window.AcctMulti ? AcctMulti.list('cleanupQuotaAccount') : [document.getElementById('cleanupQuotaAccount')?.value || 'ALL'];
+  const acctLbl = acctList.includes('ALL') ? 'ALL Accounts' : acctList.join(' + ');
   const rawCount = parseInt(document.getElementById('cleanupQuotaCount')?.value || '0', 10);
   const isAdsets = kind === 'adsets';
   const label = isAdsets ? 'ad sets' : 'ads';
   const btnId = isAdsets ? 'btnCleanupFreeAdsetQuota' : 'btnCleanupFreeQuota';
-  if (!acct) return;
+  if (!acctList.length) return;
   if (!Number.isFinite(rawCount) || rawCount < 1) return showErrorBanner(`Enter a valid number of ${label} to delete (1 - 5000).`);
   const count = Math.min(5000, rawCount);
   const outEl = document.getElementById('cleanupQuotaResult');
-  await withBusyAction('cleanup_quota', `Freeing ${isAdsets ? 'Ad Set ' : ''}Quota on ${acct}...`, `Deleting up to ${count} oldest paused ${label} from PAUSED campaigns (keeping campaigns intact).`, btnId, async () => {
+  await withBusyAction('cleanup_quota', `Freeing ${isAdsets ? 'Ad Set ' : ''}Quota on ${acctLbl}...`, `Deleting up to ${count} oldest paused ${label} per account from PAUSED campaigns (keeping campaigns intact).`, btnId, async () => {
     try {
-      const res = await api('/api/tools/free-quota', { method: 'POST', body: JSON.stringify({ account: acct, kind, count }) });
+      const res = await api('/api/tools/free-quota', { method: 'POST', body: JSON.stringify({ accounts: acctList, kind, count }) });
       if (outEl) {
         outEl.className = 'rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-800 p-3 text-xs font-semibold';
-        outEl.textContent = `✅ Deleted ${res.deletedCount} oldest paused ${label} on ${acct} (all active ${label} and campaigns untouched).`;
+        const breakdown = Array.isArray(res.perAccount) && res.perAccount.length > 1
+          ? ` (${res.perAccount.map(p => `${p.account}: ${p.deletedCount}`).join(', ')})`
+          : '';
+        outEl.textContent = `✅ Deleted ${res.deletedCount} oldest paused ${label} across ${acctLbl}${breakdown} (all active ${label} and campaigns untouched).`;
         outEl.classList.remove('hidden');
       }
-      showToast(`Deleted ${res.deletedCount} oldest paused ${label} on ${acct}.`, 'success');
-      appendLog(`Deleted ${res.deletedCount} oldest paused ${label} on ${acct}.`, 'success');
+      showToast(`Deleted ${res.deletedCount} oldest paused ${label} across ${acctLbl}.`, 'success');
+      appendLog(`Deleted ${res.deletedCount} oldest paused ${label} across ${acctLbl}.`, 'success');
     } catch (e) {
       if (outEl) {
         outEl.className = 'rounded-xl border border-rose-200 bg-rose-50 text-rose-800 p-3 text-xs font-semibold';
@@ -13129,6 +13494,7 @@ async function scanSimilarAdSetsCleanup(dryRun = false) {
       });
       STATE.dupAdsetCleanupRows = (res.rows || []).map(r => ({ ...r, resultMsg: '' }));
       STATE.dupAdsetCleanupSummary = res.summary || null;
+      populateCampFilterFromRows('dupAdsetCampFilter', STATE.dupAdsetCleanupRows, { idKey: 'campaignId', nameKey: 'campaignName' });
       renderDupAdsetCleanupTable();
       if ((res.rateLimitedAccounts || []).length) showRateLimitPopup(res.rateLimitedAccounts, 'dup_adset_cleanup');
       const s = res.summary || {};
@@ -13146,6 +13512,7 @@ function getFilteredDupAdsetRows() {
   const q = document.getElementById('dupAdsetSearch')?.value || '';
   return (STATE.dupAdsetCleanupRows || []).filter(r => {
     if (roleFilter !== 'ALL' && r.role !== roleFilter) return false;
+    if (window.CampMulti && r.campaignId && !CampMulti.has('dupAdsetCampFilter', r.campaignId)) return false;
     if (q && !matchesMultiSearch(q, [r.account, r.state, r.campaignName, r.offer, r.lang, r.adsetName, r.adsetId])) return false;
     return true;
   });
@@ -13279,6 +13646,7 @@ async function scanAdsTrimmerCleanup(dryRun = false) {
       });
       STATE.trimAdsCleanupRows = (res.rows || []).map(r => ({ ...r, resultMsg: '' }));
       STATE.trimAdsCleanupSummary = res.summary || null;
+      populateCampFilterFromRows('trimAdsCampFilter', STATE.trimAdsCleanupRows, { idKey: 'campaignId', nameKey: 'campaignName' });
       renderTrimAdsCleanupTable();
       if ((res.rateLimitedAccounts || []).length) showRateLimitPopup(res.rateLimitedAccounts, 'trim_ads_cleanup');
       const s = res.summary || {};
@@ -13296,6 +13664,7 @@ function getFilteredTrimAdsRows() {
   const q = document.getElementById('trimAdsSearch')?.value || '';
   return (STATE.trimAdsCleanupRows || []).filter(r => {
     if (roleFilter !== 'ALL' && r.role !== roleFilter) return false;
+    if (window.CampMulti && r.campaignId && !CampMulti.has('trimAdsCampFilter', r.campaignId)) return false;
     if (q && !matchesMultiSearch(q, [r.account, r.state, r.campaignName, r.adsetName, r.adName, r.adId, r.adsetId])) return false;
     return true;
   });
@@ -13410,6 +13779,207 @@ async function pauseSelectedTrimmedAds() {
       });
       renderTrimAdsCleanupTable();
       showToast(`Paused ${okCnt}/${items.length} trimmed ad(s).`, okCnt ? 'success' : 'error');
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+
+// ── CLEANUP SECTION 5: AD SETS TRIMMER (MAX AD SETS / CAMPAIGN + TODAY PERFORMANCE) ──
+async function scanAdSetsTrimmerCleanup(dryRun = false) {
+  const acctList = AcctMulti.list('trimAdsetsAccountFilter');
+  const acct = acctList.includes('ALL') ? 'ALL' : acctList.join(' + ');
+  const campList = window.CampMulti ? CampMulti.list('trimAdsetsCampFilter') : ['ALL'];
+  const maxAdsets = Math.max(1, Math.min(50, parseInt(document.getElementById('trimAdsetsMaxPerCamp')?.value || '6', 10) || 6));
+  const perfDays = Math.max(1, Math.min(30, parseInt(document.getElementById('trimAdsetsPerfDays')?.value || '1', 10) || 1));
+  const noSpendDays = Math.max(1, Math.min(14, parseInt(document.getElementById('trimAdsetsNoSpendDays')?.value || '1', 10) || 1));
+  const rawNsRs = parseFloat(document.getElementById('trimAdsetsNoSpendMaxRs')?.value);
+  const noSpendMaxRs = (Number.isFinite(rawNsRs) && rawNsRs >= 0) ? rawNsRs : 5;
+  const rawMinAge = parseFloat(document.getElementById('trimAdsetsMinAgeDays')?.value);
+  const minAgeDays = (Number.isFinite(rawMinAge) && rawMinAge >= 0) ? rawMinAge : 0;
+  const refCpt = Math.max(50, parseFloat(document.getElementById('trimAdsetsRefCpt')?.value || '250') || 250);
+  const dryEl = document.getElementById('trimAdsetsDryBanner');
+  if (dryEl) dryEl.classList.add('hidden');
+
+  await withBusyAction('trim_adsets_scan', dryRun ? 'Dry Run: Scanning Over-Cap Campaigns...' : 'Scanning Over-Cap Campaigns...', `Checking active campaigns > ${maxAdsets} ad sets (${perfDays === 1 ? 'Today' : `${perfDays}d`} perf) across ${acct}...`, dryRun ? 'btnDryTrimAdsets' : 'btnScanTrimAdsets', async () => {
+    try {
+      const res = await api('/api/tools/adsets-trimmer/scan', {
+        method: 'POST',
+        body: JSON.stringify({ accounts: acctList, campaigns: ['ALL'], maxAdsets, perfDays, noSpendDays, noSpendMaxRs, minAgeDays, refCpt, dryRun })
+      });
+      STATE.trimAdsetsCleanupRows = (res.rows || []).map(r => ({ ...r, resultMsg: '' }));
+      STATE.trimAdsetsCleanupSummary = res.summary || null;
+      STATE.trimAdsetsByAccount = res.byAccount || {};
+      STATE.trimAdsetsAcctFocus = 'ALL';
+      const campOptsSrc = (res.campaignsList || []).filter(c => c.overCap || (STATE.trimAdsetsCleanupRows || []).some(r => r.campaignId === c.campaignId));
+      populateCampFilterFromRows('trimAdsetsCampFilter', campOptsSrc.length ? campOptsSrc : (res.campaignsList || []), { idKey: 'campaignId', nameKey: 'campaignName' });
+      if (!campList.includes('ALL') && window.CampMulti) CampMulti.set('trimAdsetsCampFilter', campList, true);
+      renderTrimAdsetsAccountStrip();
+      renderTrimAdsetsCleanupTable();
+      if ((res.rateLimitedAccounts || []).length) showRateLimitPopup(res.rateLimitedAccounts, 'trim_adsets_cleanup');
+      const s = res.summary || {};
+      if (dryRun && dryEl) {
+        dryEl.innerHTML = `🧪 <strong>Dry Run Preview (saved to Tools Log — nothing changed on Meta):</strong> Scanned <strong>${s.totalCampaignsScanned || 0}</strong> active campaigns → <strong>${s.overCapCampaigns || 0}</strong> over Max ${s.maxAdsets} ad sets → would pause <strong>${s.pauseCount || 0}</strong> ad set(s), keep <strong>${s.keepCount || 0}</strong>, protect <strong>${s.protectedCount || 0}</strong>.`;
+        dryEl.classList.remove('hidden');
+      }
+      showToast(`Found ${s.overCapCampaigns || 0} campaign(s) above ${maxAdsets} ad sets (${s.pauseCount || 0} ad set(s) suggested to pause).`, 'success');
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
+
+function setTrimAdsetsAccountFocus(acctName) {
+  STATE.trimAdsetsAcctFocus = acctName || 'ALL';
+  renderTrimAdsetsAccountStrip();
+  renderTrimAdsetsCleanupTable();
+}
+
+function renderTrimAdsetsAccountStrip() {
+  const strip = document.getElementById('trimAdsetsByAccountStrip');
+  if (!strip) return;
+  const byAcct = STATE.trimAdsetsByAccount || {};
+  const entries = Object.entries(byAcct);
+  if (!entries.length) {
+    strip.classList.add('hidden');
+    strip.innerHTML = '';
+    return;
+  }
+  const focus = STATE.trimAdsetsAcctFocus || 'ALL';
+  strip.classList.remove('hidden');
+  strip.innerHTML = `<button type="button" onclick="setTrimAdsetsAccountFocus('ALL')" class="px-2.5 py-1 rounded-lg border font-bold ${focus === 'ALL' ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'}">All (${entries.length})</button>`
+    + entries.map(([name, st]) => {
+      const active = focus === name;
+      const cls = active
+        ? 'bg-[#1877F2] text-white border-[#1877F2]'
+        : (st.overCapCampaigns > 0 ? 'bg-rose-50 text-rose-800 border-rose-200 hover:bg-rose-100' : 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100');
+      return `<button type="button" onclick="setTrimAdsetsAccountFocus('${esc(name)}')" class="px-2.5 py-1 rounded-lg border font-semibold ${cls}">${esc(name)}: ${st.overCapCampaigns || 0} over (${st.pauseCount || 0}P / ${st.keepCount || 0}K)</button>`;
+    }).join('');
+}
+
+function getFilteredTrimAdsetsRows() {
+  const roleFilter = document.getElementById('trimAdsetsRoleFilter')?.value || 'ALL';
+  const focusAcct = STATE.trimAdsetsAcctFocus || 'ALL';
+  const q = document.getElementById('trimAdsetsSearch')?.value || '';
+  return (STATE.trimAdsetsCleanupRows || []).filter(r => {
+    if (focusAcct !== 'ALL' && r.account !== focusAcct) return false;
+    if (roleFilter !== 'ALL' && r.role !== roleFilter) return false;
+    if (window.CampMulti && r.campaignId && !CampMulti.has('trimAdsetsCampFilter', r.campaignId)) return false;
+    if (q && !matchesMultiSearch(q, [r.account, r.state, r.campaignName, r.adsetName, r.adsetId, r.campaignId])) return false;
+    return true;
+  });
+}
+
+function renderTrimAdsetsCleanupTable() {
+  const body = document.getElementById('trimAdsetsTableBody');
+  const pill = document.getElementById('trimAdsetsSummaryPill');
+  if (!body) return;
+  const all = STATE.trimAdsetsCleanupRows || [];
+  const sum = STATE.trimAdsetsCleanupSummary;
+  if (pill) {
+    if (sum) {
+      const selCnt = all.filter(r => r.selected).length;
+      pill.textContent = `${sum.overCapCampaigns || 0}/${sum.totalCampaignsScanned || 0} Over Cap (>${sum.maxAdsets}) · ${sum.pauseCount || 0} Pause · ${sum.keepCount || 0} Keep (${selCnt} ticked)`;
+    } else {
+      pill.textContent = 'Not scanned yet';
+    }
+  }
+  const rows = getFilteredTrimAdsetsRows();
+  if (!rows.length) {
+    body.innerHTML = `<tr><td colspan="8" class="p-8 text-center text-slate-400">${sum ? 'No ad sets in over-cap campaigns match these filters.' : 'Set your <strong>Max Ad Sets</strong> &amp; performance window above and click <strong>Scan Over-Cap Ad Sets</strong> (or <strong>Dry Run</strong>).'}</td></tr>`;
+    return;
+  }
+  const nsDays = (sum && sum.noSpendDays) || 1;
+  const pDays = (sum && sum.perfDays) || 1;
+  const pTxt = pDays === 1 ? 'Today' : `${pDays}d`;
+  body.innerHTML = rows.map(r => {
+    const badgeCls = r.role === 'PAUSE'
+      ? 'bg-rose-100 text-rose-800'
+      : (r.role === 'PROTECTED'
+        ? 'bg-amber-100 text-amber-800'
+        : (r.role === 'PAUSED_DONE' ? 'bg-slate-200 text-slate-700' : 'bg-emerald-100 text-emerald-800'));
+    const badgeTxt = r.role === 'PAUSE' ? 'PAUSE' : (r.role === 'PROTECTED' ? 'PROTECTED' : (r.role === 'PAUSED_DONE' ? 'PAUSED' : 'KEEP'));
+    const disabled = r.role === 'PAUSED_DONE';
+    return `
+    <tr class="${r.role === 'PAUSE' ? 'bg-rose-50/25 hover:bg-rose-50/40' : 'hover:bg-slate-50/70'}">
+      <td class="p-3"><input type="checkbox" ${r.selected ? 'checked' : ''} ${disabled ? 'disabled' : ''} onchange="toggleTrimAdsetsRow('${esc(r.uid)}', this.checked)" /></td>
+      <td class="p-3">
+        <div class="font-bold text-slate-900">${esc(r.account)}</div>
+        <div class="text-[11px] text-indigo-700 font-semibold">${esc(r.state || 'Unmapped')}</div>
+      </td>
+      <td class="p-3 max-w-[240px]">
+        <p class="font-semibold text-slate-900 truncate" title="${esc(r.campaignName)}">${esc(r.campaignName)}</p>
+        <span class="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 text-[10px] font-bold">${r.activeInCamp} active → Max ${r.maxAdsets}</span>
+      </td>
+      <td class="p-3 max-w-[240px]">
+        <p class="font-semibold text-slate-900 truncate" title="${esc(r.adsetName)}">${esc(r.adsetName)}</p>
+        <p class="text-[10px] font-mono text-slate-400">${esc(r.adsetId)} · ₹${r.dailyBudgetRs || 0}/day · <strong class="text-slate-600">${r.ageDays}d old</strong></p>
+      </td>
+      <td class="p-3 whitespace-nowrap text-slate-700">
+        <div class="font-semibold">₹${r.noSpendSpend}</div>
+        <div class="text-[10px] text-slate-400">${nsDays === 1 ? 'today' : `last ${nsDays}d`}</div>
+      </td>
+      <td class="p-3 whitespace-nowrap">
+        <div class="font-bold ${r.perfSales > 0 ? 'text-emerald-700' : 'text-slate-700'}">${r.perfSales}s · ${r.perfSales > 0 ? `₹${r.perfCpt}` : '₹0 CPT'}</div>
+        <div class="text-[11px] text-slate-500">₹${r.perfSpend} (${pTxt}) · ${r.clicks || 0}c</div>
+      </td>
+      <td class="p-3 max-w-[240px]">
+        <span class="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${badgeCls}">${esc(badgeTxt)}</span>
+        <p class="text-[11px] text-slate-600 mt-0.5">${esc(r.reason || '')}</p>
+      </td>
+      <td class="p-3 text-[11px] font-semibold">${esc(r.resultMsg || '')}</td>
+    </tr>`;
+  }).join('');
+}
+
+function toggleTrimAdsetsRow(uid, checked) {
+  const r = (STATE.trimAdsetsCleanupRows || []).find(x => x.uid === uid);
+  if (r) r.selected = !!checked;
+  renderTrimAdsetsCleanupTable();
+}
+
+function toggleTrimAdsetsAllVisible(checked) {
+  const vis = new Set(getFilteredTrimAdsetsRows().filter(r => r.role !== 'PAUSED_DONE').map(r => r.uid));
+  (STATE.trimAdsetsCleanupRows || []).forEach(r => { if (vis.has(r.uid)) r.selected = !!checked; });
+  renderTrimAdsetsCleanupTable();
+}
+
+function selectTrimAdsetsRows(mode) {
+  const focusAcct = STATE.trimAdsetsAcctFocus || 'ALL';
+  (STATE.trimAdsetsCleanupRows || []).forEach(r => {
+    if (r.role === 'PAUSED_DONE') r.selected = false;
+    else if (mode === 'NONE') r.selected = false;
+    else if (mode === 'PAUSE') {
+      if (focusAcct !== 'ALL' && r.account !== focusAcct) return;
+      if (window.CampMulti && r.campaignId && !CampMulti.has('trimAdsetsCampFilter', r.campaignId)) return;
+      r.selected = (r.role === 'PAUSE');
+    }
+  });
+  renderTrimAdsetsCleanupTable();
+}
+
+async function pauseSelectedTrimmedAdsets() {
+  const items = (STATE.trimAdsetsCleanupRows || []).filter(r => r.selected);
+  if (!items.length) return showErrorBanner('Select at least one ad set to pause.');
+  await withBusyAction('trim_adsets_pause', `Pausing ${items.length} Ad Set(s)...`, 'Trimming campaigns down toward Max Active Ad Sets.', 'btnPauseTrimAdsets', async () => {
+    try {
+      const res = await api('/api/tools/adsets-trimmer/pause', {
+        method: 'POST',
+        body: JSON.stringify({ items: items.map(x => ({ uid: x.uid, account: x.account, state: x.state, campaignId: x.campaignId, campaignName: x.campaignName, adsetId: x.adsetId, adsetName: x.adsetName, reason: x.reason })) })
+      });
+      const resMap = new Map((res.results || []).map(x => [x.uid, x]));
+      let okCnt = 0;
+      (STATE.trimAdsetsCleanupRows || []).forEach(r => {
+        const hit = resMap.get(r.uid);
+        if (hit) {
+          if (hit.ok) {
+            r.role = 'PAUSED_DONE';
+            r.selected = false;
+            r.resultMsg = '✅ PAUSED';
+            okCnt++;
+          } else {
+            r.resultMsg = `❌ ${hit.message}`;
+          }
+        }
+      });
+      renderTrimAdsetsCleanupTable();
+      showToast(`Paused ${okCnt}/${items.length} trimmed ad set(s).`, okCnt ? 'success' : 'error');
     } catch (e) { showErrorBanner(e.message); }
   });
 }
