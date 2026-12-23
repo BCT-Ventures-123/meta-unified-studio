@@ -2069,8 +2069,8 @@ function populateDropdowns() {
   };
 
   preserveSelect('fAccount', acctOpts);
-  preserveSelect('toolQuotaAccount', allAcctOpts, 'ALL');
   const allAcctOpts = `<option value="ALL">All ${STATE.accounts.length} Accounts</option>` + acctOpts;
+  preserveSelect('toolQuotaAccount', allAcctOpts, 'ALL');
   preserveSelect('panelAccountFilter', allAcctOpts, 'ALL');
   preserveSelect('anaAccountFilter', allAcctOpts, 'ALL');
   preserveSelect('autoLogAccountFilter', `<option value="ALL">All Accounts</option>` + acctOpts, 'ALL');
