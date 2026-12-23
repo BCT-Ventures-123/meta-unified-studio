@@ -2,6 +2,8 @@
 
 const STATE = {
   user: null,
+  _prefsHydratedUser: '',
+  userPrefs: {},
   activeMode: localStorage.getItem('studio_mode') || 'launch',
   queuePanelCollapsed: localStorage.getItem('queue_panel_collapsed') === '1',
   queueScope: 'mine',
@@ -160,10 +162,176 @@ function applyThemeMode(mode) {
   if (txt) txt.textContent = isDark ? 'Light' : 'Dark';
 }
 
+function userScopedStorageKey(base) {
+  const u = (STATE.user && STATE.user.username) ? String(STATE.user.username).trim().toLowerCase() : '';
+  return u ? `${base}::${u}` : base;
+}
+
+function getUserLocal(base, fallback = null) {
+  try {
+    const sk = userScopedStorageKey(base);
+    const v = localStorage.getItem(sk);
+    if (v !== null) return v;
+    if (sk !== base) {
+      const legacy = localStorage.getItem(base);
+      if (legacy !== null) return legacy;
+    }
+  } catch {}
+  return fallback;
+}
+
+function setUserLocal(base, val) {
+  try {
+    localStorage.setItem(userScopedStorageKey(base), String(val));
+  } catch {}
+}
+
+let _prefsSaveTimer = null;
+let _prefsPendingPatch = {};
+let _prefsHydrating = false;
+
+function saveUserPrefs(patch = {}) {
+  if (_prefsHydrating || !STATE.user) return;
+  STATE.userPrefs = { ...(STATE.userPrefs || {}), ...patch };
+  _prefsPendingPatch = { ..._prefsPendingPatch, ...patch };
+  clearTimeout(_prefsSaveTimer);
+  _prefsSaveTimer = setTimeout(() => {
+    const out = { ..._prefsPendingPatch };
+    _prefsPendingPatch = {};
+    api('/api/user/prefs', { method: 'PUT', body: JSON.stringify(out) }).catch(() => {});
+  }, 300);
+}
+
+function applyUserPrefs(prefs = {}) {
+  const p = (prefs && typeof prefs === 'object') ? prefs : {};
+  _prefsHydrating = true;
+  try {
+    STATE.userPrefs = { ...p };
+    const savedMode = p.activeMode || getUserLocal('studio_mode', STATE.activeMode || 'launch');
+    if (savedMode) STATE.activeMode = savedMode;
+
+    const savedTheme = p.theme || getUserLocal('studio_theme', 'light');
+    if (savedTheme) applyThemeMode(savedTheme);
+
+    const savedMob = p.mobileView !== undefined ? (p.mobileView ? '1' : '0') : getUserLocal('studio_mobile_view', null);
+    if (savedMob !== null) applyMobileView(savedMob === '1');
+
+    if (p.queuePanelCollapsed !== undefined) STATE.queuePanelCollapsed = !!p.queuePanelCollapsed;
+    else {
+      const qc = getUserLocal('queue_panel_collapsed', null);
+      if (qc !== null) STATE.queuePanelCollapsed = qc === '1';
+    }
+
+    if (p.queueScope === 'mine' || p.queueScope === 'team') setQueueScope(p.queueScope);
+    if (p.workDockOpen !== undefined) WORK_DOCK.open = !!p.workDockOpen;
+    else WORK_DOCK.open = getUserLocal('workDockOpen', WORK_DOCK.open ? '1' : '0') === '1';
+    if (p.workDockPos !== undefined) WORK_DOCK.pos = p.workDockPos;
+    else {
+      try { const wp = JSON.parse(getUserLocal('workDockPos', 'null') || 'null'); if (wp) WORK_DOCK.pos = wp; } catch {}
+    }
+
+    const setElVal = (id, val) => {
+      if (val === undefined || val === null || val === '') return;
+      const el = document.getElementById(id);
+      if (!el) return;
+      if (el.tagName === 'SELECT') {
+        if (Array.from(el.options).some(o => o.value === String(val))) el.value = String(val);
+      } else {
+        el.value = String(val);
+      }
+    };
+
+    if (p.builderProduct === 'AT' || p.builderProduct === 'MT') {
+      const fp = document.getElementById('fProduct');
+      if (fp && fp.value !== p.builderProduct) {
+        fp.value = p.builderProduct;
+        const offers = STATE.offersByProduct[p.builderProduct] || [];
+        (STATE.builderAdSets || []).forEach(as => {
+          as.product = p.builderProduct;
+          if (offers.length && !offers.includes(as.offer)) as.offer = offers[0];
+        });
+      }
+    }
+    setElVal('fAccount', p.builderAccount);
+
+    if (p.panelMode && ['campaigns', 'adsets', 'ads', 'accounts', 'logs'].includes(p.panelMode)) {
+      STATE.panelMode = p.panelMode;
+    }
+    setElVal('panelDatePreset', p.panelDatePreset);
+    setElVal('panelDateSince', p.panelDateSince);
+    setElVal('panelDateUntil', p.panelDateUntil);
+    const customWrap = document.getElementById('panelDateCustomWrap');
+    if (customWrap) customWrap.classList.toggle('hidden', (document.getElementById('panelDatePreset')?.value || 'today') !== 'custom');
+    const pip = document.getElementById('panelIncludePaused');
+    if (pip && p.panelIncludePaused !== undefined) pip.checked = !!p.panelIncludePaused;
+    if (p.panelAccountFilter && window.AcctMulti) {
+      const list = Array.isArray(p.panelAccountFilter) ? p.panelAccountFilter : [p.panelAccountFilter];
+      AcctMulti.set('panelAccountFilter', list, true);
+    }
+
+    if (p.topAdsSubTab === 'ads' || p.topAdsSubTab === 'adsets') STATE.topAdsSubTab = p.topAdsSubTab;
+    if (['adset', 'state', 'global'].includes(p.topAdsLever)) STATE.topAdsLever = p.topAdsLever;
+    setElVal('topAdsProductFilter', p.topAdsProductFilter);
+    setElVal('topAdsMaxCpt', p.topAdsMaxCpt);
+    setElVal('topAdsDateFrom', p.topAdsDateFrom);
+    setElVal('topAdsDateTo', p.topAdsDateTo);
+    setElVal('topAdsOfferFilter', p.topAdsOfferFilter);
+    setElVal('topAdsLangFilter', p.topAdsLangFilter);
+    if (p.topAdsAccountFilter && window.AcctMulti) {
+      const list = Array.isArray(p.topAdsAccountFilter) ? p.topAdsAccountFilter : [p.topAdsAccountFilter];
+      AcctMulti.set('topAdsAccountFilter', list, true);
+    }
+
+    setElVal('anaMinDays', p.anaMinDays);
+    setElVal('anaTargetCpt', p.anaTargetCpt);
+    if (p.anaAccountFilter && window.AcctMulti) {
+      const list = Array.isArray(p.anaAccountFilter) ? p.anaAccountFilter : [p.anaAccountFilter];
+      AcctMulti.set('anaAccountFilter', list, true);
+    }
+    if (p.anaStateFilter) STATE.analyzerStateFilter = p.anaStateFilter;
+
+    setElVal('ageDatePreset', p.ageDatePreset);
+    const aip = document.getElementById('ageIncludePausedChk');
+    if (aip && p.ageIncludePaused !== undefined) aip.checked = !!p.ageIncludePaused;
+    setElVal('ageAcctFilter', p.ageAcctFilter);
+  } finally {
+    _prefsHydrating = false;
+  }
+}
+
+document.addEventListener('change', e => {
+  if (_prefsHydrating || !STATE.user) return;
+  const el = e.target;
+  if (!el || !el.id) return;
+  const map = {
+    fAccount: () => ({ builderAccount: el.value }),
+    panelIncludePaused: () => ({ panelIncludePaused: !!el.checked }),
+    panelDateSince: () => ({ panelDateSince: el.value }),
+    panelDateUntil: () => ({ panelDateUntil: el.value }),
+    panelAccountFilter: () => ({ panelAccountFilter: window.AcctMulti ? AcctMulti.list('panelAccountFilter') : el.value }),
+    topAdsMaxCpt: () => ({ topAdsMaxCpt: el.value }),
+    topAdsDateFrom: () => ({ topAdsDateFrom: el.value }),
+    topAdsDateTo: () => ({ topAdsDateTo: el.value }),
+    topAdsAccountFilter: () => ({ topAdsAccountFilter: window.AcctMulti ? AcctMulti.list('topAdsAccountFilter') : el.value }),
+    topAdsOfferFilter: () => ({ topAdsOfferFilter: el.value }),
+    topAdsLangFilter: () => ({ topAdsLangFilter: el.value }),
+    topAdsMainStateFilter: () => ({ topAdsMainStateFilter: el.value }),
+    anaAccountFilter: () => ({ anaAccountFilter: window.AcctMulti ? AcctMulti.list('anaAccountFilter') : el.value }),
+    anaMinDays: () => ({ anaMinDays: el.value }),
+    anaTargetCpt: () => ({ anaTargetCpt: el.value }),
+    anaStateFilter: () => ({ anaStateFilter: el.value }),
+    ageDatePreset: () => ({ ageDatePreset: el.value }),
+    ageIncludePausedChk: () => ({ ageIncludePaused: !!el.checked }),
+    ageAcctFilter: () => ({ ageAcctFilter: el.value })
+  };
+  if (map[el.id]) saveUserPrefs(map[el.id]());
+});
+
 function toggleThemeMode() {
   const next = document.documentElement.classList.contains('dark') ? 'light' : 'dark';
-  try { localStorage.setItem('studio_theme', next); } catch {}
+  setUserLocal('studio_theme', next);
   applyThemeMode(next);
+  saveUserPrefs({ theme: next });
 }
 
 function applyMobileView(on) {
@@ -181,8 +349,9 @@ function applyMobileView(on) {
 
 function toggleMobileView() {
   const next = !document.body.classList.contains('mobile-view');
-  try { localStorage.setItem('studio_mobile_view', next ? '1' : '0'); } catch {}
+  setUserLocal('studio_mobile_view', next ? '1' : '0');
   applyMobileView(next);
+  saveUserPrefs({ mobileView: next });
 }
 
 try {
@@ -236,7 +405,8 @@ function placeWorkDock() {
 
 function setWorkDockOpen(open) {
   WORK_DOCK.open = open;
-  try { localStorage.setItem('workDockOpen', open ? '1' : '0'); } catch {}
+  setUserLocal('workDockOpen', open ? '1' : '0');
+  saveUserPrefs({ workDockOpen: !!open });
   renderWorkDock();
 }
 
@@ -262,7 +432,10 @@ function wireWorkDock() {
     if (!drag) return;
     const { moved, pill } = drag;
     drag = null;
-    if (moved) { try { localStorage.setItem('workDockPos', JSON.stringify(WORK_DOCK.pos)); } catch {} }
+    if (moved) {
+      setUserLocal('workDockPos', JSON.stringify(WORK_DOCK.pos));
+      saveUserPrefs({ workDockPos: WORK_DOCK.pos });
+    }
     else if (pill) setWorkDockOpen(true);
   });
   el.addEventListener('pointercancel', () => { drag = null; });
@@ -476,6 +649,16 @@ async function submitLogin(e) {
 async function logoutUser() {
   await fetch('/api/auth/logout', { method: 'POST' });
   if (sseSource) { sseSource.close(); sseSource = null; }
+  STATE.user = null;
+  STATE._prefsHydratedUser = '';
+  STATE.userPrefs = {};
+  STATE.topAdsData = null;
+  STATE.topAdsSelectedUids.clear();
+  STATE.topAdSetsSelectedIds.clear();
+  STATE.analyzerRows = [];
+  STATE.panelRows = [];
+  STATE.panelCache = { campaigns: [], adsets: [], ads: [], accounts: [] };
+  STATE.ageBreakdown = null;
   showLoginScreen(false);
 }
 
@@ -764,6 +947,8 @@ function connectSSE() {
   });
 
   es.addEventListener('top_ads_cache_updated', async () => {
+    // Do not overwrite another user's personal Top Ads scan when morning auto-scan or another user updates cache
+    if (STATE.topAdsData && STATE.topAdsData.isPersonalCache) return;
     try {
       const d = await api('/api/top-ads/cache');
       if (d && d.scannedAt) {
@@ -811,6 +996,7 @@ function connectSSE() {
 
   es.addEventListener('top_ads_progress', e => {
     const d = JSON.parse(e.data || '{}');
+    if (d.owner && STATE.user && d.owner !== STATE.user.username && (!STATE.activeTopAdsJobId || d.jobId !== STATE.activeTopAdsJobId)) return;
     if (STATE.activeTopAdsJobId && d.jobId && d.jobId !== STATE.activeTopAdsJobId) return;
     if (d.msg) {
       showLiveBanner(55, d.msg);
@@ -820,6 +1006,7 @@ function connectSSE() {
 
   es.addEventListener('top_ads_done', e => {
     const d = JSON.parse(e.data || '{}');
+    if (d.owner && STATE.user && d.owner !== STATE.user.username && (!STATE.activeTopAdsJobId || d.jobId !== STATE.activeTopAdsJobId)) return;
     STATE.activeTopAdsJobId = null;
     if (!d.ok && d.error) showErrorBanner(d.error);
     renderApplyBannerResult('topAdsStatusBanner', 'Top Ads Launch', d.results ? { ...d, results: d.results.map(x => ({ ...x, adsetName: x.targetName })) } : d);
@@ -1171,16 +1358,17 @@ function ageBadgeCls(key) {
 async function scanAgeBreakdown(refresh = true) {
   const acctSel = document.getElementById('ageAcctFilter');
   const includePaused = !!document.getElementById('ageIncludePausedChk')?.checked;
+  const datePreset = document.getElementById('ageDatePreset')?.value || 'today';
   const accounts = acctSel?.value || 'ALL';
   STATE.ageLoading = true;
   STATE.ageExpandedIds = STATE.ageExpandedIds || new Set();
   const sumEl = document.getElementById('ageSummaryWrap');
   if (sumEl && !STATE.ageBreakdown) {
-    sumEl.innerHTML = '<div class="p-4 text-center text-xs text-slate-500">Scanning Campaigns &amp; Ad Sets from Meta...</div>';
+    sumEl.innerHTML = '<div class="p-4 text-center text-xs text-slate-500">Scanning Campaigns, Ad Sets, Ads &amp; Spend/Sales/CPT from Meta...</div>';
   }
-  await withBusyAction('scan_age_breakdown', 'Scanning Campaign & Ad Set Ages...', 'Fetching live creation dates across Meta accounts...', 'btnScanAge', async () => {
+  await withBusyAction('scan_age_breakdown', 'Scanning Ages, Spend, Sales & CPT...', 'Fetching live Meta Campaigns, Ad Sets, Ads + Spend, Sales & CPT...', 'btnScanAge', async () => {
     try {
-      const qs = new URLSearchParams({ accounts: 'ALL', includePaused: includePaused ? '1' : '0', refresh: refresh ? '1' : '0' });
+      const qs = new URLSearchParams({ accounts: 'ALL', includePaused: includePaused ? '1' : '0', refresh: refresh ? '1' : '0', datePreset });
       const data = await api(`/api/counters/age-breakdown?${qs.toString()}`);
       if (data && data.ok) {
         STATE.ageBreakdown = data;
@@ -1201,6 +1389,26 @@ async function scanAgeBreakdown(refresh = true) {
       STATE.ageLoading = false;
     }
   });
+}
+
+function fmtAgeRs(val) {
+  const n = Math.round(Number(val) || 0);
+  return '₹' + n.toLocaleString('en-IN');
+}
+
+function fmtAgeSales(val) {
+  const n = Number(val) || 0;
+  return Number.isInteger(n) ? String(n) : n.toFixed(1);
+}
+
+function agePresetLabelText(preset) {
+  return ({
+    today: 'Today',
+    yesterday: 'Yesterday',
+    last_3d: 'Last 3 Days',
+    last_7d: 'Last 7 Days',
+    this_month: 'This Month'
+  })[preset] || 'Today';
 }
 
 function onAgeFilterChange() {
@@ -1228,30 +1436,63 @@ function renderAgeBreakdownView() {
   const scopeAcct = acctFilter !== 'ALL' && data.byAccount && data.byAccount[acctFilter]
     ? data.byAccount[acctFilter]
     : data.summary;
+  const metricsRoot = scopeAcct.metrics || {};
+  const presetLabel = agePresetLabelText(data.datePreset || 'today');
+  const shopOn = !!data.shopifyConfigured;
 
-  const renderBucketRow = (title, b) => {
+  const renderMetricBucketRow = (title, countsObj = {}, metricsObj = {}, highlightToday = false) => {
     const keys = ['d0', 'd1', 'd2', 'd3', 'd4', 'd5p'];
+    const totM = metricsObj.total || { count: countsObj.total || 0, spend: 0, sales: 0, cpt: null, shopifyUnits: 0, shopifyCpt: null };
     return `
       <div class="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
         <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
-          <span class="text-xs font-bold text-slate-800">${esc(title)}</span>
-          <span class="px-2 py-0.5 rounded-full bg-slate-900 text-white text-[11px] font-bold">Total: ${b.total || 0}</span>
+          <span class="text-xs font-bold text-slate-800">${esc(title)} <span class="text-[10px] font-semibold text-slate-500">(${esc(presetLabel)})</span></span>
+          <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span class="px-2 py-0.5 rounded-full bg-slate-900 text-white font-bold">Total: ${totM.count ?? countsObj.total ?? 0}</span>
+            <span class="px-2 py-0.5 rounded-full bg-white border border-slate-300 text-slate-800 font-bold">Spend ${fmtAgeRs(totM.spend)}</span>
+            <span class="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold">Sales ${fmtAgeSales(totM.sales)}</span>
+            <span class="px-2 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-800 font-bold">CPT ${totM.cpt != null ? fmtAgeRs(totM.cpt) : '—'}</span>
+            ${shopOn && totM.shopifyUnits > 0 ? `<span class="px-2 py-0.5 rounded-full bg-teal-50 border border-teal-200 text-teal-800 font-bold">Shopify ${fmtAgeSales(totM.shopifyUnits)} · ${totM.shopifyCpt != null ? fmtAgeRs(totM.shopifyCpt) : '—'}</span>` : ''}
+          </div>
         </div>
-        <div class="grid grid-cols-3 sm:grid-cols-6 gap-2 text-xs">
-          ${keys.map(k => `
-            <button type="button" onclick="setAgeBucketFilter('${k}')" class="rounded-xl border ${ageBadgeCls(k)} p-2 text-left hover:shadow-sm transition">
-              <div class="text-[10px] font-semibold opacity-80">${esc(ageLabelText(k))}</div>
-              <div class="text-base font-extrabold">${b[k] || 0}</div>
-            </button>`).join('')}
+        <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs">
+          ${keys.map(k => {
+            const m = metricsObj[k] || { count: countsObj[k] || 0, spend: 0, sales: 0, cpt: null, shopifyUnits: 0, shopifyCpt: null };
+            const cnt = m.count ?? countsObj[k] ?? 0;
+            const ringCls = (highlightToday && k === 'd0') ? 'ring-1 ring-emerald-400' : '';
+            return `
+              <button type="button" onclick="setAgeBucketFilter('${k}')" class="rounded-xl border ${ageBadgeCls(k)} ${ringCls} p-2 text-left hover:shadow-sm transition space-y-1">
+                <div class="flex items-center justify-between gap-1">
+                  <span class="text-[10px] font-bold opacity-85">${esc(ageLabelText(k))}</span>
+                  <span class="text-sm font-extrabold">${cnt}</span>
+                </div>
+                <div class="text-[11px] font-semibold border-t border-current/10 pt-1 space-y-0.5">
+                  <div class="flex justify-between gap-1"><span class="opacity-75">Spend</span><span class="font-bold">${fmtAgeRs(m.spend)}</span></div>
+                  <div class="flex justify-between gap-1"><span class="opacity-75">Sales</span><span class="font-bold">${fmtAgeSales(m.sales)}</span></div>
+                  <div class="flex justify-between gap-1"><span class="opacity-75">CPT</span><span class="font-extrabold">${m.cpt != null ? fmtAgeRs(m.cpt) : '—'}</span></div>
+                  ${shopOn && m.shopifyUnits > 0 ? `<div class="flex justify-between gap-1 text-[10px] opacity-85"><span>Shop</span><span>${fmtAgeSales(m.shopifyUnits)} (${m.shopifyCpt != null ? fmtAgeRs(m.shopifyCpt) : '—'})</span></div>` : ''}
+                </div>
+              </button>`;
+          }).join('')}
         </div>
       </div>`;
   };
 
   const acctRows = Object.entries(data.byAccount || {});
+  const matrixCellHtml = (val, bucket) => {
+    const cm = val.metrics?.campaigns?.[bucket] || { count: val.campaigns?.[bucket] || 0, spend: 0, sales: 0, cpt: null };
+    const am = val.metrics?.adsets?.[bucket] || { count: val.adsets?.[bucket] || 0, spend: 0, sales: 0, cpt: null };
+    const adm = val.metrics?.ads?.[bucket] || { count: val.ads?.[bucket] || 0, spend: 0, sales: 0, cpt: null };
+    return `
+      <div class="leading-tight">
+        <div>${cm.count}C / <strong>${am.count}</strong>AS / ${adm.count}Ad</div>
+        <div class="text-[10px] text-slate-600">${fmtAgeRs(am.spend)} · <strong>${fmtAgeSales(am.sales)}</strong>S · ${am.cpt != null ? fmtAgeRs(am.cpt) : '—'}</div>
+      </div>`;
+  };
   const matrixHtml = acctRows.length > 1 ? `
     <div class="border border-slate-200 rounded-xl overflow-hidden">
       <div class="bg-slate-50 px-3 py-2 border-b border-slate-200 text-xs font-bold text-slate-700 flex items-center justify-between">
-        <span>Per-Account Age Matrix (Campaigns / Ad Sets)</span>
+        <span>Per-Account Age Matrix (Count + Spend · Sales · CPT — ${esc(presetLabel)})</span>
         <span class="text-[10px] text-slate-500 font-normal">Click any account row to filter below</span>
       </div>
       <div class="overflow-x-auto">
@@ -1259,8 +1500,8 @@ function renderAgeBreakdownView() {
           <thead class="bg-slate-50 text-slate-600 border-b border-slate-200">
             <tr>
               <th class="p-2 font-bold">Account</th>
-              <th class="p-2 font-bold text-right">Camps (Total)</th>
-              <th class="p-2 font-bold text-right">Ad Sets (Total)</th>
+              <th class="p-2 font-bold text-right">C / AS / Ads</th>
+              <th class="p-2 font-bold text-right">Total Spend · Sales · CPT</th>
               <th class="p-2 font-bold text-right text-emerald-700">Today (0d)</th>
               <th class="p-2 font-bold text-right text-blue-700">1 Day</th>
               <th class="p-2 font-bold text-right text-indigo-700">2 Days</th>
@@ -1270,27 +1511,31 @@ function renderAgeBreakdownView() {
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-100">
-            ${acctRows.map(([name, val]) => `
-              <tr class="hover:bg-slate-50 cursor-pointer ${acctFilter === name ? 'bg-indigo-50/70' : ''}" onclick="document.getElementById('ageAcctFilter').value='${esc(name)}';onAgeFilterChange();">
+            ${acctRows.map(([name, val]) => {
+              const totAm = val.metrics?.campaigns?.total || { spend: 0, sales: 0, cpt: null };
+              return `
+              <tr class="hover:bg-slate-50 cursor-pointer ${acctFilter === name ? 'bg-indigo-50/70' : ''}" onclick="document.getElementById('ageAcctFilter').value='${esc(name)}';saveUserPrefs({ageAcctFilter:'${esc(name)}'});onAgeFilterChange();">
                 <td class="p-2 font-bold text-slate-900">${esc(name)}</td>
-                <td class="p-2 text-right font-bold">${val.campaigns?.total || 0}</td>
-                <td class="p-2 text-right font-bold">${val.adsets?.total || 0}</td>
-                <td class="p-2 text-right">${val.campaigns?.d0 || 0}C / <strong>${val.adsets?.d0 || 0}</strong>AS</td>
-                <td class="p-2 text-right">${val.campaigns?.d1 || 0}C / <strong>${val.adsets?.d1 || 0}</strong>AS</td>
-                <td class="p-2 text-right">${val.campaigns?.d2 || 0}C / <strong>${val.adsets?.d2 || 0}</strong>AS</td>
-                <td class="p-2 text-right">${val.campaigns?.d3 || 0}C / <strong>${val.adsets?.d3 || 0}</strong>AS</td>
-                <td class="p-2 text-right">${val.campaigns?.d4 || 0}C / <strong>${val.adsets?.d4 || 0}</strong>AS</td>
-                <td class="p-2 text-right">${val.campaigns?.d5p || 0}C / <strong>${val.adsets?.d5p || 0}</strong>AS</td>
-              </tr>`).join('')}
+                <td class="p-2 text-right font-bold">${val.campaigns?.total || 0} / ${val.adsets?.total || 0} / ${val.ads?.total || 0}</td>
+                <td class="p-2 text-right font-semibold">${fmtAgeRs(totAm.spend)} · <span class="text-emerald-700 font-bold">${fmtAgeSales(totAm.sales)}</span> · <span class="text-indigo-700 font-bold">${totAm.cpt != null ? fmtAgeRs(totAm.cpt) : '—'}</span></td>
+                <td class="p-2 text-right">${matrixCellHtml(val, 'd0')}</td>
+                <td class="p-2 text-right">${matrixCellHtml(val, 'd1')}</td>
+                <td class="p-2 text-right">${matrixCellHtml(val, 'd2')}</td>
+                <td class="p-2 text-right">${matrixCellHtml(val, 'd3')}</td>
+                <td class="p-2 text-right">${matrixCellHtml(val, 'd4')}</td>
+                <td class="p-2 text-right">${matrixCellHtml(val, 'd5p')}</td>
+              </tr>`;
+            }).join('')}
           </tbody>
         </table>
       </div>
     </div>` : '';
 
   sumEl.innerHTML = `
-    <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
-      ${renderBucketRow(`Campaigns by Age (${acctFilter === 'ALL' ? 'All Accounts' : acctFilter})`, scopeAcct.campaigns || {})}
-      ${renderBucketRow(`Ad Sets by Age (${acctFilter === 'ALL' ? 'All Accounts' : acctFilter})`, scopeAcct.adsets || {})}
+    <div class="space-y-3">
+      ${renderMetricBucketRow(`Campaigns by Age (${acctFilter === 'ALL' ? 'All Accounts' : acctFilter})`, scopeAcct.campaigns || {}, metricsRoot.campaigns || {})}
+      ${renderMetricBucketRow(`Ad Sets by Age (${acctFilter === 'ALL' ? 'All Accounts' : acctFilter})`, scopeAcct.adsets || {}, metricsRoot.adsets || {})}
+      ${renderMetricBucketRow(`Ads by Age — Today Ads (0d) & Aged Ads (${acctFilter === 'ALL' ? 'All Accounts' : acctFilter})`, scopeAcct.ads || {}, metricsRoot.ads || {}, true)}
     </div>
     ${matrixHtml}`;
 
@@ -1338,6 +1583,7 @@ function renderAgeCampaignsList() {
       .filter(k => (c.adsetCounts && c.adsetCounts[k] > 0))
       .map(k => `<span class="px-1.5 py-0.5 rounded border text-[10px] font-semibold ${ageBadgeCls(k)}">${c.adsetCounts[k]}× ${esc(ageLabelText(k))}</span>`)
       .join(' ');
+    const todayAds = c.adCounts?.d0 || 0;
 
     return `
       <div class="border border-slate-200 rounded-xl overflow-hidden bg-white">
@@ -1347,10 +1593,14 @@ function renderAgeCampaignsList() {
             <span class="px-2 py-0.5 rounded-lg bg-slate-900 text-white text-[10px] font-bold">${esc(c.account)}</span>
             <span class="px-2 py-0.5 rounded-lg border text-[10px] font-bold ${ageBadgeCls(c.ageBucket)}">${esc(ageLabelText(c.ageBucket))} · ${esc(c.createdIstDate)}</span>
             <span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${c.status === 'ACTIVE' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'}">${esc(c.status)}</span>
-            <span class="font-bold text-slate-900 text-xs truncate max-w-[380px]" title="${esc(c.campaignName)}">${esc(c.campaignName)}</span>
+            <span class="font-bold text-slate-900 text-xs truncate max-w-[340px]" title="${esc(c.campaignName)}">${esc(c.campaignName)}</span>
           </div>
           <div class="flex flex-wrap items-center gap-1.5">
-            <span class="text-[11px] font-bold text-slate-600">${(c.adsets || []).length} Ad Set(s):</span>
+            <span class="px-2 py-0.5 rounded-lg bg-slate-100 text-slate-800 text-[11px] font-bold">Spend ${fmtAgeRs(c.spend)}</span>
+            <span class="px-2 py-0.5 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-bold">Sales ${fmtAgeSales(c.sales)}</span>
+            <span class="px-2 py-0.5 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 text-[11px] font-bold">CPT ${c.cpt != null ? fmtAgeRs(c.cpt) : '—'}</span>
+            ${todayAds > 0 ? `<span class="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold">${todayAds} Today Ads</span>` : ''}
+            <span class="text-[11px] font-bold text-slate-600">${(c.adsets || []).length} AS:</span>
             ${setSummaryPills || '<span class="text-[10px] text-slate-400">0 ad sets</span>'}
           </div>
         </div>
@@ -1360,9 +1610,13 @@ function renderAgeCampaignsList() {
               <div class="px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div class="flex items-center gap-2 min-w-0">
                   <span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${a.status === 'ACTIVE' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'}">${esc(a.status)}</span>
-                  <span class="font-semibold text-slate-800 truncate">${esc(a.name)}</span>
+                  <span class="font-semibold text-slate-800 truncate max-w-[360px]" title="${esc(a.name)}">${esc(a.name)}</span>
                 </div>
-                <div class="flex items-center gap-2 shrink-0">
+                <div class="flex flex-wrap items-center gap-2 shrink-0">
+                  <span class="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[11px] font-bold text-slate-700">Spend ${fmtAgeRs(a.spend)}</span>
+                  <span class="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-800">Sales ${fmtAgeSales(a.sales)}</span>
+                  <span class="px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-[11px] font-bold text-indigo-800">CPT ${a.cpt != null ? fmtAgeRs(a.cpt) : '—'}</span>
+                  <span class="text-[10px] font-semibold text-slate-600">${a.adsCount || 0} Ads${a.todayAdsCount ? ` (<span class="text-emerald-700 font-bold">${a.todayAdsCount} Today</span>)` : ''}</span>
                   <span class="text-[11px] text-slate-500">Created: ${esc(a.createdIstDate)}</span>
                   <span class="px-2 py-0.5 rounded-lg border text-[10px] font-bold ${ageBadgeCls(a.ageBucket)}">${esc(ageLabelText(a.ageBucket))} (${a.ageDays}d)</span>
                 </div>
@@ -1628,6 +1882,11 @@ function applyBootstrapData(data) {
     }
   }
   populateDropdowns();
+  const curUname = (STATE.user && STATE.user.username) ? String(STATE.user.username).trim().toLowerCase() : '';
+  if (curUname && STATE._prefsHydratedUser !== curUname) {
+    STATE._prefsHydratedUser = curUname;
+    applyUserPrefs(data.userPrefs || {});
+  }
   if (typeof renderPanelUserViewsControls === 'function') renderPanelUserViewsControls();
   if (typeof renderQueuePanel === 'function') renderQueuePanel();
   if (typeof updateQueueBadge === 'function') updateQueueBadge();
@@ -1740,7 +1999,8 @@ document.addEventListener('DOMContentLoaded', mountGeoPickers);
 
 function switchMode(mode) {
   STATE.activeMode = mode;
-  localStorage.setItem('studio_mode', mode);
+  setUserLocal('studio_mode', mode);
+  saveUserPrefs({ activeMode: mode });
   ['launch', 'panel', 'analyzer', 'topads', 'rules', 'tools', 'pin', 'logs', 'basegroups', 'counters'].forEach(m => {
     const el = document.getElementById(`view-${m}`);
     if (el) el.classList.toggle('hidden', m !== mode);
@@ -2356,6 +2616,7 @@ async function ensureLanguagesForOffer(product, offer, { forceRefresh = false } 
 
 async function onBuilderProductChange() {
   const prod = document.getElementById('fProduct').value;
+  saveUserPrefs({ builderProduct: prod });
   let offers = STATE.offersByProduct[prod] || [];
   STATE.builderAdSets.forEach(as => {
     as.product = prod;
@@ -3584,6 +3845,7 @@ async function confirmMultiClone() {
 
 function setQueueScope(scope) {
   STATE.queueScope = scope;
+  saveUserPrefs({ queueScope: scope });
   document.getElementById('qScopeMine').className = scope === 'mine' ? 'px-2.5 py-1 rounded-md bg-white text-slate-900 shadow-sm' : 'px-2.5 py-1 rounded-md text-slate-600';
   document.getElementById('qScopeTeam').className = scope === 'team' ? 'px-2.5 py-1 rounded-md bg-white text-slate-900 shadow-sm' : 'px-2.5 py-1 rounded-md text-slate-600';
   renderQueue();
@@ -4458,6 +4720,7 @@ function getPanelDateShortLabel() {
 
 function onPanelDatePresetChange() {
   const preset = document.getElementById('panelDatePreset')?.value || 'today';
+  saveUserPrefs({ panelDatePreset: preset });
   const customWrap = document.getElementById('panelDateCustomWrap');
   if (customWrap) customWrap.classList.toggle('hidden', preset !== 'custom');
   if (preset !== 'custom') {
@@ -4561,6 +4824,7 @@ function getPanelScopeKey(mode) {
 
 async function setPanelMode(mode, opts = {}) {
   const prevMode = STATE.panelMode;
+  saveUserPrefs({ panelMode: mode });
   if (mode === 'logs') {
     if (prevMode !== 'logs') STATE.panelCache[prevMode] = STATE.panelRows;
     STATE.panelMode = 'logs';
@@ -6169,7 +6433,7 @@ const PANEL_SHEET_HEADERS = ['Account', 'Target ID', 'Action', 'Budget', 'Bid / 
 function openPanelSheetModal() {
   clearPanelSheetFile();
   document.getElementById('panelSheetCrossCheckBar')?.classList.add('hidden');
-  const savedUrl = localStorage.getItem('panel_sheet_url') || '';
+  const savedUrl = getUserLocal('panel_sheet_url', '') || (STATE.userPrefs && STATE.userPrefs.panelSheetUrl) || '';
   const urlEl = document.getElementById('panelSheetUrl');
   if (urlEl && !urlEl.value && savedUrl) urlEl.value = savedUrl;
   STATE.panelSheetPreviewRows = [];
@@ -6584,7 +6848,7 @@ async function previewPanelSheet() {
   const pastedText = document.getElementById('panelSheetPaste')?.value.trim() || '';
   const upload = STATE.panelSheetUpload || null;
   const selectedTab = document.getElementById('panelSheetTabSelect')?.value || 'ALL';
-  if (sheetUrl) { try { localStorage.setItem('panel_sheet_url', sheetUrl); } catch {} }
+  if (sheetUrl) { setUserLocal('panel_sheet_url', sheetUrl); saveUserPrefs({ panelSheetUrl: sheetUrl }); }
   const wrap = document.getElementById('panelSheetPreviewWrap');
   const sumEl = document.getElementById('panelSheetSummary');
   if (wrap) wrap.innerHTML = '<div class="p-6 text-center text-slate-500">Reading sheet, mapping accounts (MA1–MA4, FA1–FA5) &amp; resolving entities on Meta...</div>';
@@ -7485,7 +7749,8 @@ const QUEUE_STATE_STYLE = {
 
 function toggleQueuePanelSide(forceCollapsed) {
   STATE.queuePanelCollapsed = (typeof forceCollapsed === 'boolean') ? forceCollapsed : !STATE.queuePanelCollapsed;
-  try { localStorage.setItem('queue_panel_collapsed', STATE.queuePanelCollapsed ? '1' : '0'); } catch {}
+  setUserLocal('queue_panel_collapsed', STATE.queuePanelCollapsed ? '1' : '0');
+  saveUserPrefs({ queuePanelCollapsed: STATE.queuePanelCollapsed });
   renderQueuePanel();
 }
 
@@ -11453,11 +11718,13 @@ function setTopAdsQuickDays(days) {
   const tEl = document.getElementById('topAdsDateTo');
   if (fEl) fEl.value = fmt(from);
   if (tEl) tEl.value = fmt(now);
+  if (fEl && tEl) saveUserPrefs({ topAdsDateFrom: fEl.value, topAdsDateTo: tEl.value });
 }
 
 function setTopAdsSubTab(subTab, opts = {}) {
   const isAdSet = subTab === 'adsets';
   STATE.topAdsSubTab = isAdSet ? 'adsets' : 'ads';
+  if (!opts.skipRender) saveUserPrefs({ topAdsSubTab: STATE.topAdsSubTab });
 
   const adsBtn = document.getElementById('topSubBtn-ads');
   const adsetsBtn = document.getElementById('topSubBtn-adsets');
@@ -11505,6 +11772,7 @@ function syncTopAdsLeverButtons() {
 function setTopAdsLever(lever) {
   if (STATE.topAdsSubTab === 'adsets' && lever === 'adset') lever = 'state';
   STATE.topAdsLever = lever;
+  saveUserPrefs({ topAdsLever: lever });
   syncTopAdsLeverButtons();
   renderTopAdsCurrentLever();
 }
@@ -11580,6 +11848,11 @@ function populateTopAdsFilters() {
 }
 
 function onTopAdsFilterChange() {
+  saveUserPrefs({
+    topAdsProductFilter: document.getElementById('topAdsProductFilter')?.value || 'ALL',
+    topAdsOfferFilter: document.getElementById('topAdsOfferFilter')?.value || 'ALL',
+    topAdsLangFilter: document.getElementById('topAdsLangFilter')?.value || 'ALL'
+  });
   populateTopAdsFilters();
   renderTopAdsCurrentLever();
 }

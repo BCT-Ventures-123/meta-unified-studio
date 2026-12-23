@@ -2614,14 +2614,21 @@
           </div>
         </div>
 
-        <!-- PART 2: CAMPAIGN & AD SET AGE BREAKDOWN (TODAY / 1D / 2D / 3D / 4D / 5D+ OLD) -->
+        <!-- PART 2: CAMPAIGN, AD SET & ADS AGE BREAKDOWN (TODAY / 1D / 2D / 3D / 4D / 5D+ OLD) -->
         <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
             <div>
-              <h2 class="text-base font-bold text-slate-900">🕒 Campaign &amp; Ad Set Age Breakdown</h2>
-              <p class="text-xs text-slate-500">Live Meta scan grouped by exact IST age: <strong>Today (0d)</strong>, <strong>1 Day Old</strong>, <strong>2 Days Old</strong>, <strong>3 Days Old</strong>, <strong>4 Days Old</strong>, and <strong>5+ Days Old</strong>.</p>
+              <h2 class="text-base font-bold text-slate-900">🕒 Campaign, Ad Set &amp; Ads Age Breakdown (Spend · Sales · CPT)</h2>
+              <p class="text-xs text-slate-500">Live Meta scan grouped by exact IST age (<strong>Today 0d</strong>, <strong>1d</strong>, <strong>2d</strong>, <strong>3d</strong>, <strong>4d</strong>, <strong>5+d</strong>) with <strong>Amount Spent</strong>, <strong>Real Sales</strong>, and <strong>CPT</strong>.</p>
             </div>
             <div class="flex flex-wrap items-center gap-2 text-xs">
+              <select id="ageDatePreset" onchange="scanAgeBreakdown(true)" class="rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 font-bold" title="Insights window for Spend, Sales &amp; CPT">
+                <option value="today">Metrics: Today</option>
+                <option value="yesterday">Metrics: Yesterday</option>
+                <option value="last_3d">Metrics: Last 3 Days</option>
+                <option value="last_7d">Metrics: Last 7 Days</option>
+                <option value="this_month">Metrics: This Month</option>
+              </select>
               <select id="ageAcctFilter" onchange="onAgeFilterChange()" class="rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 font-bold">
                 <option value="ALL">All Accounts</option>
               </select>

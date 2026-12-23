@@ -8,6 +8,7 @@ const { execFile } = require('child_process');
 
 const { loadDotEnv } = require('./lib/env');
 loadDotEnv();
+const { getUserPrefs, saveUserPrefs } = require('./lib/user_prefs');
 
 const {
   LOCATION_PRESETS,
@@ -526,7 +527,8 @@ async function buildBootstrapPayload(session) {
       MT: getEffectiveDriveRoot('MT')
     },
     topAdsAutoScan: getTopAdsAutoScanConfig(),
-    topAdsLastScannedAt: (getLastTopAdsScan() && getLastTopAdsScan().scannedAt) || 0,
+    topAdsLastScannedAt: (getLastTopAdsScan(session.username) && getLastTopAdsScan(session.username).scannedAt) || 0,
+    userPrefs: getUserPrefs(session.username),
     panelViews: getUserPanelViews(session.username),
     queues: getQueuesSnapshot(),
     dailyCounters: getDailyCounters(),
@@ -589,7 +591,8 @@ async function handleValidateQueue(items, session) {
       if (as.mediaSource === 'local' && as.localFiles && as.localFiles.length) {
         found = groupLocalFiles(as.localFiles).slice(0, adsCount);
       } else if (as.mediaSource === 'top_ads') {
-        const last = getLastTopAdsScan();
+        const uKey = session && session.username ? session.username : '';
+        const last = getLastTopAdsScan(uKey);
         const allTopPool = [...(last.ads || []), ...(last.backupAds || [])];
         const byUid = new Map();
         for (const x of allTopPool) {
@@ -599,7 +602,7 @@ async function handleValidateQueue(items, session) {
         const wantIds = Array.isArray(as.topAdIds) ? as.topAdIds.map(String) : [];
         let pool = wantIds.length
           ? wantIds.map(id => byUid.get(id)).filter(Boolean)
-          : queryCachedTopAds({ product: prod, offer, lang, maxCpt: as.maxCpt || 250, includeBackups: true, backupCpt: as.backupCpt || 350, minBackupSales: as.backupMinSales || 1 });
+          : queryCachedTopAds({ product: prod, offer, lang, maxCpt: as.maxCpt || 250, includeBackups: true, backupCpt: as.backupCpt || 350, minBackupSales: as.backupMinSales || 1, userKey: uKey });
         if (!wantIds.length && driveAdNumbers.length) {
           const wantNumSet = new Set(driveAdNumbers);
           const filteredByNum = pool.filter(x => wantNumSet.has(Number(x.num) || adNumberFromName(x.adName)));
@@ -791,7 +794,8 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
           return { aIdx, raw: as, subSpec, topAdsList: rows, driveGroups, groups, reason: groups.length ? 'OK' : `No top/real-sale ads and no Drive creatives for ${subSpec.offer} / ${subSpec.lang}${driveReason ? ` (${driveReason})` : ''}` };
         }
         if (subSpec.mediaSource === 'top_ads') {
-          const last = getLastTopAdsScan();
+          const uKey = session && session.username ? session.username : '';
+          const last = getLastTopAdsScan(uKey);
           const allTopPool = [...(last.ads || []), ...(last.backupAds || [])];
           const byUid = new Map();
           for (const x of allTopPool) {
@@ -808,7 +812,8 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
               maxCpt: subSpec.maxCpt,
               includeBackups: true,
               backupCpt: subSpec.backupCpt,
-              minBackupSales: subSpec.backupMinSales
+              minBackupSales: subSpec.backupMinSales,
+              userKey: uKey
             });
           const adsGoal = subSpec.adsCount || 6;
           const chosen = pool.slice(0, adsGoal);
@@ -1846,6 +1851,16 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, await buildBootstrapPayload(session));
     }
 
+    if (req.method === 'GET' && pathname === '/api/user/prefs') {
+      return sendJson(res, 200, { ok: true, prefs: getUserPrefs(session.username) });
+    }
+
+    if ((req.method === 'PUT' || req.method === 'POST') && pathname === '/api/user/prefs') {
+      const body = await readJsonBody(req);
+      const prefs = saveUserPrefs(session.username, body || {});
+      return sendJson(res, 200, { ok: true, prefs });
+    }
+
     if (req.method === 'GET' && pathname === '/api/daily-counters') {
       const date = reqUrl.searchParams.get('date') || '';
       const account = reqUrl.searchParams.get('account') || 'ALL';
@@ -1857,7 +1872,10 @@ const server = http.createServer(async (req, res) => {
       const accounts = reqUrl.searchParams.get('accounts') || 'ALL';
       const includePaused = reqUrl.searchParams.get('includePaused') === '1';
       const refresh = reqUrl.searchParams.get('refresh') === '1';
-      return sendJson(res, 200, await fetchLiveAgeBreakdown({ accounts, includePaused, refresh }));
+      const datePreset = reqUrl.searchParams.get('datePreset') || 'today';
+      const since = reqUrl.searchParams.get('since') || '';
+      const until = reqUrl.searchParams.get('until') || '';
+      return sendJson(res, 200, await fetchLiveAgeBreakdown({ accounts, includePaused, refresh, datePreset, since, until }));
     }
 
     // ── GOOGLE DRIVE API ROUTES ──
@@ -2623,7 +2641,7 @@ const server = http.createServer(async (req, res) => {
       const parseOpts = {
         store: loadStore(),
         offersByProduct: { AT: atOffers, MT: mtOffers },
-        queryCachedTopAds,
+        queryCachedTopAds: opts => queryCachedTopAds({ ...(opts || {}), userKey: session.username }),
         mode: body.mode || 'campaign'
       };
       const parsed = Array.isArray(workbookSheets)
@@ -3200,7 +3218,7 @@ const server = http.createServer(async (req, res) => {
 
     // ── TOP ADS ROUTES ──
     if (req.method === 'GET' && pathname === '/api/top-ads/cache') {
-      const last = getLastTopAdsScan();
+      const last = getLastTopAdsScan(session.username);
       return sendJson(res, 200, { ...last, autoScanConfig: getTopAdsAutoScanConfig(), ok: true });
     }
 
@@ -3220,12 +3238,12 @@ const server = http.createServer(async (req, res) => {
       const lang = reqUrl.searchParams.get('lang') || 'ALL';
       const maxCpt = parseFloat(reqUrl.searchParams.get('maxCpt') || '250') || 250;
       const force = reqUrl.searchParams.get('refresh') === '1';
-      let last = getLastTopAdsScan();
+      let last = getLastTopAdsScan(session.username);
       if (force) {
-        await scanTopAds({ accounts: ['ALL'], maxCpt }).catch(() => {});
-        last = getLastTopAdsScan();
+        await scanTopAds({ accounts: ['ALL'], maxCpt, userKey: session.username }).catch(() => {});
+        last = getLastTopAdsScan(session.username);
       }
-      const ads = queryCachedTopAds({ product: prod, offer, lang, maxCpt });
+      const ads = queryCachedTopAds({ product: prod, offer, lang, maxCpt, userKey: session.username });
       return sendJson(res, 200, { ok: true, scannedAt: last.scannedAt, window: last.window, ads });
     }
 
@@ -3238,7 +3256,8 @@ const server = http.createServer(async (req, res) => {
         maxCpt: body.maxCpt || 250,
         productFilter: body.product || 'ALL',
         offerFilter: body.offer || 'ALL',
-        langFilter: body.lang || 'ALL'
+        langFilter: body.lang || 'ALL',
+        userKey: session.username
       });
       return sendJson(res, 200, data);
     }
@@ -3415,7 +3434,8 @@ const server = http.createServer(async (req, res) => {
         accounts: body.accounts || ['ALL'],
         days: body.days || 2,
         maxSpend: body.maxSpend !== undefined ? body.maxSpend : 5,
-        maxCpt: body.maxCpt || 250
+        maxCpt: body.maxCpt || 250,
+        userKey: session.username
       });
       return sendJson(res, 200, data);
     }
@@ -3438,6 +3458,7 @@ const server = http.createServer(async (req, res) => {
         backupMaxCpt: body.backupMaxCpt || 350,
         partnershipMode: body.partnershipMode || 'config',
         userName: session.displayName,
+        userKey: session.username,
         jobId: job.jobId,
         onProgress: msg => {
           broadcast('log', { jobId: job.jobId, owner: session.username, type: 'info', msg });
@@ -3481,7 +3502,8 @@ const server = http.createServer(async (req, res) => {
         accounts: body.accounts || ['ALL'],
         days: body.days || 2,
         maxSpend: body.maxSpend !== undefined ? body.maxSpend : 5,
-        maxCpt: body.maxCpt || 250
+        maxCpt: body.maxCpt || 250,
+        userKey: session.username
       });
       return sendJson(res, 200, data);
     }
@@ -3504,6 +3526,7 @@ const server = http.createServer(async (req, res) => {
         backupMaxCpt: body.backupMaxCpt || 350,
         partnershipMode: body.partnershipMode || 'config',
         userName: session.displayName,
+        userKey: session.username,
         jobId: job.jobId,
         onProgress: msg => {
           broadcast('log', { jobId: job.jobId, owner: session.username, type: 'info', msg });
