@@ -2489,6 +2489,7 @@ function renderAccountConfigCard({
   ov,
   scope,
   subtitle = '',
+  budgetDisabled = false,
   bidDisabled = false,
   bidIsRoas = false,
   budgetLabel = 'Budget (₹)',
@@ -2530,7 +2531,7 @@ function renderAccountConfigCard({
         </div>
         <div class="col-span-2 sm:col-span-2">
           <label class="block text-[10px] font-semibold text-slate-600 mb-0.5">${esc(budgetLabel)}</label>
-          <input type="number" min="100" step="50" value="${esc(ov.budget)}" onchange="${onChangeFn}('${esc(acct.name)}', 'budget', this.value)" class="w-full rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-semibold outline-none" />
+          <input type="number" min="100" step="50" value="${esc(ov.budget)}" ${budgetDisabled ? 'disabled' : ''} onchange="${onChangeFn}('${esc(acct.name)}', 'budget', this.value)" class="w-full rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-semibold outline-none disabled:bg-slate-100 disabled:text-slate-400" />
         </div>
         <div class="col-span-2 sm:col-span-2">
           <label class="block text-[10px] font-semibold text-slate-600 mb-0.5">${bidIsRoas ? 'ROAS goal (×)' : 'Bid (₹)'}</label>
@@ -12025,6 +12026,24 @@ function toggleAslInheritTargeting() {
   renderAslAdSets(); // ad set names switch to "<route> <language> <States> Pin" for pin-code locations
 }
 
+function toggleAslInheritBudgetBid() {
+  const inheritBB = !!document.getElementById('aslInheritBudgetBid')?.checked;
+  const noteEl = document.getElementById('aslInheritBudgetBidNote');
+  const rowEl = document.getElementById('aslManualBudgetBidRow');
+  const budgetEl = document.getElementById('aslBudget');
+  const stratEl = document.getElementById('aslBidStrategy');
+  const bidEl = document.getElementById('aslBid');
+  if (noteEl) noteEl.classList.toggle('hidden', !inheritBB);
+  if (rowEl) rowEl.classList.toggle('opacity-50', inheritBB);
+  if (budgetEl) budgetEl.disabled = inheritBB;
+  if (stratEl) stratEl.disabled = inheritBB;
+  if (bidEl) {
+    if (inheritBB) bidEl.disabled = true;
+    else bidEl.disabled = (stratEl?.value === 'Highest Volume');
+  }
+  renderAslMultiAcctConfig();
+}
+
 async function onAslProductChange() {
   const prod = document.getElementById('aslProduct').value || 'AT';
   const offers = STATE.offersByProduct[prod] || [];
@@ -12268,7 +12287,10 @@ function renderAslCampaignsTable() {
         <p class="text-[10px] text-slate-400">${esc(c.campaignId)} · ${esc(c.status)}</p>
       </td>
       <td class="p-2.5 whitespace-nowrap text-[11px]" data-sort="${parseMetaDateMs(c.createdTime)}">${formatPanelCreatedDateHtml(c.createdTime)}</td>
-      <td class="p-2.5 whitespace-nowrap font-semibold">${c.isCbo ? 'CBO' : 'ABO'} · ₹${c.budgetRs || '—'}</td>
+      <td class="p-2.5 whitespace-nowrap">
+        <div class="font-semibold">${c.isCbo ? 'CBO' : 'ABO'} · ₹${c.sampleBudgetRs || c.budgetRs || '—'}</div>
+        ${c.sampleBidStrategy ? `<div class="text-[10px] text-slate-500">${esc(c.sampleBidStrategy)}${c.sampleBidStrategy === 'ROAS' && c.sampleMinRoas ? ` ${c.sampleMinRoas}×` : (c.sampleBidRs ? ` ₹${c.sampleBidRs}` : '')}</div>` : ''}
+      </td>
       <td class="p-2.5">${c.adsetCount}</td>
       <td class="p-2.5 text-[11px] font-semibold">${esc(c.resultMsg || '')}</td>
     </tr>`).join('');
@@ -12368,7 +12390,8 @@ function renderAslMultiAcctConfig() {
   const defPartner = document.getElementById('aslPartnership')?.value || 'CONFIG';
   const defUrl = document.getElementById('aslDestUrl')?.value.trim() || '';
   const aslStrat = document.getElementById('aslBidStrategy')?.value || '';
-  const bidDisabled = aslStrat === 'Highest Volume';
+  const inheritBudgetBid = !!document.getElementById('aslInheritBudgetBid')?.checked;
+  const bidDisabled = inheritBudgetBid || aslStrat === 'Highest Volume';
   const bidIsRoas = aslStrat === 'ROAS';
 
   rowsEl.innerHTML = selectedAccts.map(acct => {
@@ -12384,7 +12407,10 @@ function renderAslMultiAcctConfig() {
       acct,
       ov,
       scope: 'asl',
-      subtitle: `${campCnt} selected camp(s) · ${isAcctPartnerOn(acct) ? 'Partner ON' : 'Partner OFF'}`,
+      subtitle: inheritBudgetBid
+        ? `${campCnt} selected camp(s) · Copying each camp's Ad Set Budget & Bid`
+        : `${campCnt} selected camp(s) · ${isAcctPartnerOn(acct) ? 'Partner ON' : 'Partner OFF'}`,
+      budgetDisabled: inheritBudgetBid,
       bidDisabled,
       bidIsRoas,
       budgetLabel: 'ABO Budget (₹)',
@@ -12452,6 +12478,7 @@ async function launchAdSetsIntoSelectedCampaigns() {
   const template = {
     product: document.getElementById('aslProduct').value,
     inheritTargeting: !!document.getElementById('aslInheritTargeting')?.checked,
+    inheritBudgetBid: !!document.getElementById('aslInheritBudgetBid')?.checked,
     ...(() => {
       // Saved location + picked places; when inheriting, included places replace the copied location
       const gv = window.GeoPicker ? GeoPicker.value('aslGeoPicker') : { includeExtra: '', excludeExtra: '', includeOnly: false };
