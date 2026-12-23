@@ -608,9 +608,18 @@ async function api(url, opts = {}) {
 // ══════════════════════════════════════════════════════════════════════════════
 // AUTH & INITIALIZATION
 // ══════════════════════════════════════════════════════════════════════════════
+let ACTIVE_INVITE_CREDS = null;
+
 window.addEventListener('DOMContentLoaded', async () => {
   lucide.createIcons();
   try {
+    const urlParams = new URLSearchParams(window.location.search);
+    const inviteToken = urlParams.get('acceptInvite') || '';
+    const inviteId = urlParams.get('id') || '';
+    if (inviteToken && inviteId) {
+      await openAcceptInviteScreen(inviteId, inviteToken);
+      return;
+    }
     const me = await fetch('/api/auth/me').then(r => r.json());
     if (!me.authenticated) {
       showLoginScreen(me.isDefaultSetup);
@@ -623,11 +632,164 @@ window.addEventListener('DOMContentLoaded', async () => {
   }
 });
 
-function showLoginScreen(isDefaultSetup = false) {
+function switchAuthPanel(panel = 'login') {
+  const tabs = document.getElementById('authModeTabs');
+  const tLogin = document.getElementById('authTabSignIn');
+  const tReq = document.getElementById('authTabRequest');
+  const pLogin = document.getElementById('loginForm');
+  const pReq = document.getElementById('requestAccessPanel');
+  const pInv = document.getElementById('acceptInvitePanel');
+  if (!pLogin || !pReq || !pInv) return;
+
+  pLogin.classList.toggle('hidden', panel !== 'login');
+  pReq.classList.toggle('hidden', panel !== 'request');
+  pInv.classList.toggle('hidden', panel !== 'invite');
+  if (tabs) tabs.classList.toggle('hidden', panel === 'invite');
+  if (tLogin) {
+    tLogin.className = panel === 'login'
+      ? 'py-2 rounded-lg bg-white text-slate-900 shadow-sm transition'
+      : 'py-2 rounded-lg text-slate-600 hover:text-slate-900 transition';
+  }
+  if (tReq) {
+    tReq.className = panel === 'request'
+      ? 'py-2 rounded-lg bg-white text-slate-900 shadow-sm transition'
+      : 'py-2 rounded-lg text-slate-600 hover:text-slate-900 transition';
+  }
+}
+
+function showLoginScreen(isDefaultSetup = false, initialPanel = 'login') {
   document.getElementById('appShell').classList.add('hidden');
   document.getElementById('loginScreen').classList.remove('hidden');
-  document.getElementById('defaultSetupNotice').classList.toggle('hidden', !isDefaultSetup);
+  document.getElementById('defaultSetupNotice').classList.toggle('hidden', !isDefaultSetup || initialPanel === 'invite');
+  switchAuthPanel(initialPanel);
   lucide.createIcons();
+}
+
+async function openAcceptInviteScreen(id, token) {
+  showLoginScreen(false, 'invite');
+  const errEl = document.getElementById('inviteError');
+  const fieldsEl = document.getElementById('invitePasswordFields');
+  const submitBtn = document.getElementById('btnCompleteInvite');
+  errEl.classList.add('hidden');
+  try {
+    const res = await fetch(`/api/auth/access/invite-info?id=${encodeURIComponent(id)}&token=${encodeURIComponent(token)}`);
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Invite link is invalid or expired.');
+    ACTIVE_INVITE_CREDS = { id, token, email: data.invite.email };
+    document.getElementById('inviteLockedEmail').value = data.invite.email || '';
+    document.getElementById('inviteDisplayName').textContent = data.invite.displayName || data.invite.email || 'Team Member';
+    document.getElementById('inviteRoleBadge').textContent = String(data.invite.role || 'operator').toUpperCase();
+    document.getElementById('invitePassword').value = '';
+    document.getElementById('invitePasswordConfirm').value = '';
+    if (fieldsEl) fieldsEl.classList.remove('hidden');
+    if (submitBtn) submitBtn.classList.remove('hidden');
+  } catch (err) {
+    ACTIVE_INVITE_CREDS = null;
+    if (fieldsEl) fieldsEl.classList.add('hidden');
+    if (submitBtn) submitBtn.classList.add('hidden');
+    errEl.textContent = err.message;
+    errEl.classList.remove('hidden');
+  }
+}
+
+function cancelInviteView() {
+  ACTIVE_INVITE_CREDS = null;
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.delete('acceptInvite');
+    url.searchParams.delete('id');
+    window.history.replaceState({}, '', url.pathname + url.search);
+  } catch {}
+  showLoginScreen(false, 'login');
+}
+
+async function submitAccessRequest(e) {
+  e.preventDefault();
+  const errEl = document.getElementById('reqAccessError');
+  const okEl = document.getElementById('reqAccessSuccess');
+  const btn = document.getElementById('btnReqAccessSubmit');
+  errEl.classList.add('hidden');
+  okEl.classList.add('hidden');
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/auth/request-access', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        displayName: document.getElementById('reqAccessName').value.trim(),
+        email: document.getElementById('reqAccessEmail').value.trim(),
+        note: document.getElementById('reqAccessNote').value.trim()
+      })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Could not send access request.');
+    okEl.innerHTML = data.emailSent
+      ? `Request emailed to Primary Admin! Once approved, you'll receive an email to accept access and create your password for <strong>${esc(data.request.email)}</strong>.`
+      : `Request saved for <strong>${esc(data.request.email)}</strong>. (${esc(data.emailError || 'Ask Admin to approve in Settings -> Team.')})`;
+    okEl.classList.remove('hidden');
+    document.getElementById('reqAccessName').value = '';
+    document.getElementById('reqAccessEmail').value = '';
+    document.getElementById('reqAccessNote').value = '';
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.classList.remove('hidden');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function submitCompleteInvite(e) {
+  e.preventDefault();
+  const errEl = document.getElementById('inviteError');
+  const btn = document.getElementById('btnCompleteInvite');
+  errEl.classList.add('hidden');
+  if (!ACTIVE_INVITE_CREDS) {
+    errEl.textContent = 'Invite session missing. Open your invite email link again.';
+    errEl.classList.remove('hidden');
+    return;
+  }
+  const pass1 = document.getElementById('invitePassword').value;
+  const pass2 = document.getElementById('invitePasswordConfirm').value;
+  if (pass1.length < 6) {
+    errEl.textContent = 'Password must be at least 6 characters.';
+    errEl.classList.remove('hidden');
+    return;
+  }
+  if (pass1 !== pass2) {
+    errEl.textContent = 'Passwords do not match.';
+    errEl.classList.remove('hidden');
+    return;
+  }
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/auth/access/complete-invite', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: ACTIVE_INVITE_CREDS.id,
+        token: ACTIVE_INVITE_CREDS.token,
+        password: pass1
+      })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Could not activate account.');
+    ACTIVE_INVITE_CREDS = null;
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('acceptInvite');
+      url.searchParams.delete('id');
+      window.history.replaceState({}, '', url.pathname + url.search);
+    } catch {}
+    STATE.user = data.user;
+    document.getElementById('loginScreen').classList.add('hidden');
+    await initAuthenticatedApp();
+    showToast(`Welcome ${data.user.displayName}! Your login is bound to ${data.user.email}.`, 'success');
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.classList.remove('hidden');
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 async function submitLogin(e) {
@@ -10709,16 +10871,212 @@ async function loadTeamAndLimitsSettings() {
 
   if (STATE.user && STATE.user.adminUnlocked) {
     try {
-      const res = await api('/api/auth/users');
+      const [res, reqRes] = await Promise.all([
+        api('/api/auth/users'),
+        api('/api/auth/access/requests').catch(() => ({ ok: false }))
+      ]);
       document.getElementById('teamUsersList').innerHTML = (res.users || []).map(u => `
-        <div class="rounded-xl border border-slate-200 p-2.5 flex items-center justify-between">
-          <div><p class="font-bold">${esc(u.displayName)} <span class="text-slate-400">(@${esc(u.username)})</span></p><p class="text-[11px] uppercase font-semibold ${u.role === 'admin' ? 'text-emerald-700' : 'text-slate-500'}">${esc(u.role)}</p></div>
-          <button onclick="deleteTeamUserRow('${esc(u.username)}')" class="text-rose-600 font-bold text-xs">✕</button>
+        <div class="rounded-xl border border-slate-200 p-2.5 flex items-center justify-between gap-2">
+          <div class="min-w-0">
+            <p class="font-bold truncate">${esc(u.displayName)} <span class="text-slate-400">(@${esc(u.username)})</span></p>
+            ${u.email ? `<p class="text-[11px] text-slate-600 truncate">${esc(u.email)} ${u.loginByEmailOnly ? '<span class="ml-1 px-1.5 py-0.2 rounded bg-blue-50 text-blue-700 font-semibold">Email-Only</span>' : ''}</p>` : ''}
+            <p class="text-[11px] uppercase font-semibold ${u.role === 'admin' ? 'text-emerald-700' : 'text-slate-500'}">${esc(u.role)}</p>
+          </div>
+          <button onclick="deleteTeamUserRow('${esc(u.username)}')" class="text-rose-600 font-bold text-xs shrink-0">✕</button>
         </div>`).join('');
+
+      if (reqRes && reqRes.ok) {
+        const es = reqRes.emailSettings || {};
+        if (document.getElementById('emailPrimaryAdmin')) document.getElementById('emailPrimaryAdmin').value = es.primaryAdminEmail || 'krishnamahto265@gmail.com';
+        if (document.getElementById('emailSmtpUser')) document.getElementById('emailSmtpUser').value = es.smtpUser || es.primaryAdminEmail || 'krishnamahto265@gmail.com';
+        if (document.getElementById('emailSmtpHost')) document.getElementById('emailSmtpHost').value = es.smtpHost || 'smtp.gmail.com';
+        if (document.getElementById('emailSmtpPort')) document.getElementById('emailSmtpPort').value = es.smtpPort || 465;
+        if (document.getElementById('emailAppBaseUrl')) document.getElementById('emailAppBaseUrl').value = es.appBaseUrl || '';
+        const passEl = document.getElementById('emailSmtpPass');
+        if (passEl) {
+          passEl.value = '';
+          passEl.placeholder = es.hasSmtpPass ? `Saved (${es.smtpPassMasked}) — leave blank to keep` : 'Paste 16-letter Gmail App Password';
+        }
+        const badge = document.getElementById('emailSmtpStatusBadge');
+        if (badge) {
+          badge.textContent = es.hasSmtpPass ? 'Gmail SMTP Ready' : 'App Password Not Set';
+          badge.className = es.hasSmtpPass
+            ? 'px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 text-emerald-800'
+            : 'px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800';
+        }
+        renderPendingAccessRequests(reqRes.requests || []);
+      }
     } catch { }
   } else {
     document.getElementById('teamUsersList').innerHTML = '<p class="text-xs text-amber-700">Enter Admin PIN to manage team logins.</p>';
+    const reqList = document.getElementById('pendingAccessRequestsList');
+    if (reqList) reqList.innerHTML = '<p class="text-xs text-amber-700">Enter Admin PIN to view pending access requests and email settings.</p>';
   }
+}
+
+function renderPendingAccessRequests(requests) {
+  const box = document.getElementById('pendingAccessRequestsList');
+  if (!box) return;
+  if (!requests.length) {
+    box.innerHTML = '<p class="text-[11px] text-slate-400">No pending requests or email invites yet.</p>';
+    return;
+  }
+  const statusPill = {
+    pending_admin: { label: 'Needs Approval', cls: 'bg-amber-100 text-amber-800' },
+    approved_pending_password: { label: 'Approved · Waiting User Password', cls: 'bg-blue-100 text-blue-800' },
+    completed: { label: 'Active', cls: 'bg-emerald-100 text-emerald-800' },
+    rejected: { label: 'Rejected', cls: 'bg-rose-100 text-rose-800' }
+  };
+  box.innerHTML = requests.map(r => {
+    const st = statusPill[r.status] || { label: r.status, cls: 'bg-slate-100 text-slate-700' };
+    const mailNote = r.emailSent
+      ? '<span class="text-emerald-700 font-semibold">Email sent</span>'
+      : (r.lastEmailError ? `<span class="text-amber-700">${esc(r.lastEmailError)}</span>` : '');
+    return `
+      <div class="rounded-xl border border-slate-200 p-2.5 flex flex-wrap items-center justify-between gap-2">
+        <div class="min-w-0 space-y-0.5">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="font-bold text-slate-900">${esc(r.displayName)}</span>
+            <span class="text-slate-600 font-mono text-[11px]">${esc(r.email)}</span>
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${st.cls}">${esc(st.label)}</span>
+            <span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-semibold uppercase">${esc(r.role)}</span>
+          </div>
+          <p class="text-[11px] text-slate-500">
+            ${r.note ? `${esc(r.note)} · ` : ''}${r.createdAt ? esc(r.createdAt.slice(0, 16).replace('T', ' ')) : ''} ${mailNote ? `· ${mailNote}` : ''}
+          </p>
+        </div>
+        <div class="flex flex-wrap items-center gap-1.5">
+          ${r.status === 'pending_admin' ? `
+            <button type="button" onclick="decideAccessReq('${esc(r.id)}','approve','operator')" class="px-2.5 py-1 rounded-lg bg-[#1877F2] text-white font-semibold hover:bg-[#166FE5]">Approve Op</button>
+            <button type="button" onclick="decideAccessReq('${esc(r.id)}','approve','admin')" class="px-2.5 py-1 rounded-lg bg-teal-700 text-white font-semibold hover:bg-teal-800">Approve Admin</button>
+            <button type="button" onclick="decideAccessReq('${esc(r.id)}','reject')" class="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-semibold hover:bg-rose-700">Reject</button>
+          ` : ''}
+          ${r.status === 'approved_pending_password' ? `
+            <button type="button" onclick="resendAccessInvite('${esc(r.id)}')" class="px-2.5 py-1 rounded-lg bg-slate-900 text-white font-semibold hover:bg-slate-800">Resend &amp; Get Link</button>
+          ` : ''}
+          <button type="button" onclick="deleteAccessReqRow('${esc(r.id)}')" class="px-2 py-1 rounded-lg border border-slate-300 text-slate-600 hover:bg-slate-100 font-semibold">✕</button>
+        </div>
+      </div>`;
+  }).join('');
+}
+
+function showInviteLinkBox(acceptUrl, email, emailSent, emailError) {
+  const box = document.getElementById('inviteLastLinkBox');
+  if (!box) return;
+  if (!acceptUrl) { box.classList.add('hidden'); return; }
+  box.classList.remove('hidden');
+  box.innerHTML = `
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <span class="font-bold text-emerald-950">
+        ${emailSent ? `Accept &amp; Create Password email sent to ${esc(email)}` : `Invite ready for ${esc(email)} (${esc(emailError || 'SMTP not configured yet')})`}
+      </span>
+      <div class="flex items-center gap-1.5">
+        <button type="button" onclick="copyInviteLink('${esc(acceptUrl)}')" class="px-2.5 py-1 rounded-lg bg-emerald-700 text-white font-semibold">Copy Accept Link</button>
+        <a href="${esc(acceptUrl)}" target="_blank" rel="noopener" class="px-2.5 py-1 rounded-lg bg-white border border-emerald-400 text-emerald-900 font-semibold">Open Link</a>
+      </div>
+    </div>
+    <p class="font-mono text-[11px] text-emerald-900 break-all">${esc(acceptUrl)}</p>`;
+}
+
+async function copyInviteLink(url) {
+  try {
+    await navigator.clipboard.writeText(url);
+    showToast('Accept & Set Password link copied!', 'success');
+  } catch {
+    showToast(url, 'info');
+  }
+}
+
+async function saveEmailSettings() {
+  try {
+    const res = await api('/api/auth/email-settings', {
+      method: 'PUT',
+      body: JSON.stringify({
+        primaryAdminEmail: document.getElementById('emailPrimaryAdmin').value.trim(),
+        smtpUser: document.getElementById('emailSmtpUser').value.trim(),
+        smtpPass: document.getElementById('emailSmtpPass').value,
+        smtpHost: document.getElementById('emailSmtpHost').value.trim(),
+        smtpPort: Number(document.getElementById('emailSmtpPort').value || 465),
+        appBaseUrl: document.getElementById('emailAppBaseUrl').value.trim()
+      })
+    });
+    showToast(`Email settings saved (${res.emailSettings.primaryAdminEmail})!`, 'success');
+    loadTeamAndLimitsSettings();
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+async function sendTestEmailSettings() {
+  try {
+    await withBusyAction('test_smtp', 'Sending Test Email via Gmail SMTP...', 'Connecting to smtp.gmail.com and verifying your 16-letter App Password...', null, async () => {
+      const res = await api('/api/auth/email-settings/test', {
+        method: 'POST',
+        body: JSON.stringify({
+          primaryAdminEmail: document.getElementById('emailPrimaryAdmin').value.trim(),
+          smtpUser: document.getElementById('emailSmtpUser').value.trim(),
+          smtpPass: document.getElementById('emailSmtpPass').value,
+          smtpHost: document.getElementById('emailSmtpHost').value.trim(),
+          smtpPort: Number(document.getElementById('emailSmtpPort').value || 465),
+          appBaseUrl: document.getElementById('emailAppBaseUrl').value.trim()
+        })
+      });
+      showToast(`Test email sent to ${res.emailSettings.primaryAdminEmail}! Check your inbox.`, 'success');
+      loadTeamAndLimitsSettings();
+    });
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+async function sendEmailInvite() {
+  try {
+    const email = document.getElementById('inviteUserEmail').value.trim();
+    const displayName = document.getElementById('inviteUserName').value.trim();
+    const role = document.getElementById('inviteUserRole').value;
+    const copyAdmin = document.getElementById('inviteCopyAdmin')?.checked !== false;
+    const res = await api('/api/auth/access/invite', {
+      method: 'POST',
+      body: JSON.stringify({ email, displayName, role, copyAdmin })
+    });
+    document.getElementById('inviteUserEmail').value = '';
+    document.getElementById('inviteUserName').value = '';
+    showInviteLinkBox(res.acceptUrl, res.request.email, res.emailSent, res.emailError);
+    renderPendingAccessRequests(res.requests || []);
+    showToast(res.emailSent ? `Invite email sent to ${res.request.email}!` : 'Invite link generated below (configure App Password to auto-email).', res.emailSent ? 'success' : 'info');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+async function decideAccessReq(id, action, role) {
+  try {
+    const res = await api('/api/auth/access/decide', {
+      method: 'POST',
+      body: JSON.stringify({ id, action, role })
+    });
+    if (action === 'approve' && res.acceptUrl) {
+      showInviteLinkBox(res.acceptUrl, res.request.email, res.emailSent, res.emailError);
+    }
+    renderPendingAccessRequests(res.requests || []);
+    showToast(action === 'reject' ? `Rejected ${res.request.email}` : `Approved ${res.request.email}!`, action === 'reject' ? 'info' : 'success');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+async function resendAccessInvite(id) {
+  try {
+    const res = await api('/api/auth/access/resend', {
+      method: 'POST',
+      body: JSON.stringify({ id })
+    });
+    showInviteLinkBox(res.acceptUrl, res.request.email, res.emailSent, res.emailError);
+    renderPendingAccessRequests(res.requests || []);
+    showToast(res.emailSent ? `Resent invite to ${res.request.email}!` : 'Generated fresh Accept link below.', res.emailSent ? 'success' : 'info');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+async function deleteAccessReqRow(id) {
+  try {
+    const res = await api('/api/auth/access/requests', {
+      method: 'DELETE',
+      body: JSON.stringify({ id })
+    });
+    renderPendingAccessRequests(res.requests || []);
+  } catch (e) { showErrorBanner(e.message); }
 }
 
 async function saveApiLimitsConfig() {
@@ -10767,16 +11125,20 @@ async function saveDriveRootsSettings() {
 
 async function saveTeamUser() {
   try {
+    const emailVal = document.getElementById('tuEmail')?.value.trim() || '';
     await api('/api/auth/users', {
       method: 'POST',
       body: JSON.stringify({
         username: document.getElementById('tuUsername').value,
+        email: emailVal || undefined,
         displayName: document.getElementById('tuDisplay').value,
         password: document.getElementById('tuPassword').value,
-        role: document.getElementById('tuRole').value
+        role: document.getElementById('tuRole').value,
+        loginByEmailOnly: !!emailVal
       })
     });
     document.getElementById('tuUsername').value = '';
+    if (document.getElementById('tuEmail')) document.getElementById('tuEmail').value = '';
     document.getElementById('tuDisplay').value = '';
     document.getElementById('tuPassword').value = '';
     loadTeamAndLimitsSettings();

@@ -138,10 +138,17 @@
         <strong>First-time setup:</strong> Sign in with the admin credentials configured in your <code>.env</code> file (<code>DEFAULT_ADMIN_USER</code> / <code>DEFAULT_USER_PASS</code>). You can add team members later in <strong>Settings → Team &amp; API Limits</strong>.
       </div>
 
+      <!-- Mode Switcher (Sign In vs Request Access) -->
+      <div id="authModeTabs" class="grid grid-cols-2 gap-1.5 bg-slate-100 p-1 rounded-xl text-xs font-semibold">
+        <button type="button" id="authTabSignIn" onclick="switchAuthPanel('login')" class="py-2 rounded-lg bg-white text-slate-900 shadow-sm transition">Sign In</button>
+        <button type="button" id="authTabRequest" onclick="switchAuthPanel('request')" class="py-2 rounded-lg text-slate-600 hover:text-slate-900 transition">Request Access</button>
+      </div>
+
+      <!-- PANEL 1: SIGN IN -->
       <form id="loginForm" onsubmit="submitLogin(event)" class="space-y-4">
         <div>
-          <label class="block text-xs font-semibold text-slate-700 mb-1">Username</label>
-          <input id="loginUsername" type="text" required autocomplete="username" placeholder="username" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm outline-none focus:border-[#1877F2] focus:ring-2 focus:ring-blue-100" />
+          <label class="block text-xs font-semibold text-slate-700 mb-1">Email or Username</label>
+          <input id="loginUsername" type="text" required autocomplete="username" placeholder="your.email@gmail.com or admin username" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm outline-none focus:border-[#1877F2] focus:ring-2 focus:ring-blue-100" />
         </div>
         <div>
           <label class="block text-xs font-semibold text-slate-700 mb-1">Password / PIN</label>
@@ -151,6 +158,64 @@
         <button type="submit" id="btnLoginSubmit" class="w-full py-2.5 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-sm font-semibold shadow-sm transition">
           Sign In to Workspace
         </button>
+      </form>
+
+      <!-- PANEL 2: NEW USER REQUEST ACCESS -->
+      <form id="requestAccessPanel" onsubmit="submitAccessRequest(event)" class="hidden space-y-3.5">
+        <div class="rounded-xl bg-blue-50 border border-blue-200 p-3 text-xs text-blue-900">
+          Enter your name and email. An approval email goes to the Primary Admin — once approved, you will get a link to <strong>create your own password</strong> (locked to your email).
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-700 mb-1">Full Name</label>
+          <input id="reqAccessName" type="text" required placeholder="e.g. Rahul Sharma" class="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm outline-none focus:border-[#1877F2] focus:ring-2 focus:ring-blue-100" />
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-700 mb-1">Your Email</label>
+          <input id="reqAccessEmail" type="email" required placeholder="you@gmail.com" class="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm outline-none focus:border-[#1877F2] focus:ring-2 focus:ring-blue-100" />
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-700 mb-1">Note / Reason (optional)</label>
+          <input id="reqAccessNote" type="text" placeholder="e.g. Joining team for Meta campaigns" class="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm outline-none focus:border-[#1877F2] focus:ring-2 focus:ring-blue-100" />
+        </div>
+        <p id="reqAccessError" class="hidden text-xs font-semibold text-rose-600"></p>
+        <div id="reqAccessSuccess" class="hidden rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-xs text-emerald-900"></div>
+        <button type="submit" id="btnReqAccessSubmit" class="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold shadow-sm transition">
+          Send Access Request
+        </button>
+      </form>
+
+      <!-- PANEL 3: ACCEPT ACCESS & CREATE OWN PASSWORD -->
+      <form id="acceptInvitePanel" onsubmit="submitCompleteInvite(event)" class="hidden space-y-3.5">
+        <div class="rounded-xl bg-emerald-50 border border-emerald-200 p-3 space-y-1 text-xs text-emerald-950">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-bold">Access Approved</span>
+            <span id="inviteRoleBadge" class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-emerald-200 text-emerald-900">Operator</span>
+          </div>
+          <p>Welcome <strong id="inviteDisplayName">Team Member</strong>! Create your own password below. It will only work when signing in with this exact email.</p>
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-700 mb-1">Approved Email (Locked)</label>
+          <input id="inviteLockedEmail" type="email" readonly class="w-full rounded-xl border border-slate-200 bg-slate-100 px-3.5 py-2 text-sm font-semibold text-slate-700 cursor-not-allowed" />
+        </div>
+        <div id="invitePasswordFields" class="space-y-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Create Your Password (min 6 characters)</label>
+            <input id="invitePassword" type="password" minlength="6" required autocomplete="new-password" placeholder="Enter your new password" class="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm outline-none focus:border-[#1877F2] focus:ring-2 focus:ring-blue-100" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Confirm Password</label>
+            <input id="invitePasswordConfirm" type="password" minlength="6" required autocomplete="new-password" placeholder="Re-enter password" class="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm outline-none focus:border-[#1877F2] focus:ring-2 focus:ring-blue-100" />
+          </div>
+        </div>
+        <p id="inviteError" class="hidden text-xs font-semibold text-rose-600"></p>
+        <div class="flex gap-2">
+          <button type="submit" id="btnCompleteInvite" class="flex-1 py-2.5 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-sm font-semibold shadow-sm transition">
+            Accept &amp; Create Password
+          </button>
+          <button type="button" onclick="cancelInviteView()" class="px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+            Back to Sign In
+          </button>
+        </div>
       </form>
     </div>
   </div>
@@ -3091,6 +3156,77 @@
             </div>
           </div>
 
+          <!-- EMAIL ACCESS APPROVALS & GMAIL SMTP (OPTION A) -->
+          <div class="rounded-2xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-3 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <h4 class="text-sm font-bold text-slate-900">Email Access &amp; Gmail SMTP (Option A)</h4>
+                <span id="emailSmtpStatusBadge" class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800">App Password Not Set</span>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <button type="button" onclick="saveEmailSettings()" class="px-3.5 py-1.5 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white font-semibold admin-lockable">Save Email Config</button>
+                <button type="button" onclick="sendTestEmailSettings()" class="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold admin-lockable">Send Test Email</button>
+              </div>
+            </div>
+            <p class="text-[11px] text-slate-600">
+              How Option A works: Get a 16-letter App Password from <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener" class="text-[#1877F2] underline font-semibold">myaccount.google.com/apppasswords</a> (needs 2-Step Verification ON) and paste it below. New users request access → email arrives at your Primary Email → you click Approve → user creates their own password locked to their email.
+            </p>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+              <div>
+                <label class="block font-semibold text-slate-700 mb-1">Primary Admin Email</label>
+                <input id="emailPrimaryAdmin" type="email" placeholder="krishnamahto265@gmail.com" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 admin-lockable" />
+              </div>
+              <div>
+                <label class="block font-semibold text-slate-700 mb-1">Sender Gmail</label>
+                <input id="emailSmtpUser" type="email" placeholder="krishnamahto265@gmail.com" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 admin-lockable" />
+              </div>
+              <div>
+                <label class="block font-semibold text-slate-700 mb-1">Gmail 16-Letter App Password</label>
+                <input id="emailSmtpPass" type="password" placeholder="xxxx xxxx xxxx xxxx (leave blank to keep)" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 font-mono admin-lockable" />
+              </div>
+              <div class="grid grid-cols-2 gap-1.5">
+                <div>
+                  <label class="block font-semibold text-slate-700 mb-1">SMTP Host</label>
+                  <input id="emailSmtpHost" type="text" placeholder="smtp.gmail.com" class="w-full rounded-xl border border-slate-300 bg-white px-2 py-1.5 font-mono admin-lockable" />
+                </div>
+                <div>
+                  <label class="block font-semibold text-slate-700 mb-1">Port</label>
+                  <input id="emailSmtpPort" type="number" placeholder="465" class="w-full rounded-xl border border-slate-300 bg-white px-2 py-1.5 font-mono admin-lockable" />
+                </div>
+              </div>
+              <div>
+                <label class="block font-semibold text-slate-700 mb-1">Base URL (optional)</label>
+                <input id="emailAppBaseUrl" type="text" placeholder="Auto (http://localhost:3000)" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 font-mono admin-lockable" />
+              </div>
+            </div>
+          </div>
+
+          <!-- GRANT ACCESS BY EMAIL & PENDING REQUESTS -->
+          <div class="rounded-2xl border border-slate-200 p-4 space-y-3 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 class="text-sm font-bold text-slate-900">Email Access Invites &amp; Pending Requests</h4>
+                <p class="text-[11px] text-slate-500">Invite a new user by email (sends Accept &amp; Create Password email) or approve incoming requests.</p>
+              </div>
+              <button type="button" onclick="loadTeamAndLimitsSettings()" class="px-3 py-1 rounded-xl bg-white border border-slate-300 font-semibold hover:bg-slate-50">Refresh Requests</button>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-5 gap-2 items-center">
+              <input id="inviteUserEmail" type="email" placeholder="newuser@gmail.com" class="sm:col-span-2 rounded-xl border border-slate-300 px-2.5 py-1.5 admin-lockable" />
+              <input id="inviteUserName" type="text" placeholder="Full Name" class="rounded-xl border border-slate-300 px-2.5 py-1.5 admin-lockable" />
+              <select id="inviteUserRole" class="rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 admin-lockable">
+                <option value="operator">Operator</option>
+                <option value="admin">Admin</option>
+              </select>
+              <button type="button" onclick="sendEmailInvite()" class="px-3 py-1.5 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white font-semibold admin-lockable">Grant &amp; Send Email</button>
+            </div>
+            <label class="inline-flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer">
+              <input id="inviteCopyAdmin" type="checkbox" checked class="rounded border-slate-300" />
+              <span>Also send a copy to my Primary Admin Email</span>
+            </label>
+            <div id="inviteLastLinkBox" class="hidden rounded-xl bg-emerald-50 border border-emerald-200 p-2.5 space-y-1"></div>
+            <div id="pendingAccessRequestsList" class="space-y-2"></div>
+          </div>
+
           <!-- TEAM MEMBERS & ADMIN PIN -->
           <div class="rounded-2xl border border-slate-200 p-4 space-y-3">
             <div class="flex flex-wrap items-center justify-between gap-2">
@@ -3102,9 +3238,10 @@
             </div>
             <div id="teamUsersList" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs"></div>
             <div class="pt-2 border-t border-slate-100 space-y-2">
-              <p class="text-[11px] font-bold uppercase text-slate-500">Add / Update Member</p>
-              <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+              <p class="text-[11px] font-bold uppercase text-slate-500">Add / Update Member Manually</p>
+              <div class="grid grid-cols-2 sm:grid-cols-6 gap-2 text-xs">
                 <input id="tuUsername" type="text" placeholder="username" class="rounded-xl border border-slate-300 px-2.5 py-1.5 admin-lockable" />
+                <input id="tuEmail" type="email" placeholder="email (optional)" class="rounded-xl border border-slate-300 px-2.5 py-1.5 admin-lockable" />
                 <input id="tuDisplay" type="text" placeholder="Display Name" class="rounded-xl border border-slate-300 px-2.5 py-1.5 admin-lockable" />
                 <input id="tuPassword" type="password" placeholder="Password / PIN" class="rounded-xl border border-slate-300 px-2.5 py-1.5 admin-lockable" />
                 <select id="tuRole" class="rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 admin-lockable">

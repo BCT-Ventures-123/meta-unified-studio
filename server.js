@@ -169,9 +169,26 @@ const {
   upsertTeamUser,
   deleteTeamUser,
   updateAdminPin,
+  getEffectiveEmailSettings,
+  getEmailSettingsPublic,
+  updateEmailSettings,
+  getAccessRequestsPublic,
+  createAccessRequest,
+  createAdminEmailInvite,
+  decideAccessRequest,
+  regenerateInviteToken,
+  markAccessRequestEmailResult,
+  getInvitePreview,
+  completeInviteWithPassword,
+  deleteAccessRequest,
   loadUsersStore,
   saveUsersStore
 } = require('./lib/auth');
+const {
+  sendAccessRequestToAdminEmail,
+  sendInviteAcceptanceEmail,
+  sendTestAdminEmail
+} = require('./lib/mailer');
 const {
   fetchPanelCampaigns,
   fetchPanelAccountDetails,
@@ -1680,22 +1697,39 @@ const server = http.createServer(async (req, res) => {
     }
 
     // ── AUTHENTICATION ROUTES (PUBLIC) ──
+    const getBaseUrlFromReq = () => {
+      const es = getEffectiveEmailSettings();
+      if (es.appBaseUrl) return es.appBaseUrl.replace(/\/+$/, '');
+      const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim() || 'http';
+      const host = String(req.headers['x-forwarded-host'] || req.headers.host || `localhost:${PORT}`).split(',')[0].trim();
+      return `${proto}://${host}`;
+    };
+
+    const sendHtmlPage = (statusCode, title, bodyHtml) => {
+      const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>body{font-family:Inter,Arial,sans-serif;background:#f8fafc;color:#0f172a;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:20px}.card{max-width:520px;width:100%;background:#fff;border:1px solid #e2e8f0;border-radius:20px;padding:28px;box-shadow:0 12px 30px rgba(15,23,42,.08)}h1{margin:0 0 10px;font-size:20px}p{font-size:14px;line-height:1.5;color:#475569}.btn{display:inline-block;margin-top:16px;padding:10px 18px;border-radius:10px;background:#1877F2;color:#fff;text-decoration:none;font-weight:600;font-size:14px}.box{margin-top:14px;padding:12px;border-radius:12px;background:#f1f5f9;font-size:12px;word-break:break-all;color:#334155}</style></head><body><div class="card">${bodyHtml}</div></body></html>`;
+      res.writeHead(statusCode, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(html);
+    };
+
     if (req.method === 'GET' && pathname === '/api/auth/me') {
       const session = getSessionFromRequest(req);
       const usersMeta = getPublicUsersList();
+      const emailMeta = getEmailSettingsPublic();
       return sendJson(res, 200, {
         ok: true,
         authenticated: session.authenticated,
         user: session.authenticated ? session : null,
-        isDefaultSetup: usersMeta.isDefaultSetup
+        isDefaultSetup: usersMeta.isDefaultSetup,
+        smtpConfigured: emailMeta.hasSmtpPass
       });
     }
 
     if (req.method === 'POST' && pathname === '/api/auth/login') {
       const body = await readJsonBody(req);
-      const user = authenticateLogin(body.username, body.password);
+      const loginId = body.username !== undefined ? body.username : body.email;
+      const user = authenticateLogin(loginId, body.password);
       if (!user) {
-        return sendJson(res, 401, { ok: false, error: 'Invalid username or password.' });
+        return sendJson(res, 401, { ok: false, error: 'Invalid email/username or password.' });
       }
       const cookie = issueSessionCookie(req, user);
       return sendJson(res, 200, { ok: true, user: { ...user, authenticated: true, adminUnlocked: user.role === 'admin' } }, { 'Set-Cookie': cookie });
@@ -1703,6 +1737,119 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && pathname === '/api/auth/logout') {
       return sendJson(res, 200, { ok: true }, { 'Set-Cookie': clearSessionCookies(req) });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/auth/request-access') {
+      const body = await readJsonBody(req);
+      const { request: reqObj, adminToken } = createAccessRequest({
+        displayName: body.displayName,
+        email: body.email,
+        note: body.note
+      });
+      const settings = getEffectiveEmailSettings();
+      const baseUrl = getBaseUrlFromReq();
+      let emailSent = false;
+      let emailError = '';
+      if (settings.smtpPass) {
+        try {
+          await sendAccessRequestToAdminEmail(settings, reqObj, baseUrl, adminToken);
+          emailSent = true;
+          markAccessRequestEmailResult(reqObj.id, { ok: true });
+        } catch (err) {
+          emailError = err.message || String(err);
+          markAccessRequestEmailResult(reqObj.id, { ok: false, error: emailError });
+        }
+      } else {
+        emailError = 'Gmail App Password not configured yet in Settings -> Team.';
+        markAccessRequestEmailResult(reqObj.id, { ok: false, error: emailError });
+      }
+      appendTeamActivity({ user: reqObj.displayName, module: 'Access Request', account: 'ALL', summary: `Requested access (${reqObj.email}) — emailSent=${emailSent}` });
+      return sendJson(res, 200, {
+        ok: true,
+        request: reqObj,
+        emailSent,
+        smtpConfigured: !!settings.smtpPass,
+        emailError
+      });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/auth/access/admin-action') {
+      const id = String(parsed.searchParams.get('id') || '').trim();
+      const action = String(parsed.searchParams.get('action') || '').trim().toLowerCase();
+      const role = String(parsed.searchParams.get('role') || 'operator').trim().toLowerCase();
+      const token = String(parsed.searchParams.get('token') || '').trim();
+      const baseUrl = getBaseUrlFromReq();
+      try {
+        const settings = getEffectiveEmailSettings();
+        const { request: reqObj, inviteToken } = decideAccessRequest({
+          id,
+          action,
+          role,
+          actor: settings.primaryAdminEmail,
+          token
+        });
+        if (action === 'reject') {
+          appendTeamActivity({ user: 'Admin (Email)', module: 'Access Request', account: 'ALL', summary: `Rejected access for ${reqObj.email}` });
+          return sendHtmlPage(200, 'Request Rejected', `
+            <h1 style="color:#e11d48;">Access Request Rejected</h1>
+            <p>Access request from <strong>${reqObj.email}</strong> has been rejected.</p>
+            <a class="btn" href="${baseUrl}">Open Dashboard</a>
+          `);
+        }
+        const acceptUrl = `${baseUrl}/?acceptInvite=${encodeURIComponent(inviteToken)}&id=${encodeURIComponent(reqObj.id)}`;
+        let mailMsg = '';
+        if (settings.smtpPass) {
+          try {
+            await sendInviteAcceptanceEmail(settings, reqObj, acceptUrl, { copyAdmin: true });
+            markAccessRequestEmailResult(reqObj.id, { ok: true });
+            mailMsg = `<p>An <strong>Accept Access &amp; Create Password</strong> email has been sent to <strong>${reqObj.email}</strong> (with a copy to <strong>${settings.primaryAdminEmail}</strong>).</p>`;
+          } catch (err) {
+            markAccessRequestEmailResult(reqObj.id, { ok: false, error: err.message });
+            mailMsg = `<p style="color:#b45309;">Approved, but email delivery failed (${err.message}). Share the link below directly:</p>`;
+          }
+        } else {
+          mailMsg = `<p style="color:#b45309;">Approved, but Gmail App Password is not configured yet. Share this link directly:</p>`;
+        }
+        appendTeamActivity({ user: 'Admin (Email)', module: 'Access Request', account: 'ALL', summary: `Approved ${reqObj.email} (${reqObj.role})` });
+        return sendHtmlPage(200, 'Access Approved', `
+          <h1 style="color:#059669;">Approved ${reqObj.email} (${reqObj.role.toUpperCase()})</h1>
+          ${mailMsg}
+          <div class="box"><strong>Accept &amp; Create Password Link:</strong><br/>${acceptUrl}</div>
+          <a class="btn" href="${baseUrl}">Open Dashboard</a>
+        `);
+      } catch (err) {
+        return sendHtmlPage(400, 'Action Invalid', `
+          <h1 style="color:#e11d48;">Action Could Not Be Completed</h1>
+          <p>${err.message || String(err)}</p>
+          <a class="btn" href="${baseUrl}">Back to Dashboard</a>
+        `);
+      }
+    }
+
+    if (req.method === 'GET' && pathname === '/api/auth/access/invite-info') {
+      const id = String(parsed.searchParams.get('id') || '').trim();
+      const token = String(parsed.searchParams.get('token') || '').trim();
+      try {
+        const invite = getInvitePreview(id, token);
+        return sendJson(res, 200, { ok: true, invite });
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message || String(err) });
+      }
+    }
+
+    if (req.method === 'POST' && pathname === '/api/auth/access/complete-invite') {
+      const body = await readJsonBody(req);
+      const user = completeInviteWithPassword({
+        id: body.id,
+        token: body.token,
+        password: body.password
+      });
+      const cookie = issueSessionCookie(req, user);
+      appendTeamActivity({ user: user.displayName, module: 'Access Invite', account: 'ALL', summary: `Activated email login ${user.email} (${user.role})` });
+      return sendJson(res, 200, {
+        ok: true,
+        user: { ...user, authenticated: true, adminUnlocked: user.role === 'admin' }
+      }, { 'Set-Cookie': cookie });
     }
 
     // ── STATIC FILES (ALWAYS SERVED SO LOGIN SCREEN RENDERS) ──
@@ -1767,6 +1914,157 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       updateAdminPin(body.pin);
       return sendJson(res, 200, { ok: true });
+    }
+
+    // ── EMAIL SETTINGS & ACCESS APPROVALS (ADMIN ONLY) ──
+    if (req.method === 'GET' && pathname === '/api/auth/email-settings') {
+      if (!requireAdmin()) return;
+      return sendJson(res, 200, { ok: true, emailSettings: getEmailSettingsPublic() });
+    }
+
+    if (req.method === 'PUT' && pathname === '/api/auth/email-settings') {
+      if (!requireAdmin()) return;
+      const body = await readJsonBody(req);
+      const saved = updateEmailSettings(body);
+      return sendJson(res, 200, { ok: true, emailSettings: saved });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/auth/email-settings/test') {
+      if (!requireAdmin()) return;
+      const body = await readJsonBody(req).catch(() => ({}));
+      if (body && (body.primaryAdminEmail || body.smtpPass || body.smtpUser || body.smtpHost || body.smtpPort)) {
+        updateEmailSettings(body);
+      }
+      const settings = getEffectiveEmailSettings();
+      const baseUrl = getBaseUrlFromReq();
+      const info = await sendTestAdminEmail(settings, baseUrl);
+      return sendJson(res, 200, { ok: true, emailSettings: getEmailSettingsPublic(), info });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/auth/access/requests') {
+      if (!requireAdmin()) return;
+      return sendJson(res, 200, {
+        ok: true,
+        requests: getAccessRequestsPublic(),
+        emailSettings: getEmailSettingsPublic()
+      });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/auth/access/invite') {
+      if (!requireAdmin()) return;
+      const body = await readJsonBody(req);
+      const { request: reqObj, inviteToken } = createAdminEmailInvite({
+        displayName: body.displayName,
+        email: body.email,
+        role: body.role,
+        actor: session.displayName || session.username
+      });
+      const baseUrl = getBaseUrlFromReq();
+      const acceptUrl = `${baseUrl}/?acceptInvite=${encodeURIComponent(inviteToken)}&id=${encodeURIComponent(reqObj.id)}`;
+      const settings = getEffectiveEmailSettings();
+      let emailSent = false;
+      let emailError = '';
+      if (settings.smtpPass) {
+        try {
+          await sendInviteAcceptanceEmail(settings, reqObj, acceptUrl, { copyAdmin: body.copyAdmin !== false });
+          emailSent = true;
+          markAccessRequestEmailResult(reqObj.id, { ok: true });
+        } catch (err) {
+          emailError = err.message || String(err);
+          markAccessRequestEmailResult(reqObj.id, { ok: false, error: emailError });
+        }
+      } else {
+        emailError = 'Gmail App Password not configured yet.';
+        markAccessRequestEmailResult(reqObj.id, { ok: false, error: emailError });
+      }
+      appendTeamActivity({ user: session.displayName, module: 'Access Invite', account: 'ALL', summary: `Invited ${reqObj.email} (${reqObj.role}) — emailSent=${emailSent}` });
+      return sendJson(res, 200, {
+        ok: true,
+        request: reqObj,
+        acceptUrl,
+        emailSent,
+        emailError,
+        requests: getAccessRequestsPublic()
+      });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/auth/access/decide') {
+      if (!requireAdmin()) return;
+      const body = await readJsonBody(req);
+      const { request: reqObj, inviteToken } = decideAccessRequest({
+        id: body.id,
+        action: body.action,
+        role: body.role,
+        actor: session.displayName || session.username
+      });
+      const baseUrl = getBaseUrlFromReq();
+      let acceptUrl = '';
+      let emailSent = false;
+      let emailError = '';
+      if (body.action === 'approve' && inviteToken) {
+        acceptUrl = `${baseUrl}/?acceptInvite=${encodeURIComponent(inviteToken)}&id=${encodeURIComponent(reqObj.id)}`;
+        const settings = getEffectiveEmailSettings();
+        if (settings.smtpPass) {
+          try {
+            await sendInviteAcceptanceEmail(settings, reqObj, acceptUrl, { copyAdmin: true });
+            emailSent = true;
+            markAccessRequestEmailResult(reqObj.id, { ok: true });
+          } catch (err) {
+            emailError = err.message || String(err);
+            markAccessRequestEmailResult(reqObj.id, { ok: false, error: emailError });
+          }
+        } else {
+          emailError = 'Gmail App Password not configured yet.';
+          markAccessRequestEmailResult(reqObj.id, { ok: false, error: emailError });
+        }
+      }
+      appendTeamActivity({ user: session.displayName, module: 'Access Request', account: 'ALL', summary: `${body.action === 'reject' ? 'Rejected' : 'Approved'} ${reqObj.email}` });
+      return sendJson(res, 200, {
+        ok: true,
+        request: reqObj,
+        acceptUrl,
+        emailSent,
+        emailError,
+        requests: getAccessRequestsPublic()
+      });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/auth/access/resend') {
+      if (!requireAdmin()) return;
+      const body = await readJsonBody(req);
+      const { request: reqObj, inviteToken } = regenerateInviteToken(body.id);
+      const baseUrl = getBaseUrlFromReq();
+      const acceptUrl = `${baseUrl}/?acceptInvite=${encodeURIComponent(inviteToken)}&id=${encodeURIComponent(reqObj.id)}`;
+      const settings = getEffectiveEmailSettings();
+      let emailSent = false;
+      let emailError = '';
+      if (settings.smtpPass) {
+        try {
+          await sendInviteAcceptanceEmail(settings, reqObj, acceptUrl, { copyAdmin: true });
+          emailSent = true;
+          markAccessRequestEmailResult(reqObj.id, { ok: true });
+        } catch (err) {
+          emailError = err.message || String(err);
+          markAccessRequestEmailResult(reqObj.id, { ok: false, error: emailError });
+        }
+      } else {
+        emailError = 'Gmail App Password not configured yet.';
+        markAccessRequestEmailResult(reqObj.id, { ok: false, error: emailError });
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        request: reqObj,
+        acceptUrl,
+        emailSent,
+        emailError,
+        requests: getAccessRequestsPublic()
+      });
+    }
+
+    if (req.method === 'DELETE' && pathname === '/api/auth/access/requests') {
+      if (!requireAdmin()) return;
+      const body = await readJsonBody(req);
+      return sendJson(res, 200, { ok: true, requests: deleteAccessRequest(body.id) });
     }
 
     // ── SSE STREAM ──
@@ -4218,7 +4516,9 @@ const server = http.createServer(async (req, res) => {
           sessionSecret: us.sessionSecret,
           adminPinHash: us.adminPinHash,
           isDefaultSetup: !!us.isDefaultSetup,
-          users: us.users || []
+          users: us.users || [],
+          emailSettings: us.emailSettings || {},
+          accessRequests: us.accessRequests || []
         })
       };
       return sendJson(res, 200, { ok: true, railwayEnv: payload });
