@@ -702,6 +702,27 @@ async function handleValidateQueue(items, session) {
   return { ok: results.every(r => r.ok), results };
 }
 
+function resolveExistingCheckpoint(storedItem, { resumeMode = false } = {}) {
+  if (!storedItem || typeof storedItem !== 'object') return null;
+  const cp = (storedItem.launchCheckpoint && typeof storedItem.launchCheckpoint === 'object')
+    ? storedItem.launchCheckpoint
+    : null;
+  const cpCampId = cp && cp.campaignId ? String(cp.campaignId) : '';
+  const resCampId = (storedItem.result && storedItem.result.campaignId) ? String(storedItem.result.campaignId) : '';
+  const campId = cpCampId || resCampId;
+  if (!campId) return null;
+  const hasUnfinishedState = resumeMode
+    || (cp && !cp.completed)
+    || ['warning', 'stopped', 'error'].includes(storedItem.status);
+  if (!hasUnfinishedState) return null;
+  return {
+    ...(cp || {}),
+    campaignId: campId,
+    completed: false,
+    completedAdsets: Array.isArray(cp && cp.completedAdsets) ? cp.completedAdsets : []
+  };
+}
+
 async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, opts = {}) {
   const st = loadStore();
   const list = Array.isArray(items) ? items : [];
@@ -722,9 +743,7 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
     const acct = st.accounts[acctName] || {};
     const storedItem = (st.stagedQueue || []).find(q => q.uid === item.uid) || item;
     const rawAdsets = (storedItem && Array.isArray(storedItem.adsets) && storedItem.adsets.length ? storedItem.adsets : item.adsets) || [];
-    const existingCp = (storedItem && storedItem.launchCheckpoint && storedItem.launchCheckpoint.campaignId && !storedItem.launchCheckpoint.completed)
-      ? storedItem.launchCheckpoint
-      : null;
+    const existingCp = resolveExistingCheckpoint(storedItem, { resumeMode });
     const effLaunchStatus = (existingCp && existingCp.launchStatus) ? existingCp.launchStatus : (storedItem.launchStatus || launchStatus);
 
     const campSpec = {
@@ -978,9 +997,7 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
           const latestItem = (latestSt.stagedQueue || []).find(q => q.uid === item.uid) || item;
           const prep = preparedMap.get(item.uid) || {};
           const rawAdsets = prep.rawAdsets || item.adsets || [];
-          const existingCp = (latestItem && latestItem.launchCheckpoint && latestItem.launchCheckpoint.campaignId && !latestItem.launchCheckpoint.completed)
-            ? latestItem.launchCheckpoint
-            : (prep.existingCp || null);
+          const existingCp = resolveExistingCheckpoint(latestItem, { resumeMode }) || prep.existingCp || null;
 
           let targetCampId = null;
           let cp = null;
@@ -1029,6 +1046,9 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
               if (campState.exists) {
                 targetCampId = String(existingCp.campaignId);
                 resumedFromCheckpoint = true;
+                if (campSpec.campName && campState.campaign && campState.campaign.name && campState.campaign.name !== campSpec.campName) {
+                  await metaRequest(`/${targetCampId}`, 'POST', { name: campSpec.campName }, acct.token, 1, { accountName: acct.name, shouldStop, entityType: 'campaign', entityId: targetCampId }).catch(() => {});
+                }
 
                 const liveById = new Map();
                 const liveByName = new Map();
@@ -1467,7 +1487,7 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
               broadcast('log', { jobId, owner: session.username, type: 'error', msg: `📋 Skipped/Removed Summary for "${campSpec.campName}": ${skippedAdsets.map(s => `${s.name} (${s.reason})`).join(' | ')}` });
             }
 
-            cp.completed = true;
+            cp.completed = (skippedAdsets.length === 0);
             cp.activeAdset = null;
             cp.updatedAt = new Date().toISOString();
 
@@ -1476,7 +1496,7 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
               statusText: skippedAdsets.length
                 ? `Published (${totalAds} ads • ${skippedAdsets.length} set(s) skipped)`
                 : `Published (${totalAds} ads • ${campSpec.launchStatus})`,
-              adsets: createdAdsets.map(a => a._raw),
+              adsets: skippedAdsets.length ? rawAdsets : createdAdsets.map(a => a._raw),
               launchCheckpoint: cp,
               selected: false,
               validation: { ok: true, errors: [], warnings: skipNotes },
@@ -2751,7 +2771,9 @@ const server = http.createServer(async (req, res) => {
       const allInterrupted = !!body.allInterrupted;
       const items = (st.stagedQueue || []).filter(q => {
         if (!q || q.status === 'published' || q.status === 'launching') return false;
-        const canResume = ['warning', 'error', 'stopped'].includes(q.status) || !!(q.launchCheckpoint && q.launchCheckpoint.campaignId && !q.launchCheckpoint.completed);
+        const canResume = ['warning', 'error', 'stopped'].includes(q.status)
+          || !!(q.launchCheckpoint && q.launchCheckpoint.campaignId)
+          || !!(q.result && q.result.campaignId);
         if (!canResume) return false;
         if (allInterrupted) return true;
         return uids.has(String(q.uid));

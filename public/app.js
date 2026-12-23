@@ -176,14 +176,14 @@ function getUserLocal(base, fallback = null) {
       const legacy = localStorage.getItem(base);
       if (legacy !== null) return legacy;
     }
-  } catch {}
+  } catch { }
   return fallback;
 }
 
 function setUserLocal(base, val) {
   try {
     localStorage.setItem(userScopedStorageKey(base), String(val));
-  } catch {}
+  } catch { }
 }
 
 let _prefsSaveTimer = null;
@@ -198,7 +198,7 @@ function saveUserPrefs(patch = {}) {
   _prefsSaveTimer = setTimeout(() => {
     const out = { ..._prefsPendingPatch };
     _prefsPendingPatch = {};
-    api('/api/user/prefs', { method: 'PUT', body: JSON.stringify(out) }).catch(() => {});
+    api('/api/user/prefs', { method: 'PUT', body: JSON.stringify(out) }).catch(() => { });
   }, 300);
 }
 
@@ -227,7 +227,7 @@ function applyUserPrefs(prefs = {}) {
     else WORK_DOCK.open = getUserLocal('workDockOpen', WORK_DOCK.open ? '1' : '0') === '1';
     if (p.workDockPos !== undefined) WORK_DOCK.pos = p.workDockPos;
     else {
-      try { const wp = JSON.parse(getUserLocal('workDockPos', 'null') || 'null'); if (wp) WORK_DOCK.pos = wp; } catch {}
+      try { const wp = JSON.parse(getUserLocal('workDockPos', 'null') || 'null'); if (wp) WORK_DOCK.pos = wp; } catch { }
     }
 
     const setElVal = (id, val) => {
@@ -368,7 +368,7 @@ try {
   if (savedMob === '1' || (savedMob === null && window.innerWidth <= 640)) {
     applyMobileView(true);
   }
-} catch {}
+} catch { }
 
 let loadingTimerInterval = null;
 
@@ -401,7 +401,7 @@ const WORK_DOCK = { busy: null, live: null, started: 0, open: false, pos: null, 
 try {
   WORK_DOCK.open = localStorage.getItem('workDockOpen') === '1';
   WORK_DOCK.pos = JSON.parse(localStorage.getItem('workDockPos') || 'null');
-} catch {}
+} catch { }
 
 function placeWorkDock() {
   const el = document.getElementById('workDock');
@@ -534,8 +534,8 @@ function renderRateLimitPopup() {
           </div>
         </div>
         ${ready
-          ? `<button onclick="retryRateLimitedAccount('${esc(it.account)}')" class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-semibold hover:bg-emerald-700">Load ${esc(it.account)}</button>`
-          : (unlocked ? `<button onclick="resetAndRetryAccount('${esc(it.account)}')" class="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 font-semibold hover:bg-amber-200">Reset &amp; Load</button>` : '')}
+        ? `<button onclick="retryRateLimitedAccount('${esc(it.account)}')" class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-semibold hover:bg-emerald-700">Load ${esc(it.account)}</button>`
+        : (unlocked ? `<button onclick="resetAndRetryAccount('${esc(it.account)}')" class="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 font-semibold hover:bg-amber-200">Reset &amp; Load</button>` : '')}
       </div>`;
   }).join('');
 }
@@ -870,8 +870,8 @@ function connectSSE() {
     }
     setTimeout(hideLiveBanner, 1200);
     loadRulesState();
-    loadAnalyzerCheckpoint().catch(() => {});
-    loadTopAdsCheckpoints().catch(() => {});
+    loadAnalyzerCheckpoint().catch(() => { });
+    loadTopAdsCheckpoints().catch(() => { });
     refreshTeamStatusQuiet();
   });
 
@@ -909,8 +909,8 @@ function connectSSE() {
     }
     setTimeout(hideLiveBanner, 1200);
     loadRulesState();
-    loadAnalyzerCheckpoint().catch(() => {});
-    loadTopAdsCheckpoints().catch(() => {});
+    loadAnalyzerCheckpoint().catch(() => { });
+    loadTopAdsCheckpoints().catch(() => { });
     refreshTeamStatusQuiet();
   });
 
@@ -964,7 +964,7 @@ function connectSSE() {
         populateTopAdsFilters();
         renderTopAdsCurrentLever();
       }
-    } catch {}
+    } catch { }
   });
 
   es.addEventListener('zero_spend_progress', e => {
@@ -1023,7 +1023,7 @@ function connectSSE() {
     if (!d.ok && d.error) showToast(`Top Ads Launch failed: ${d.error}`, 'error');
     else if (list.length) showToast(`Top Ads: ${okCount}/${list.length} target(s) completed`, okCount === list.length ? 'success' : 'error');
     setTimeout(hideLiveBanner, 1200);
-    loadTopAdsCheckpoints().catch(() => {});
+    loadTopAdsCheckpoints().catch(() => { });
     refreshTeamStatusQuiet();
   });
 
@@ -1551,10 +1551,10 @@ function renderAgeBreakdownView() {
         </div>
         <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs">
           ${keys.map(k => {
-            const m = metricsObj[k] || { count: countsObj[k] || 0, spend: 0, sales: 0, cpt: null, shopifyUnits: 0, shopifyCpt: null };
-            const cnt = m.count ?? countsObj[k] ?? 0;
-            const ringCls = (highlightToday && k === 'd0') ? 'ring-1 ring-emerald-400' : '';
-            return `
+      const m = metricsObj[k] || { count: countsObj[k] || 0, spend: 0, sales: 0, cpt: null, shopifyUnits: 0, shopifyCpt: null };
+      const cnt = m.count ?? countsObj[k] ?? 0;
+      const ringCls = (highlightToday && k === 'd0') ? 'ring-1 ring-emerald-400' : '';
+      return `
               <button type="button" onclick="setAgeBucketFilter('${k}')" class="rounded-xl border ${ageBadgeCls(k)} ${ringCls} p-2 text-left hover:shadow-sm transition space-y-1">
                 <div class="flex items-center justify-between gap-1">
                   <span class="text-[10px] font-bold opacity-85">${esc(ageLabelText(k))}</span>
@@ -1567,7 +1567,7 @@ function renderAgeBreakdownView() {
                   ${shopOn && m.shopifyUnits > 0 ? `<div class="flex justify-between gap-1 text-[10px] opacity-85"><span>Shop</span><span>${fmtAgeSales(m.shopifyUnits)} (${m.shopifyCpt != null ? fmtAgeRs(m.shopifyCpt) : '—'})</span></div>` : ''}
                 </div>
               </button>`;
-          }).join('')}
+    }).join('')}
         </div>
       </div>`;
   };
@@ -1639,20 +1639,20 @@ function renderAgeCohortCards() {
                 <tr class="${rd.cls || 'hover:bg-slate-50/70'}">
                   <td class="px-2.5 py-1.5 font-semibold text-slate-800 border-r border-slate-200 whitespace-nowrap">${esc(rd.label)}</td>
                   ${data.dates.map(d => {
-                    const cell = (grid && grid[d] && grid[d][rd.key]) || { spend: 0, sales: 0, cpt: null, shopifyUnits: 0, shopifyCpt: null };
-                    const primaryVal = useShopify ? cell.shopifyUnits : cell.sales;
-                    const primaryCpt = useShopify ? cell.shopifyCpt : cell.cpt;
-                    const altBadge = (data.shopifyConfigured && !useShopify && cell.shopifyUnits > 0)
-                      ? ` · <span class="text-teal-700 font-semibold">${fmtAgeSales(cell.shopifyUnits)}u</span>`
-                      : ((data.shopifyConfigured && useShopify && cell.sales > 0)
-                        ? ` · <span class="text-indigo-700 font-semibold">${fmtAgeSales(cell.sales)}s</span>`
-                        : '');
-                    return `
+      const cell = (grid && grid[d] && grid[d][rd.key]) || { spend: 0, sales: 0, cpt: null, shopifyUnits: 0, shopifyCpt: null };
+      const primaryVal = useShopify ? cell.shopifyUnits : cell.sales;
+      const primaryCpt = useShopify ? cell.shopifyCpt : cell.cpt;
+      const altBadge = (data.shopifyConfigured && !useShopify && cell.shopifyUnits > 0)
+        ? ` · <span class="text-teal-700 font-semibold">${fmtAgeSales(cell.shopifyUnits)}u</span>`
+        : ((data.shopifyConfigured && useShopify && cell.sales > 0)
+          ? ` · <span class="text-indigo-700 font-semibold">${fmtAgeSales(cell.sales)}s</span>`
+          : '');
+      return `
                       <td class="px-2.5 py-1.5 text-right border-r border-slate-100 last:border-r-0 align-top">
                         <div class="text-xs font-extrabold text-slate-900">${fmtAgeSales(primaryVal)}</div>
                         <div class="text-[10px] font-normal text-slate-500 whitespace-nowrap">${fmtAgeRs(cell.spend)} · ${primaryCpt != null ? fmtAgeRs(primaryCpt) : '—'}${altBadge}</div>
                       </td>`;
-                  }).join('')}
+    }).join('')}
                 </tr>`).join('')}
             </tbody>
           </table>
@@ -1984,7 +1984,7 @@ async function bootstrapWorkspace() {
   renderAccountMeterStrip();
   renderDailyCounterStrip();
   renderTeamActivity();
-  loadRulesState().catch(() => {});
+  loadRulesState().catch(() => { });
   lucide.createIcons();
 }
 
@@ -1996,7 +1996,7 @@ async function refreshBootstrapQuiet() {
     renderLaunchHistory();
     renderDailyCounterStrip();
     renderTeamActivity();
-  } catch {}
+  } catch { }
 }
 
 async function refreshTeamStatusQuiet() {
@@ -2006,7 +2006,7 @@ async function refreshTeamStatusQuiet() {
     STATE.teamActivity = d.teamActivity || [];
     renderAccountMeterStrip();
     renderTeamActivity();
-  } catch {}
+  } catch { }
 }
 
 function applyBootstrapData(data) {
@@ -2204,7 +2204,7 @@ function switchMode(mode) {
     }
   });
   if (mode === 'panel') renderPanelTable();
-  if (mode === 'analyzer') { loadAnalyzerCheckpoint().catch(() => {}); loadTopAdsCheckpoints().catch(() => {}); }
+  if (mode === 'analyzer') { loadAnalyzerCheckpoint().catch(() => { }); loadTopAdsCheckpoints().catch(() => { }); }
   if (mode === 'topads') initTopAdsDefaults();
   if (mode === 'logs' && typeof initActivityLogsView === 'function') initActivityLogsView();
   if (mode === 'pin' && typeof initPinCampaignsView === 'function') initPinCampaignsView();
@@ -2699,11 +2699,11 @@ function renderBuilderMultiStateUi() {
         <div class="text-[10px] font-extrabold uppercase tracking-wide text-emerald-900/75 mb-1">${esc(title)} (${items.length})</div>
         <div class="flex flex-wrap gap-1.5">
           ${items.map(l => {
-            const on = selectedSet.has(l.name);
-            const pinCnt = (l.geoItems || []).filter(g => g && g.type === 'zip').length;
-            const sub = pinCnt ? `${pinCnt}p` : '';
-            return `<button type="button" onclick="toggleBuilderMultiStatePill('${esc(l.name)}')" title="${esc(l.placesText || l.name)}" class="px-2 py-1 rounded-lg text-[11px] font-semibold border transition ${on ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs' : 'bg-white text-slate-700 border-slate-300 hover:border-emerald-400'}">${esc(l.name)}${!l.builtIn ? ' ★' : ''}${sub ? ` <span class="opacity-75 text-[9px]">(${sub})</span>` : ''}</button>`;
-          }).join('')}
+      const on = selectedSet.has(l.name);
+      const pinCnt = (l.geoItems || []).filter(g => g && g.type === 'zip').length;
+      const sub = pinCnt ? `${pinCnt}p` : '';
+      return `<button type="button" onclick="toggleBuilderMultiStatePill('${esc(l.name)}')" title="${esc(l.placesText || l.name)}" class="px-2 py-1 rounded-lg text-[11px] font-semibold border transition ${on ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs' : 'bg-white text-slate-700 border-slate-300 hover:border-emerald-400'}">${esc(l.name)}${!l.builtIn ? ' ★' : ''}${sub ? ` <span class="opacity-75 text-[9px]">(${sub})</span>` : ''}</button>`;
+    }).join('')}
         </div>
       </div>`;
   };
@@ -2844,7 +2844,7 @@ async function onBuilderProductChange() {
       updateNamePreview();
       seenOffers.forEach(o => ensureLanguagesForOffer(prod, o, { forceRefresh: true }));
     }
-  } catch {}
+  } catch { }
 }
 
 // Ad set level naming intentionally omits state names (only Product, Root, Language, Series #)
@@ -3264,18 +3264,18 @@ function renderBuilderAdSets() {
         <div class="grid grid-cols-12 gap-1.5 items-center">
           <select ${disAttr} onchange="updateBuilderAdSetField(${idx}, 'offer', this.value)" class="col-span-4 rounded-lg border border-slate-300 ${lockCls} px-2 py-1 font-medium">${offerOpts}</select>
           ${src === 'multi_lang'
-            ? `<select ${disAttr} onchange="updateBuilderAdSetField(${idx}, 'multiLangMode', this.value)" title="Multi-Language pairing across Drive folders" class="col-span-3 rounded-lg border border-indigo-300 ${lockCls} px-1.5 py-1 font-semibold text-indigo-800">
+        ? `<select ${disAttr} onchange="updateBuilderAdSetField(${idx}, 'multiLangMode', this.value)" title="Multi-Language pairing across Drive folders" class="col-span-3 rounded-lg border border-indigo-300 ${lockCls} px-1.5 py-1 font-semibold text-indigo-800">
                 <option value="auto" ${mlMode === 'auto' ? 'selected' : ''}>Match # → Order</option>
                 <option value="strict_num" ${mlMode === 'strict_num' ? 'selected' : ''}>Exact # Only</option>
               </select>`
-            : `<select ${disAttr} onchange="updateBuilderAdSetField(${idx}, 'lang', this.value)" class="col-span-3 rounded-lg border border-slate-300 ${lockCls} px-2 py-1 font-medium">${langOpts}</select>`}
+        : `<select ${disAttr} onchange="updateBuilderAdSetField(${idx}, 'lang', this.value)" class="col-span-3 rounded-lg border border-slate-300 ${lockCls} px-2 py-1 font-medium">${langOpts}</select>`}
           <div class="col-span-3 flex items-center gap-1">
             <input ${disAttr} type="number" min="1" max="50" value="${as.adsCount}" onchange="updateBuilderAdSetField(${idx}, 'adsCount', Number(this.value))" title="Max Ads count" class="w-full rounded-lg border border-slate-300 ${lockCls} px-1.5 py-1 text-center font-semibold" />
             ${!locked ? `<button type="button" onclick="setRowMaxAds('camp', ${idx})" title="Set to maximum available" class="px-1.5 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-[10px] font-bold shrink-0">Max</button>` : ''}
           </div>
           ${src === 'top_ads'
-            ? `<input ${disAttr} type="number" min="10" step="10" value="${as.maxCpt || 250}" onchange="updateBuilderAdSetField(${idx}, 'maxCpt', Number(this.value)); renderBuilderAdSets();" title="Max CPT (₹)" class="col-span-2 rounded-lg border border-rose-300 ${lockCls} px-1.5 py-1 text-center font-semibold text-rose-700" />`
-            : `<input ${disAttr || (hasAdNums ? 'disabled' : '')} type="number" min="1" value="${as.driveStartNum}" onchange="updateBuilderAdSetField(${idx}, 'driveStartNum', Number(this.value))" title="${hasAdNums ? 'Overridden by Ad #s below' : 'Start from Drive file #'}" class="col-span-2 rounded-lg border border-slate-300 ${hasAdNums ? 'opacity-50 bg-slate-100' : lockCls} px-1.5 py-1 text-center font-semibold" />`}
+        ? `<input ${disAttr} type="number" min="10" step="10" value="${as.maxCpt || 250}" onchange="updateBuilderAdSetField(${idx}, 'maxCpt', Number(this.value)); renderBuilderAdSets();" title="Max CPT (₹)" class="col-span-2 rounded-lg border border-rose-300 ${lockCls} px-1.5 py-1 text-center font-semibold text-rose-700" />`
+        : `<input ${disAttr || (hasAdNums ? 'disabled' : '')} type="number" min="1" value="${as.driveStartNum}" onchange="updateBuilderAdSetField(${idx}, 'driveStartNum', Number(this.value))" title="${hasAdNums ? 'Overridden by Ad #s below' : 'Start from Drive file #'}" class="col-span-2 rounded-lg border border-slate-300 ${hasAdNums ? 'opacity-50 bg-slate-100' : lockCls} px-1.5 py-1 text-center font-semibold" />`}
         </div>
         ${(src === 'drive' || src === 'multi_lang') ? `
         <div class="flex items-center gap-1.5">
@@ -3654,11 +3654,28 @@ function buildQueueItemFromBuilder(overrides = {}) {
     throw new Error(schedParsed.error);
   }
 
+  const editingExisting = (!overrides.uid && STATE.editingQueueId)
+    ? (STATE.queue || []).find(q => q.uid === STATE.editingQueueId)
+    : null;
+  const existingCampId = editingExisting
+    ? ((editingExisting.launchCheckpoint && editingExisting.launchCheckpoint.campaignId) || (editingExisting.result && editingExisting.result.campaignId) || '')
+    : '';
+
   return {
     uid: overrides.uid || STATE.editingQueueId || `q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
     selected: true,
-    status: 'draft',
-    statusText: schedParsed ? `Scheduled ⏰ ${schedParsed.scheduledDisplay}` : 'Draft',
+    status: existingCampId ? 'warning' : 'draft',
+    statusText: existingCampId
+      ? 'Edited (Ready to Continue in Same Camp)'
+      : (schedParsed ? `Scheduled ⏰ ${schedParsed.scheduledDisplay}` : 'Draft'),
+    ...(existingCampId ? {
+      launchCheckpoint: {
+        ...(editingExisting.launchCheckpoint || {}),
+        campaignId: existingCampId,
+        completed: false
+      },
+      result: editingExisting.result || null
+    } : {}),
     scheduledAt: schedParsed ? schedParsed.scheduledAt : null,
     scheduledDateIst: schedParsed ? schedParsed.scheduledDateIst : '',
     scheduledTimeIst: schedParsed ? schedParsed.scheduledTimeIst : '',
@@ -4053,7 +4070,10 @@ function getVisibleQueue() {
 function isQueueItemResumable(q) {
   if (!q || q.status === 'published' || q.status === 'launching') return false;
   if (['warning', 'error', 'stopped'].includes(q.status)) return true;
-  return !!(q.launchCheckpoint && q.launchCheckpoint.campaignId && !q.launchCheckpoint.completed);
+  return !!(
+    (q.launchCheckpoint && q.launchCheckpoint.campaignId && !q.launchCheckpoint.completed)
+    || (q.result && q.result.campaignId)
+  );
 }
 
 function renderQueue() {
@@ -4073,10 +4093,10 @@ function renderQueue() {
   wrap.innerHTML = list.map(q => {
     const stColor = q.status === 'published' ? 'bg-emerald-100 text-emerald-800'
       : q.status === 'error' ? 'bg-rose-100 text-rose-800'
-      : (q.status === 'warning' || q.status === 'stopped') ? 'bg-amber-100 text-amber-800'
-      : q.status === 'launching' ? 'bg-blue-100 text-blue-800'
-      : q.status === 'validated' ? 'bg-emerald-50 text-emerald-700'
-      : 'bg-slate-100 text-slate-700';
+        : (q.status === 'warning' || q.status === 'stopped') ? 'bg-amber-100 text-amber-800'
+          : q.status === 'launching' ? 'bg-blue-100 text-blue-800'
+            : q.status === 'validated' ? 'bg-emerald-50 text-emerald-700'
+              : 'bg-slate-100 text-slate-700';
     const cp = q.launchCheckpoint;
     const cpDone = cp && Array.isArray(cp.completedAdsets) ? cp.completedAdsets.length : 0;
     const cpTot = (cp && cp.totalAdsets) ? cp.totalAdsets : (q.adsets || []).length;
@@ -4122,14 +4142,14 @@ async function toggleQueueItemSelect(uid, checked) {
   const item = STATE.queue.find(q => q.uid === uid);
   if (!item) return;
   item.selected = checked;
-  await api('/api/queue/item', { method: 'POST', body: JSON.stringify({ item }) }).catch(() => {});
+  await api('/api/queue/item', { method: 'POST', body: JSON.stringify({ item }) }).catch(() => { });
 }
 
 async function toggleSelectAllQueue(val) {
   const visible = getVisibleQueue();
   for (const item of visible) {
     item.selected = val;
-    await api('/api/queue/item', { method: 'POST', body: JSON.stringify({ item }) }).catch(() => {});
+    await api('/api/queue/item', { method: 'POST', body: JSON.stringify({ item }) }).catch(() => { });
   }
   renderQueue();
 }
@@ -4331,8 +4351,8 @@ function renderLaunchLogsModal() {
   tbody.innerHTML = rows.map(l => {
     const stCls = l.status === 'success' ? 'bg-emerald-100 text-emerald-800'
       : l.status === 'error' ? 'bg-rose-100 text-rose-800'
-      : l.status === 'warning' ? 'bg-amber-100 text-amber-800'
-      : 'bg-blue-100 text-blue-800';
+        : l.status === 'warning' ? 'bg-amber-100 text-amber-800'
+          : 'bg-blue-100 text-blue-800';
     const dt = l.at ? new Date(l.at).toLocaleString('en-IN', { hour12: true }) : '';
     return `
       <tr class="hover:bg-slate-50 align-top">
@@ -4535,7 +4555,7 @@ function getPanelColumnsConfig() {
   try {
     const raw = JSON.parse(localStorage.getItem(getPanelUserViewLocalKey()) || '[]');
     if (Array.isArray(raw)) saved = raw;
-  } catch {}
+  } catch { }
   STATE.panelColumns = normalizePanelColumnList(saved);
   return STATE.panelColumns;
 }
@@ -4545,7 +4565,7 @@ function persistPanelUserViewsToServer() {
   api('/api/panel/views', {
     method: 'PUT',
     body: JSON.stringify(uv)
-  }).catch(() => {});
+  }).catch(() => { });
 }
 
 function savePanelColumnsConfig(list) {
@@ -4564,7 +4584,7 @@ function savePanelColumnsConfig(list) {
     const defObj = { id: '__default__', name: 'Default View', columns: clean.map(c => ({ id: c.id, visible: c.visible !== false })) };
     if (defIdx >= 0) uv.views[defIdx] = defObj;
     else uv.views.unshift(defObj);
-    try { localStorage.setItem(getPanelUserViewLocalKey(), JSON.stringify(clean)); } catch {}
+    try { localStorage.setItem(getPanelUserViewLocalKey(), JSON.stringify(clean)); } catch { }
   }
   persistPanelUserViewsToServer();
   const cntEl = document.getElementById('panelColCount');
@@ -5275,7 +5295,7 @@ async function lookupPanelIdFromSearch() {
 function copyPanelId(id, evt) {
   if (evt) evt.stopPropagation();
   if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(String(id)).then(() => showToast(`Copied ID: ${id}`, 'success')).catch(() => {});
+    navigator.clipboard.writeText(String(id)).then(() => showToast(`Copied ID: ${id}`, 'success')).catch(() => { });
   } else {
     showToast(`ID: ${id}`, 'info');
   }
@@ -6804,7 +6824,7 @@ function copyPanelSheetPattern() {
   const row2 = ['MA1', '120250000000000000', 'PAUSED', '600', '1.5x', '', 'IG9b', 'Maharashtra', 'Pune', '25-55', 'All'].join('\t');
   const txt = `${row1}\n${row2}`;
   if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(txt).then(() => showToast('Copied Google Sheet header + sample row — paste directly into Row 1 Col A!', 'success')).catch(() => {});
+    navigator.clipboard.writeText(txt).then(() => showToast('Copied Google Sheet header + sample row — paste directly into Row 1 Col A!', 'success')).catch(() => { });
   }
 }
 
@@ -6996,14 +7016,14 @@ function renderPanelSheetCrossCheckTable() {
       </tr>
     </thead>
     <tbody class="divide-y divide-slate-200">${filtered.map(({ r, idx }) => {
-      if (!r.ok) {
-        return `<tr class="bg-rose-50/70"><td class="p-2"></td><td class="p-2 font-mono text-[10px]">#${r.rowNum}${r.tabName ? `<div class="text-slate-500">${esc(r.tabName)}</div>` : ''}</td><td class="p-2 font-semibold text-slate-700">${esc(r.excelAccount || r.account || '-')}</td><td colspan="3" class="p-2 text-rose-700 font-semibold">❌ ${esc(r.error)}</td></tr>`;
-      }
-      const metaAcc = r.metaAccountName || STATE.accountMap?.[r.account]?.metaName || '';
-      const sheetAccNote = (r.excelAccount && r.excelAccount.toUpperCase() !== String(r.account || '').toUpperCase()) ? `From "${r.excelAccount}"` : '';
-      const rowCls = r.selected ? 'hover:bg-white bg-emerald-50/20' : 'opacity-65 bg-slate-50/80 hover:bg-white';
-      const actCls = r.selected ? 'text-emerald-700 font-bold' : 'text-slate-500 font-semibold';
-      return `<tr class="${rowCls}">
+    if (!r.ok) {
+      return `<tr class="bg-rose-50/70"><td class="p-2"></td><td class="p-2 font-mono text-[10px]">#${r.rowNum}${r.tabName ? `<div class="text-slate-500">${esc(r.tabName)}</div>` : ''}</td><td class="p-2 font-semibold text-slate-700">${esc(r.excelAccount || r.account || '-')}</td><td colspan="3" class="p-2 text-rose-700 font-semibold">❌ ${esc(r.error)}</td></tr>`;
+    }
+    const metaAcc = r.metaAccountName || STATE.accountMap?.[r.account]?.metaName || '';
+    const sheetAccNote = (r.excelAccount && r.excelAccount.toUpperCase() !== String(r.account || '').toUpperCase()) ? `From "${r.excelAccount}"` : '';
+    const rowCls = r.selected ? 'hover:bg-white bg-emerald-50/20' : 'opacity-65 bg-slate-50/80 hover:bg-white';
+    const actCls = r.selected ? 'text-emerald-700 font-bold' : 'text-slate-500 font-semibold';
+    return `<tr class="${rowCls}">
         <td class="p-2"><input type="checkbox" ${r.selected ? 'checked' : ''} onchange="togglePanelSheetRow(${idx}, this.checked)" /></td>
         <td class="p-2 font-mono text-[10px]">#${r.rowNum}${r.tabName ? `<div class="text-[9px] px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 font-sans font-bold inline-block mt-0.5">${esc(r.tabName)}</div>` : ''}</td>
         <td class="p-2">
@@ -7018,7 +7038,7 @@ function renderPanelSheetCrossCheckTable() {
         </td>
         <td class="p-2 ${actCls}">${esc(r.actionsSummary)}</td>
       </tr>`;
-    }).join('') || '<tr><td colspan="6" class="p-6 text-center text-slate-400">No rows match the current filter.</td></tr>'}</tbody></table>`;
+  }).join('') || '<tr><td colspan="6" class="p-6 text-center text-slate-400">No rows match the current filter.</td></tr>'}</tbody></table>`;
 }
 
 function togglePanelSheetRow(idx, checked) {
@@ -7981,16 +8001,16 @@ function renderAnalyzerParallelLanes(lanes, done = 0, total = 0, modeLabel = '3-
     const st = String(lane.status || 'idle');
     const borderCls = st === 'working' ? 'border-blue-300 bg-blue-50/70'
       : st === 'throttled' ? 'border-amber-300 bg-amber-50/70'
-      : st === 'done' ? 'border-emerald-300 bg-emerald-50/70'
-      : 'border-slate-200 bg-white';
+        : st === 'done' ? 'border-emerald-300 bg-emerald-50/70'
+          : 'border-slate-200 bg-white';
     const badgeCls = st === 'working' ? 'bg-blue-600 text-white'
       : st === 'throttled' ? 'bg-amber-600 text-white'
-      : st === 'done' ? 'bg-emerald-600 text-white'
-      : 'bg-slate-200 text-slate-700';
+        : st === 'done' ? 'bg-emerald-600 text-white'
+          : 'bg-slate-200 text-slate-700';
     const badgeTxt = st === 'working' ? 'Running'
       : st === 'throttled' ? 'Yielding'
-      : st === 'done' ? 'Done'
-      : 'Standby';
+        : st === 'done' ? 'Done'
+          : 'Standby';
     return `
       <div class="rounded-xl border ${borderCls} p-3 shadow-sm space-y-1">
         <div class="flex items-center justify-between gap-2">
@@ -8154,7 +8174,7 @@ async function loadAnalyzerCheckpoint() {
     const res = await api('/api/analyzer/checkpoint');
     STATE.analyzerCheckpoint = (res && res.checkpoint) || null;
     renderAnalyzerCheckpointBanner();
-  } catch {}
+  } catch { }
 }
 
 function renderAnalyzerCheckpointBanner() {
@@ -8183,13 +8203,13 @@ function renderAnalyzerCheckpointBanner() {
 
 // ── Live account queue panel ──
 const QUEUE_STATE_STYLE = {
-  queued:  { icon: '⏳', label: 'queued',  cls: 'text-slate-500' },
-  working: { icon: '▶',  label: 'working', cls: 'text-blue-700 font-bold' },
-  parked:  { icon: '⏸',  label: 'parked',  cls: 'text-amber-700 font-semibold' },
+  queued: { icon: '⏳', label: 'queued', cls: 'text-slate-500' },
+  working: { icon: '▶', label: 'working', cls: 'text-blue-700 font-bold' },
+  parked: { icon: '⏸', label: 'parked', cls: 'text-amber-700 font-semibold' },
   waiting: { icon: '⏳', label: 'waiting', cls: 'text-amber-700' },
-  done:    { icon: '✓',  label: 'done',    cls: 'text-emerald-700 font-semibold' },
-  stopped: { icon: '■',  label: 'stopped', cls: 'text-slate-500' },
-  gaveup:  { icon: '✗',  label: 'gave up', cls: 'text-rose-700 font-semibold' }
+  done: { icon: '✓', label: 'done', cls: 'text-emerald-700 font-semibold' },
+  stopped: { icon: '■', label: 'stopped', cls: 'text-slate-500' },
+  gaveup: { icon: '✗', label: 'gave up', cls: 'text-rose-700 font-semibold' }
 };
 
 function toggleQueuePanelSide(forceCollapsed) {
@@ -8223,20 +8243,20 @@ function renderQueuePanel() {
       </div>
       <div class="p-2.5 space-y-2 overflow-y-auto thin-scroll">
         ${qs.map(q => {
-          const doneAccts = q.accounts.filter(r => r.state === 'done').length;
-          return `<div class="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/90 p-2 text-[11px]">
+      const doneAccts = q.accounts.filter(r => r.state === 'done').length;
+      return `<div class="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/90 p-2 text-[11px]">
             <div class="flex items-center justify-between gap-2 mb-1.5">
               <div class="font-bold text-slate-800 dark:text-slate-100 truncate">${esc(q.task)}${q.holder ? ` <span class="font-normal text-slate-500">· ${esc(q.holder)}</span>` : ''}</div>
               <div class="text-slate-500 shrink-0">${q.finished ? 'finished' : `${doneAccts}/${q.accounts.length}`}</div>
             </div>
             ${q.accounts.map(r => {
-              const st = QUEUE_STATE_STYLE[r.state] || QUEUE_STATE_STYLE.queued;
-              const secs = r.retryAt ? Math.max(0, Math.round((r.retryAt - now) / 1000)) : 0;
-              const extra = r.state === 'parked' && secs
-                ? `API ${r.apiPct != null ? r.apiPct + '% ' : ''}→ ≤${q.resumeAtPct || 50}% (recheck ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')})`
-                : r.state === 'waiting' ? esc(r.note || '') : (r.note ? esc(r.note) : '');
-              const pct = r.total ? Math.round(100 * r.done / r.total) : 0;
-              return `<div class="py-0.5">
+        const st = QUEUE_STATE_STYLE[r.state] || QUEUE_STATE_STYLE.queued;
+        const secs = r.retryAt ? Math.max(0, Math.round((r.retryAt - now) / 1000)) : 0;
+        const extra = r.state === 'parked' && secs
+          ? `API ${r.apiPct != null ? r.apiPct + '% ' : ''}→ ≤${q.resumeAtPct || 50}% (recheck ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')})`
+          : r.state === 'waiting' ? esc(r.note || '') : (r.note ? esc(r.note) : '');
+        const pct = r.total ? Math.round(100 * r.done / r.total) : 0;
+        return `<div class="py-0.5">
                 <div class="flex items-center justify-between gap-2">
                   <span class="${st.cls}">${st.icon} ${esc(r.name)} <span class="font-normal">${st.label}</span></span>
                   <span class="text-slate-500">${r.done}/${r.total}</span>
@@ -8244,9 +8264,9 @@ function renderQueuePanel() {
                 ${extra ? `<div class="text-[10px] text-slate-500 truncate pl-4" title="${extra}">${extra}</div>` : ''}
                 <div class="h-1 rounded bg-slate-100 overflow-hidden ml-4"><div class="h-1 ${r.state === 'parked' ? 'bg-amber-400' : r.state === 'gaveup' ? 'bg-rose-400' : 'bg-emerald-500'}" style="width:${pct}%"></div></div>
               </div>`;
-            }).join('')}
+      }).join('')}
           </div>`;
-        }).join('')}
+    }).join('')}
       </div>
     </div>`;
   }
@@ -8262,7 +8282,7 @@ async function loadTopAdsCheckpoints() {
     const res = await api('/api/top-ads/checkpoints');
     STATE.topAdsCheckpoints = (res && res.checkpoints) || [];
     renderTopAdsCheckpoints();
-  } catch {}
+  } catch { }
 }
 
 function renderTopAdsCheckpoints() {
@@ -8297,7 +8317,7 @@ async function resumeTopAdsCheckpoint(id) {
 }
 
 async function dismissTopAdsCheckpoint(id) {
-  await api('/api/top-ads/checkpoints/clear', { method: 'POST', body: JSON.stringify({ id }) }).catch(() => {});
+  await api('/api/top-ads/checkpoints/clear', { method: 'POST', body: JSON.stringify({ id }) }).catch(() => { });
   STATE.topAdsCheckpoints = (STATE.topAdsCheckpoints || []).filter(cp => cp.id !== id);
   renderTopAdsCheckpoints();
 }
@@ -8314,7 +8334,7 @@ async function resumeAnalyzerCheckpoint() {
 }
 
 async function dismissAnalyzerCheckpoint() {
-  await api('/api/analyzer/checkpoint/clear', { method: 'POST', body: '{}' }).catch(() => {});
+  await api('/api/analyzer/checkpoint/clear', { method: 'POST', body: '{}' }).catch(() => { });
   STATE.analyzerCheckpoint = null;
   renderAnalyzerCheckpointBanner();
 }
@@ -8498,7 +8518,7 @@ function renderAnalyzerTable() {
     const isRowChecked = STATE.analyzerSelectedUids.has(r.uid);
     const badgeCls = r.suggest === 'Relaunch' ? 'bg-blue-100 text-blue-800'
       : r.suggest === 'Stop or New Root' ? 'bg-rose-100 text-rose-800'
-      : 'bg-emerald-100 text-emerald-800';
+        : 'bg-emerald-100 text-emerald-800';
     let offers = (STATE.offersByProduct[r.product] || []).slice();
     if (r.newOffer && !offers.includes(r.newOffer)) offers.unshift(r.newOffer);
     const chosenOffer = r.newOffer || offers[0] || '';
@@ -8831,7 +8851,7 @@ async function loadRulesState() {
     const data = await api('/api/rules/state');
     STATE.rulesState = data;
     renderRulesAll();
-  } catch {}
+  } catch { }
 }
 
 // ── Exclude campaign / ad set IDs: each automation has its own list ──
@@ -10695,7 +10715,7 @@ async function loadTeamAndLimitsSettings() {
           <div><p class="font-bold">${esc(u.displayName)} <span class="text-slate-400">(@${esc(u.username)})</span></p><p class="text-[11px] uppercase font-semibold ${u.role === 'admin' ? 'text-emerald-700' : 'text-slate-500'}">${esc(u.role)}</p></div>
           <button onclick="deleteTeamUserRow('${esc(u.username)}')" class="text-rose-600 font-bold text-xs">✕</button>
         </div>`).join('');
-    } catch {}
+    } catch { }
   } else {
     document.getElementById('teamUsersList').innerHTML = '<p class="text-xs text-amber-700">Enter Admin PIN to manage team logins.</p>';
   }
@@ -10892,7 +10912,7 @@ function showToast(msg, type = 'info') {
   el.className = `pointer-events-auto rounded-xl border px-4 py-3 text-xs font-semibold shadow-xl flex items-start justify-between gap-3 ${cls}`;
   el.innerHTML = `<span class="break-words">${esc(msg)}</span><button onclick="this.parentElement.remove()" class="opacity-80 hover:opacity-100 shrink-0">✕</button>`;
   wrap.appendChild(el);
-  setTimeout(() => { try { el.remove(); } catch {} }, type === 'error' ? 7000 : 4000);
+  setTimeout(() => { try { el.remove(); } catch { } }, type === 'error' ? 7000 : 4000);
 }
 
 function showErrorBanner(msg) {
@@ -10967,9 +10987,9 @@ function renderPushResults() {
       <th class="p-1.5 text-left">Ad set</th><th class="p-1.5 text-left">Type</th><th class="p-1.5">Acct</th><th class="p-1.5">Age</th>
       <th class="p-1.5 text-right">Spend</th><th class="p-1.5 text-right">Sales</th><th class="p-1.5 text-right">CPT</th><th class="p-1.5">Status</th></tr></thead>
     <tbody class="divide-y divide-slate-100">${sorted.map(r => {
-      const cptCls = r.cpt == null ? (r.spend > good ? 'text-rose-600 font-semibold' : 'text-slate-400') : r.cpt <= good ? 'text-emerald-700 font-bold' : 'text-rose-600 font-semibold';
-      const age = r.hours < 48 ? `${r.hours}h` : `${Math.round(r.hours / 24)}d`;
-      return `<tr>
+    const cptCls = r.cpt == null ? (r.spend > good ? 'text-rose-600 font-semibold' : 'text-slate-400') : r.cpt <= good ? 'text-emerald-700 font-bold' : 'text-rose-600 font-semibold';
+    const age = r.hours < 48 ? `${r.hours}h` : `${Math.round(r.hours / 24)}d`;
+    return `<tr>
         <td class="p-1.5 max-w-[280px]"><div class="font-semibold text-slate-800 truncate" title="${esc(r.name)}">${esc(r.name)}</div><div class="text-[10px] text-slate-500 truncate" title="${esc(r.campaignName)}">${esc(r.campaignName)}${r.source ? ` · from ${esc(r.source)}` : ''}</div></td>
         <td class="p-1.5">${esc(r.kind)}</td>
         <td class="p-1.5 text-center">${esc(r.account)}</td>
@@ -10979,7 +10999,7 @@ function renderPushResults() {
         <td class="p-1.5 text-right ${cptCls}">${r.cpt == null ? (r.spend ? 'no sale' : '—') : `₹${r.cpt}`}</td>
         <td class="p-1.5 text-center text-[10px] ${r.error ? 'text-rose-600' : 'text-slate-500'}" title="${esc(r.error || '')}">${esc(r.error ? 'error' : (r.status || '').replace(/_/g, ' ').toLowerCase())}</td>
       </tr>`;
-    }).join('')}</tbody></table>`;
+  }).join('')}</tbody></table>`;
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -11520,8 +11540,8 @@ function renderBestAdSetsModalList() {
                 <span class="px-1.5 py-0.5 rounded bg-slate-900 text-white text-[10px] font-bold">${esc(g.product)}</span>
                 <span class="font-bold text-slate-900">${esc(g.offer)} — ${esc(g.lang)}</span>
                 ${g.tierRank === 1
-                  ? `<span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-bold">Best ₹${g.bestCpt}</span>`
-                  : `<span class="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold">Rank 2 Sales · ₹${g.bestCpt}</span>`}
+        ? `<span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-bold">Best ₹${g.bestCpt}</span>`
+        : `<span class="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold">Rank 2 Sales · ₹${g.bestCpt}</span>`}
                 <span class="text-[11px] text-slate-500">${g.totalSales}s · ₹${Math.round(g.totalSpend)}</span>
               </div>
               <p class="text-[10px] text-slate-500 truncate mt-0.5">${esc(g.accountsList.join(', '))} · ${esc(g.statesList.slice(0, 4).join(', '))}${g.newestCreatedTime ? ` · Created ${esc(String(g.newestCreatedTime).slice(0, 10))}` : ''}</p>
@@ -11537,9 +11557,9 @@ function renderBestAdSetsModalList() {
         ${isExp ? `
           <div class="border-t border-slate-100 bg-slate-50 p-2 grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-56 overflow-y-auto thin-scroll">
             ${g.ads.slice(0, 50).map(a => {
-              const adChecked = pickedSet.has(String(a.uid));
-              const isBak = a._tier === 2;
-              return `
+          const adChecked = pickedSet.has(String(a.uid));
+          const isBak = a._tier === 2;
+          return `
                 <label class="rounded-lg border ${adChecked ? (isBak ? 'border-amber-300 bg-amber-50/30' : 'border-emerald-300 bg-white') : 'border-slate-200 bg-white/60'} p-2 flex items-center justify-between gap-2 cursor-pointer text-[11px]">
                   <span class="flex items-center gap-1.5 min-w-0">
                     <input type="checkbox" ${adChecked ? 'checked' : ''} onchange="toggleBestAdSetSingleAd('${safeKey}', '${esc(a.uid)}', this.checked)" class="rounded border-slate-300 shrink-0" />
@@ -11553,7 +11573,7 @@ function renderBestAdSetsModalList() {
                     <span class="text-[10px] text-slate-500">${a.sales}s · ₹${a.spend}</span>
                   </span>
                 </label>`;
-            }).join('')}
+        }).join('')}
           </div>` : ''}
       </div>`;
   }).join('');
@@ -11665,7 +11685,7 @@ async function onAslProductChange() {
       renderAslAdSets();
       seen.forEach(o => ensureLanguagesForOffer(prod, o, { forceRefresh: true }));
     }
-  } catch {}
+  } catch { }
 }
 
 function addAslAdSet(preset = {}) {
@@ -11803,18 +11823,18 @@ function renderAslAdSets() {
         <div class="grid grid-cols-12 gap-1.5 items-center">
           <select onchange="updateAslAdSetField(${idx}, 'offer', this.value)" class="col-span-4 rounded-lg border border-slate-300 bg-white px-2 py-1 font-medium">${offerOpts}</select>
           ${src === 'multi_lang'
-            ? `<select onchange="updateAslAdSetField(${idx}, 'multiLangMode', this.value)" class="col-span-3 rounded-lg border border-indigo-300 bg-white px-1.5 py-1 font-semibold text-indigo-800">
+        ? `<select onchange="updateAslAdSetField(${idx}, 'multiLangMode', this.value)" class="col-span-3 rounded-lg border border-indigo-300 bg-white px-1.5 py-1 font-semibold text-indigo-800">
                 <option value="auto" ${mlMode === 'auto' ? 'selected' : ''}>Match # → Order</option>
                 <option value="strict_num" ${mlMode === 'strict_num' ? 'selected' : ''}>Exact # Only</option>
               </select>`
-            : `<select onchange="updateAslAdSetField(${idx}, 'lang', this.value)" class="col-span-3 rounded-lg border border-slate-300 bg-white px-2 py-1 font-medium">${langOpts}</select>`}
+        : `<select onchange="updateAslAdSetField(${idx}, 'lang', this.value)" class="col-span-3 rounded-lg border border-slate-300 bg-white px-2 py-1 font-medium">${langOpts}</select>`}
           <div class="col-span-3 flex items-center gap-1">
             <input type="number" min="1" max="50" value="${as.adsCount}" onchange="updateAslAdSetField(${idx}, 'adsCount', Number(this.value))" title="Max Ads" class="w-full rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-center font-semibold" />
             <button type="button" onclick="setRowMaxAds('asl', ${idx})" class="px-1.5 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-[10px] font-bold shrink-0">Max</button>
           </div>
           ${src === 'top_ads'
-            ? `<input type="number" min="10" step="10" value="${as.maxCpt || 250}" onchange="updateAslAdSetField(${idx}, 'maxCpt', Number(this.value)); renderAslAdSets();" title="Max CPT ₹" class="col-span-2 rounded-lg border border-rose-300 bg-white px-1.5 py-1 text-center font-semibold text-rose-700" />`
-            : `<input ${hasAdNums ? 'disabled' : ''} type="number" min="1" value="${as.driveStartNum}" onchange="updateAslAdSetField(${idx}, 'driveStartNum', Number(this.value))" title="${hasAdNums ? 'Overridden by Ad #s below' : 'Start file #'}" class="col-span-2 rounded-lg border border-slate-300 ${hasAdNums ? 'opacity-50 bg-slate-100' : 'bg-white'} px-1.5 py-1 text-center font-semibold" />`}
+        ? `<input type="number" min="10" step="10" value="${as.maxCpt || 250}" onchange="updateAslAdSetField(${idx}, 'maxCpt', Number(this.value)); renderAslAdSets();" title="Max CPT ₹" class="col-span-2 rounded-lg border border-rose-300 bg-white px-1.5 py-1 text-center font-semibold text-rose-700" />`
+        : `<input ${hasAdNums ? 'disabled' : ''} type="number" min="1" value="${as.driveStartNum}" onchange="updateAslAdSetField(${idx}, 'driveStartNum', Number(this.value))" title="${hasAdNums ? 'Overridden by Ad #s below' : 'Start file #'}" class="col-span-2 rounded-lg border border-slate-300 ${hasAdNums ? 'opacity-50 bg-slate-100' : 'bg-white'} px-1.5 py-1 text-center font-semibold" />`}
         </div>
         ${(src === 'drive' || src === 'multi_lang') ? `
         <div class="flex items-center gap-1.5">
@@ -12122,7 +12142,7 @@ async function initTopAdsDefaults() {
         // Keep date inputs on current 7d window through today so clicking Refresh scans live data up to today
         populateTopAdsFilters();
       }
-    } catch {}
+    } catch { }
   }
   renderTopAdsCurrentLever();
 }
@@ -12505,8 +12525,8 @@ function renderTopAdsLeverAdset(filtered) {
       </div>
       <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
         ${shownAds.map(a => {
-          const isPaused = String(a.effectiveStatus || '').toUpperCase() !== 'ACTIVE';
-          return `
+      const isPaused = String(a.effectiveStatus || '').toUpperCase() !== 'ACTIVE';
+      return `
           <label class="rounded-xl border ${isPaused ? 'border-amber-200 bg-amber-50/50' : 'border-slate-200 bg-slate-50'} p-2 flex items-center justify-between gap-2 cursor-pointer">
             <span class="flex items-center gap-1.5 min-w-0">
               <input type="checkbox" ${STATE.topAdsSelectedUids.has(a.uid) ? 'checked' : ''} onchange="onTopAdUidToggle('${esc(a.uid)}', this.checked)" class="top-adset-chk rounded border-slate-300 shrink-0" data-uid="${esc(a.uid)}" />
@@ -12517,7 +12537,7 @@ function renderTopAdsLeverAdset(filtered) {
               <span class="font-bold text-emerald-700">₹${a.cpt} · ${a.sales}s</span>
             </span>
           </label>`;
-        }).join('')}
+    }).join('')}
       </div>
     </div>`;
   }).join('');
@@ -12855,8 +12875,8 @@ function renderTopAdsLeverGlobal(filtered) {
       </div>
       <div class="divide-y divide-slate-100 text-xs">
         ${shownAds.map(a => {
-          const isPaused = String(a.effectiveStatus || '').toUpperCase() !== 'ACTIVE';
-          return `
+      const isPaused = String(a.effectiveStatus || '').toUpperCase() !== 'ACTIVE';
+      return `
           <label class="px-4 py-2 flex items-center justify-between gap-2 hover:bg-slate-50 cursor-pointer">
             <div class="flex items-center gap-2.5 min-w-0">
               <input type="checkbox" ${STATE.topAdsSelectedUids.has(a.uid) ? 'checked' : ''} onchange="onTopAdUidToggle('${esc(a.uid)}', this.checked)" class="top-global-chk rounded border-slate-300" data-uid="${esc(a.uid)}" />
@@ -12871,7 +12891,7 @@ function renderTopAdsLeverGlobal(filtered) {
               <span class="text-slate-500">${a.sales}s · ₹${a.spend}</span>
             </div>
           </label>`;
-        }).join('')}
+    }).join('')}
       </div>
     </div>`;
   }).join('');
@@ -13267,20 +13287,20 @@ function renderTopAdSetsPerSet() {
   el.innerHTML = `<table class="w-full text-[11px]">
     <thead class="bg-slate-50 text-slate-500 uppercase text-[10px]"><tr><th class="p-1.5 text-left">Ad set</th><th class="p-1.5 text-left">Ads that will go</th><th class="p-1.5">Budget ₹</th><th class="p-1.5 text-sky-800">Cost Cap ₹</th><th class="p-1.5 text-violet-800">ROAS x</th><th class="p-1.5">Ads</th></tr></thead>
     <tbody class="divide-y divide-slate-100">${ctx.sourceAdSets.map(s => {
-      const own = (ctx.perSet && ctx.perSet[s.adsetId]) || {};
-      const eff = topAdSetsEffective(s);
-      const { winners, fillers } = topAdSetOrderedAds(s);
-      const n = eff.adsCount;
-      let plan;
-      if (!n) plan = `<span class="text-slate-600">All ${winners.length} winner(s)</span>`;
-      else {
-        const w = Math.min(n, winners.length);
-        const f = Math.min(n - w, fillers.length);
-        const short = n - w - f;
-        plan = `<span class="text-emerald-700 font-semibold">${w} best</span>${f ? ` + <span class="text-amber-700 font-semibold">${f} backup by sales</span>` : ''}${short > 0 ? ` + <span class="text-sky-700 font-semibold">${short} from Drive (first ads)</span>` : ''}`;
-      }
-      const inp = (field, val, ph, w, step = 'any', cls = 'border-slate-300') => `<input type="number" min="0" step="${step}" value="${esc(val || '')}" placeholder="${esc(ph)}" onchange="setTopAdSetPerSet('${esc(s.adsetId)}', '${field}', this.value)" class="${w} rounded border ${cls} px-1.5 py-0.5 text-center">`;
-      return `<tr>
+    const own = (ctx.perSet && ctx.perSet[s.adsetId]) || {};
+    const eff = topAdSetsEffective(s);
+    const { winners, fillers } = topAdSetOrderedAds(s);
+    const n = eff.adsCount;
+    let plan;
+    if (!n) plan = `<span class="text-slate-600">All ${winners.length} winner(s)</span>`;
+    else {
+      const w = Math.min(n, winners.length);
+      const f = Math.min(n - w, fillers.length);
+      const short = n - w - f;
+      plan = `<span class="text-emerald-700 font-semibold">${w} best</span>${f ? ` + <span class="text-amber-700 font-semibold">${f} backup by sales</span>` : ''}${short > 0 ? ` + <span class="text-sky-700 font-semibold">${short} from Drive (first ads)</span>` : ''}`;
+    }
+    const inp = (field, val, ph, w, step = 'any', cls = 'border-slate-300') => `<input type="number" min="0" step="${step}" value="${esc(val || '')}" placeholder="${esc(ph)}" onchange="setTopAdSetPerSet('${esc(s.adsetId)}', '${field}', this.value)" class="${w} rounded border ${cls} px-1.5 py-0.5 text-center">`;
+    return `<tr>
         <td class="p-1.5 max-w-[220px]"><div class="font-semibold text-slate-800 truncate" title="${esc(s.adsetName)}">${esc(s.adsetName)}</div><div class="text-[10px] text-slate-500">${esc(s.account)} · ${esc(s.state || '')} · best ₹${esc(s.bestCpt)}</div></td>
         <td class="p-1.5">${plan}</td>
         <td class="p-1.5 text-center">${inp('budgetRs', own.budgetRs, allBudget || 'Inherit', 'w-20', '50')}</td>
@@ -13288,7 +13308,7 @@ function renderTopAdSetsPerSet() {
         <td class="p-1.5 text-center">${inp('roas', own.roas, allRoas || 'Inherit', 'w-16', '0.05', 'border-violet-300')}</td>
         <td class="p-1.5 text-center">${inp('adsCount', own.adsCount, allAds || 'All', 'w-14', '1')}</td>
       </tr>`;
-    }).join('')}</tbody></table>`;
+  }).join('')}</tbody></table>`;
 }
 
 async function confirmTopAdSetsDeployExecution() {
@@ -14622,15 +14642,15 @@ function renderBgAdSetsEditor() {
         <div class="grid grid-cols-12 gap-1.5 items-center">
           <select onchange="updateBgAdSetField(${idx}, 'offer', this.value)" class="col-span-5 rounded-lg border border-slate-300 bg-white px-2 py-1 font-medium">${offerOpts}</select>
           ${src === 'multi_lang'
-            ? `<select onchange="updateBgAdSetField(${idx}, 'multiLangMode', this.value)" class="col-span-3 rounded-lg border border-indigo-300 bg-white px-1.5 py-1 font-semibold text-indigo-800">
+        ? `<select onchange="updateBgAdSetField(${idx}, 'multiLangMode', this.value)" class="col-span-3 rounded-lg border border-indigo-300 bg-white px-1.5 py-1 font-semibold text-indigo-800">
                 <option value="auto" ${as.multiLangMode !== 'strict_num' ? 'selected' : ''}>Match #</option>
                 <option value="strict_num" ${as.multiLangMode === 'strict_num' ? 'selected' : ''}>Exact #</option>
               </select>`
-            : `<select onchange="updateBgAdSetField(${idx}, 'lang', this.value)" class="col-span-3 rounded-lg border border-slate-300 bg-white px-2 py-1 font-medium">${langOpts}</select>`}
+        : `<select onchange="updateBgAdSetField(${idx}, 'lang', this.value)" class="col-span-3 rounded-lg border border-slate-300 bg-white px-2 py-1 font-medium">${langOpts}</select>`}
           <input type="number" min="1" max="50" value="${as.adsCount || 6}" onchange="updateBgAdSetField(${idx}, 'adsCount', Number(this.value))" title="Ads count" class="col-span-2 rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-center font-semibold" />
           ${src === 'top_ads'
-            ? `<input type="number" min="10" step="10" value="${as.maxCpt || 250}" onchange="updateBgAdSetField(${idx}, 'maxCpt', Number(this.value))" title="Max CPT ₹" class="col-span-2 rounded-lg border border-rose-300 bg-white px-1.5 py-1 text-center font-semibold text-rose-700" />`
-            : `<input type="number" min="1" value="${as.driveStartNum || 1}" onchange="updateBgAdSetField(${idx}, 'driveStartNum', Number(this.value))" title="Start file #" class="col-span-2 rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-center font-semibold" />`}
+        ? `<input type="number" min="10" step="10" value="${as.maxCpt || 250}" onchange="updateBgAdSetField(${idx}, 'maxCpt', Number(this.value))" title="Max CPT ₹" class="col-span-2 rounded-lg border border-rose-300 bg-white px-1.5 py-1 text-center font-semibold text-rose-700" />`
+        : `<input type="number" min="1" value="${as.driveStartNum || 1}" onchange="updateBgAdSetField(${idx}, 'driveStartNum', Number(this.value))" title="Start file #" class="col-span-2 rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-center font-semibold" />`}
         </div>
       </div>`;
   }).join('');
@@ -14960,7 +14980,7 @@ function startQuickLaunchVoice() {
   };
   rec.onerror = ev => showToast(`Mic error: ${ev.error || 'cancelled'}`, 'warn');
   rec.onend = () => { if (micBtn) micBtn.textContent = '🎤 Say'; };
-  try { rec.start(); } catch {}
+  try { rec.start(); } catch { }
 }
 
 function matchBaseGroupFromText(rawText) {
@@ -15575,8 +15595,8 @@ function renderQueueListModalBody() {
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
               ${(q.accounts || []).map(r => {
-                const pct = r.total ? Math.round((100 * r.done) / r.total) : 0;
-                return `<div class="rounded-lg bg-white border border-slate-200 px-2.5 py-1.5 space-y-1">
+      const pct = r.total ? Math.round((100 * r.done) / r.total) : 0;
+      return `<div class="rounded-lg bg-white border border-slate-200 px-2.5 py-1.5 space-y-1">
                   <div class="flex items-center justify-between text-[11px]">
                     <span class="font-bold">${esc(r.name)} · ${esc(r.state)}</span>
                     <span class="text-slate-600">${r.done}/${r.total} (API ${r.apiPct ?? (acctSnaps[r.name]?.effectivePct ?? 0)}%)</span>
@@ -15584,7 +15604,7 @@ function renderQueueListModalBody() {
                   ${r.note ? `<p class="text-[10px] text-slate-500 truncate">${esc(r.note)}</p>` : ''}
                   <div class="h-1.5 rounded bg-slate-100 overflow-hidden"><div class="h-1.5 ${r.state === 'parked' ? 'bg-amber-400' : 'bg-emerald-500'}" style="width:${pct}%"></div></div>
                 </div>`;
-              }).join('')}
+    }).join('')}
             </div>
           </div>`).join('')}
       </div>`);
