@@ -2453,6 +2453,23 @@
                 <span>Min Age d</span>
                 <input id="trimAdsetsMinAgeDays" type="number" value="0" min="0" max="14" step="0.5" class="w-12 rounded border border-amber-300 bg-white px-1 py-0.5 text-center font-bold" />
               </label>
+              <label class="inline-flex items-center gap-1 font-semibold text-indigo-900 bg-indigo-50/60 border border-indigo-200 rounded-lg px-2 py-1" title="Choose which ad sets to pause when trimming">
+                <span>Pause Rule</span>
+                <select id="trimAdsetsPauseMode" class="rounded border border-indigo-300 bg-white px-1.5 py-0.5 text-xs font-bold">
+                  <option value="excess_worst">Trim Excess → Keep Best</option>
+                  <option value="non_performing_only">Non-Performing Only (0 Sales / Weak CPT)</option>
+                  <option value="all_new">All New Ad Sets (≤ New Age d)</option>
+                  <option value="new_non_performing">New Non-Performing Only</option>
+                </select>
+              </label>
+              <label class="inline-flex items-center gap-1 font-semibold text-emerald-900 bg-emerald-50/70 border border-emerald-200 rounded-lg px-2 py-1" title="Ad sets created within this many days count as New (1 = Today + Yesterday, 0.5 = Today)">
+                <span>New ≤ d</span>
+                <input id="trimAdsetsNewMaxAgeDays" type="number" value="1" min="0.25" max="14" step="0.25" class="w-12 rounded border border-emerald-300 bg-white px-1 py-0.5 text-center font-bold" />
+              </label>
+              <label class="inline-flex items-center gap-1 font-semibold text-slate-600 cursor-pointer" title="Include campaigns ≤ Max Ad Sets when pausing All New or Non-Performing">
+                <input type="checkbox" id="trimAdsetsIncludeUnderCap" class="rounded border-slate-300" />
+                <span>Incl ≤ Max Camps</span>
+              </label>
               <label class="inline-flex items-center gap-1 font-semibold text-slate-600" title="Target CPT ₹ for ranking performers">
                 <span>Ref CPT ₹</span>
                 <input id="trimAdsetsRefCpt" type="number" value="250" min="50" step="10" class="w-14 rounded-lg border border-slate-300 px-1.5 py-1 text-center font-bold" />
@@ -2481,12 +2498,18 @@
                 <option value="ALL">All Campaigns</option>
               </select>
               <select id="trimAdsetsRoleFilter" onchange="renderTrimAdsetsCleanupTable()" class="rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 font-semibold">
-                <option value="ALL">All Ad Sets in Over-Cap Camps</option>
+                <option value="ALL">All Ad Sets</option>
                 <option value="PAUSE">Suggested Pause Only</option>
                 <option value="KEEP">Kept Winners Only</option>
+                <option value="NEW">New Ad Sets Only (≤ New d)</option>
+                <option value="NON_PERF">Non-Performing Only</option>
+                <option value="NEW_NON_PERF">New + Non-Performing</option>
                 <option value="PROTECTED">Protected (&lt; Min Age)</option>
               </select>
               <button type="button" onclick="selectTrimAdsetsRows('PAUSE')" class="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 font-semibold hover:bg-rose-100">Select Suggested Pause</button>
+              <button type="button" onclick="selectTrimAdsetsRows('ALL_NEW')" class="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold hover:bg-emerald-100">Select All New</button>
+              <button type="button" onclick="selectTrimAdsetsRows('NON_PERF')" class="px-2.5 py-1.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 font-semibold hover:bg-amber-100">Select Non-Performing</button>
+              <button type="button" onclick="selectTrimAdsetsRows('NEW_NON_PERF')" class="px-2.5 py-1.5 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 font-semibold hover:bg-indigo-100">Select New Non-Perf</button>
               <button type="button" onclick="selectTrimAdsetsRows('NONE')" class="px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-600 font-semibold hover:bg-slate-200">Clear</button>
             </div>
             <div id="trimAdsetsSummaryPill" class="px-3 py-1 rounded-full bg-slate-100 font-semibold text-slate-600">Not scanned yet</div>

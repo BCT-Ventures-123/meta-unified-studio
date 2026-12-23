@@ -7396,20 +7396,24 @@ async function scanAdSetsTrimmerCleanup(dryRun = false) {
   const rawMinAge = parseFloat(document.getElementById('trimAdsetsMinAgeDays')?.value);
   const minAgeDays = (Number.isFinite(rawMinAge) && rawMinAge >= 0) ? rawMinAge : 0;
   const refCpt = Math.max(50, parseFloat(document.getElementById('trimAdsetsRefCpt')?.value || '250') || 250);
+  const pauseMode = document.getElementById('trimAdsetsPauseMode')?.value || 'excess_worst';
+  const rawNewMax = parseFloat(document.getElementById('trimAdsetsNewMaxAgeDays')?.value);
+  const newMaxAgeDays = (Number.isFinite(rawNewMax) && rawNewMax >= 0.25) ? rawNewMax : 1;
+  const includeUnderCap = !!document.getElementById('trimAdsetsIncludeUnderCap')?.checked;
   const dryEl = document.getElementById('trimAdsetsDryBanner');
   if (dryEl) dryEl.classList.add('hidden');
 
-  await withBusyAction('trim_adsets_scan', dryRun ? 'Dry Run: Scanning Over-Cap Campaigns...' : 'Scanning Over-Cap Campaigns...', `Checking active campaigns > ${maxAdsets} ad sets (${perfDays === 1 ? 'Today' : `${perfDays}d`} perf) across ${acct}...`, dryRun ? 'btnDryTrimAdsets' : 'btnScanTrimAdsets', async () => {
+  await withBusyAction('trim_adsets_scan', dryRun ? 'Dry Run: Scanning Campaigns & Ad Sets...' : 'Scanning Campaigns & Ad Sets...', `Checking ad sets (${perfDays === 1 ? 'Today' : `${perfDays}d`} perf, mode: ${pauseMode}) across ${acct}...`, dryRun ? 'btnDryTrimAdsets' : 'btnScanTrimAdsets', async () => {
     try {
       const res = await api('/api/tools/adsets-trimmer/scan', {
         method: 'POST',
-        body: JSON.stringify({ accounts: acctList, campaigns: ['ALL'], maxAdsets, perfDays, noSpendDays, noSpendMaxRs, minAgeDays, refCpt, dryRun })
+        body: JSON.stringify({ accounts: acctList, campaigns: ['ALL'], maxAdsets, perfDays, noSpendDays, noSpendMaxRs, minAgeDays, refCpt, pauseMode, newMaxAgeDays, includeUnderCap, dryRun })
       });
       STATE.trimAdsetsCleanupRows = (res.rows || []).map(r => ({ ...r, resultMsg: '' }));
       STATE.trimAdsetsCleanupSummary = res.summary || null;
       STATE.trimAdsetsByAccount = res.byAccount || {};
       STATE.trimAdsetsAcctFocus = 'ALL';
-      const campOptsSrc = (res.campaignsList || []).filter(c => c.overCap || (STATE.trimAdsetsCleanupRows || []).some(r => r.campaignId === c.campaignId));
+      const campOptsSrc = (res.campaignsList || []).filter(c => c.overCap || includeUnderCap || (STATE.trimAdsetsCleanupRows || []).some(r => r.campaignId === c.campaignId));
       populateCampFilterFromRows('trimAdsetsCampFilter', campOptsSrc.length ? campOptsSrc : (res.campaignsList || []), { idKey: 'campaignId', nameKey: 'campaignName' });
       if (!campList.includes('ALL') && window.CampMulti) CampMulti.set('trimAdsetsCampFilter', campList, true);
       renderTrimAdsetsAccountStrip();
@@ -7417,10 +7421,10 @@ async function scanAdSetsTrimmerCleanup(dryRun = false) {
       if ((res.rateLimitedAccounts || []).length) showRateLimitPopup(res.rateLimitedAccounts, 'trim_adsets_cleanup');
       const s = res.summary || {};
       if (dryRun && dryEl) {
-        dryEl.innerHTML = `🧪 <strong>Dry Run Preview (saved to Tools Log — nothing changed on Meta):</strong> Scanned <strong>${s.totalCampaignsScanned || 0}</strong> active campaigns → <strong>${s.overCapCampaigns || 0}</strong> over Max ${s.maxAdsets} ad sets → would pause <strong>${s.pauseCount || 0}</strong> ad set(s), keep <strong>${s.keepCount || 0}</strong>, protect <strong>${s.protectedCount || 0}</strong>.`;
+        dryEl.innerHTML = `🧪 <strong>Dry Run Preview (saved to Tools Log — nothing changed on Meta):</strong> Scanned <strong>${s.totalCampaignsScanned || 0}</strong> active campaigns (${s.overCapCampaigns || 0} over Max ${s.maxAdsets}) → would pause <strong>${s.pauseCount || 0}</strong> ad set(s), keep <strong>${s.keepCount || 0}</strong> (New: ${s.newCount || 0}, Non-Perf: ${s.nonPerfCount || 0}).`;
         dryEl.classList.remove('hidden');
       }
-      showToast(`Found ${s.overCapCampaigns || 0} campaign(s) above ${maxAdsets} ad sets (${s.pauseCount || 0} ad set(s) suggested to pause).`, 'success');
+      showToast(`Scanned ${s.totalCampaignsScanned || 0} campaign(s) (${s.pauseCount || 0} ad set(s) suggested to pause · ${s.newCount || 0} New · ${s.nonPerfCount || 0} Non-Perf).`, 'success');
     } catch (e) { showErrorBanner(e.message); }
   });
 }
@@ -7459,7 +7463,10 @@ function getFilteredTrimAdsetsRows() {
   const q = document.getElementById('trimAdsetsSearch')?.value || '';
   return (STATE.trimAdsetsCleanupRows || []).filter(r => {
     if (focusAcct !== 'ALL' && r.account !== focusAcct) return false;
-    if (roleFilter !== 'ALL' && r.role !== roleFilter) return false;
+    if (roleFilter === 'NEW') { if (!r.isNew) return false; }
+    else if (roleFilter === 'NON_PERF') { if (!r.isNonPerforming) return false; }
+    else if (roleFilter === 'NEW_NON_PERF') { if (!r.isNew || !r.isNonPerforming) return false; }
+    else if (roleFilter !== 'ALL' && r.role !== roleFilter) return false;
     if (window.CampMulti && r.campaignId && !CampMulti.has('trimAdsetsCampFilter', r.campaignId)) return false;
     if (q && !matchesMultiSearch(q, [r.account, r.state, r.campaignName, r.adsetName, r.adsetId, r.campaignId])) return false;
     return true;
@@ -7508,7 +7515,10 @@ function renderTrimAdsetsCleanupTable() {
         <span class="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 text-[10px] font-bold">${r.activeInCamp} active → Max ${r.maxAdsets}</span>
       </td>
       <td class="p-3 max-w-[240px]">
-        <p class="font-semibold text-slate-900 truncate" title="${esc(r.adsetName)}">${esc(r.adsetName)}</p>
+        <div class="flex items-center gap-1.5">
+          <p class="font-semibold text-slate-900 truncate" title="${esc(r.adsetName)}">${esc(r.adsetName)}</p>
+          ${r.isNew ? '<span class="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 text-[9px] font-bold shrink-0">NEW</span>' : ''}
+        </div>
         <p class="text-[10px] font-mono text-slate-400">${esc(r.adsetId)} · ₹${r.dailyBudgetRs || 0}/day · <strong class="text-slate-600">${r.ageDays}d old</strong></p>
       </td>
       <td class="p-3 whitespace-nowrap text-slate-700">
@@ -7542,14 +7552,18 @@ function toggleTrimAdsetsAllVisible(checked) {
 
 function selectTrimAdsetsRows(mode) {
   const focusAcct = STATE.trimAdsetsAcctFocus || 'ALL';
+  const rawNewMax = parseFloat(document.getElementById('trimAdsetsNewMaxAgeDays')?.value);
+  const newMax = (Number.isFinite(rawNewMax) && rawNewMax >= 0.25) ? rawNewMax : 1;
   (STATE.trimAdsetsCleanupRows || []).forEach(r => {
-    if (r.role === 'PAUSED_DONE') r.selected = false;
-    else if (mode === 'NONE') r.selected = false;
-    else if (mode === 'PAUSE') {
-      if (focusAcct !== 'ALL' && r.account !== focusAcct) return;
-      if (window.CampMulti && r.campaignId && !CampMulti.has('trimAdsetsCampFilter', r.campaignId)) return;
-      r.selected = (r.role === 'PAUSE');
-    }
+    if (r.role === 'PAUSED_DONE') { r.selected = false; return; }
+    if (mode === 'NONE') { r.selected = false; return; }
+    if (focusAcct !== 'ALL' && r.account !== focusAcct) return;
+    if (window.CampMulti && r.campaignId && !CampMulti.has('trimAdsetsCampFilter', r.campaignId)) return;
+    const isNewRow = !!r.isNew || Number(r.ageDays || 0) <= newMax;
+    if (mode === 'PAUSE') r.selected = (r.role === 'PAUSE');
+    else if (mode === 'ALL_NEW') r.selected = isNewRow;
+    else if (mode === 'NON_PERF') r.selected = !!r.isNonPerforming;
+    else if (mode === 'NEW_NON_PERF') r.selected = isNewRow && !!r.isNonPerforming;
   });
   renderTrimAdsetsCleanupTable();
 }
@@ -13796,20 +13810,24 @@ async function scanAdSetsTrimmerCleanup(dryRun = false) {
   const rawMinAge = parseFloat(document.getElementById('trimAdsetsMinAgeDays')?.value);
   const minAgeDays = (Number.isFinite(rawMinAge) && rawMinAge >= 0) ? rawMinAge : 0;
   const refCpt = Math.max(50, parseFloat(document.getElementById('trimAdsetsRefCpt')?.value || '250') || 250);
+  const pauseMode = document.getElementById('trimAdsetsPauseMode')?.value || 'excess_worst';
+  const rawNewMax = parseFloat(document.getElementById('trimAdsetsNewMaxAgeDays')?.value);
+  const newMaxAgeDays = (Number.isFinite(rawNewMax) && rawNewMax >= 0.25) ? rawNewMax : 1;
+  const includeUnderCap = !!document.getElementById('trimAdsetsIncludeUnderCap')?.checked;
   const dryEl = document.getElementById('trimAdsetsDryBanner');
   if (dryEl) dryEl.classList.add('hidden');
 
-  await withBusyAction('trim_adsets_scan', dryRun ? 'Dry Run: Scanning Over-Cap Campaigns...' : 'Scanning Over-Cap Campaigns...', `Checking active campaigns > ${maxAdsets} ad sets (${perfDays === 1 ? 'Today' : `${perfDays}d`} perf) across ${acct}...`, dryRun ? 'btnDryTrimAdsets' : 'btnScanTrimAdsets', async () => {
+  await withBusyAction('trim_adsets_scan', dryRun ? 'Dry Run: Scanning Campaigns & Ad Sets...' : 'Scanning Campaigns & Ad Sets...', `Checking ad sets (${perfDays === 1 ? 'Today' : `${perfDays}d`} perf, mode: ${pauseMode}) across ${acct}...`, dryRun ? 'btnDryTrimAdsets' : 'btnScanTrimAdsets', async () => {
     try {
       const res = await api('/api/tools/adsets-trimmer/scan', {
         method: 'POST',
-        body: JSON.stringify({ accounts: acctList, campaigns: ['ALL'], maxAdsets, perfDays, noSpendDays, noSpendMaxRs, minAgeDays, refCpt, dryRun })
+        body: JSON.stringify({ accounts: acctList, campaigns: ['ALL'], maxAdsets, perfDays, noSpendDays, noSpendMaxRs, minAgeDays, refCpt, pauseMode, newMaxAgeDays, includeUnderCap, dryRun })
       });
       STATE.trimAdsetsCleanupRows = (res.rows || []).map(r => ({ ...r, resultMsg: '' }));
       STATE.trimAdsetsCleanupSummary = res.summary || null;
       STATE.trimAdsetsByAccount = res.byAccount || {};
       STATE.trimAdsetsAcctFocus = 'ALL';
-      const campOptsSrc = (res.campaignsList || []).filter(c => c.overCap || (STATE.trimAdsetsCleanupRows || []).some(r => r.campaignId === c.campaignId));
+      const campOptsSrc = (res.campaignsList || []).filter(c => c.overCap || includeUnderCap || (STATE.trimAdsetsCleanupRows || []).some(r => r.campaignId === c.campaignId));
       populateCampFilterFromRows('trimAdsetsCampFilter', campOptsSrc.length ? campOptsSrc : (res.campaignsList || []), { idKey: 'campaignId', nameKey: 'campaignName' });
       if (!campList.includes('ALL') && window.CampMulti) CampMulti.set('trimAdsetsCampFilter', campList, true);
       renderTrimAdsetsAccountStrip();
@@ -13817,10 +13835,10 @@ async function scanAdSetsTrimmerCleanup(dryRun = false) {
       if ((res.rateLimitedAccounts || []).length) showRateLimitPopup(res.rateLimitedAccounts, 'trim_adsets_cleanup');
       const s = res.summary || {};
       if (dryRun && dryEl) {
-        dryEl.innerHTML = `🧪 <strong>Dry Run Preview (saved to Tools Log — nothing changed on Meta):</strong> Scanned <strong>${s.totalCampaignsScanned || 0}</strong> active campaigns → <strong>${s.overCapCampaigns || 0}</strong> over Max ${s.maxAdsets} ad sets → would pause <strong>${s.pauseCount || 0}</strong> ad set(s), keep <strong>${s.keepCount || 0}</strong>, protect <strong>${s.protectedCount || 0}</strong>.`;
+        dryEl.innerHTML = `🧪 <strong>Dry Run Preview (saved to Tools Log — nothing changed on Meta):</strong> Scanned <strong>${s.totalCampaignsScanned || 0}</strong> active campaigns (${s.overCapCampaigns || 0} over Max ${s.maxAdsets}) → would pause <strong>${s.pauseCount || 0}</strong> ad set(s), keep <strong>${s.keepCount || 0}</strong> (New: ${s.newCount || 0}, Non-Perf: ${s.nonPerfCount || 0}).`;
         dryEl.classList.remove('hidden');
       }
-      showToast(`Found ${s.overCapCampaigns || 0} campaign(s) above ${maxAdsets} ad sets (${s.pauseCount || 0} ad set(s) suggested to pause).`, 'success');
+      showToast(`Scanned ${s.totalCampaignsScanned || 0} campaign(s) (${s.pauseCount || 0} ad set(s) suggested to pause · ${s.newCount || 0} New · ${s.nonPerfCount || 0} Non-Perf).`, 'success');
     } catch (e) { showErrorBanner(e.message); }
   });
 }
@@ -13859,7 +13877,10 @@ function getFilteredTrimAdsetsRows() {
   const q = document.getElementById('trimAdsetsSearch')?.value || '';
   return (STATE.trimAdsetsCleanupRows || []).filter(r => {
     if (focusAcct !== 'ALL' && r.account !== focusAcct) return false;
-    if (roleFilter !== 'ALL' && r.role !== roleFilter) return false;
+    if (roleFilter === 'NEW') { if (!r.isNew) return false; }
+    else if (roleFilter === 'NON_PERF') { if (!r.isNonPerforming) return false; }
+    else if (roleFilter === 'NEW_NON_PERF') { if (!r.isNew || !r.isNonPerforming) return false; }
+    else if (roleFilter !== 'ALL' && r.role !== roleFilter) return false;
     if (window.CampMulti && r.campaignId && !CampMulti.has('trimAdsetsCampFilter', r.campaignId)) return false;
     if (q && !matchesMultiSearch(q, [r.account, r.state, r.campaignName, r.adsetName, r.adsetId, r.campaignId])) return false;
     return true;
@@ -13908,7 +13929,10 @@ function renderTrimAdsetsCleanupTable() {
         <span class="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 text-[10px] font-bold">${r.activeInCamp} active → Max ${r.maxAdsets}</span>
       </td>
       <td class="p-3 max-w-[240px]">
-        <p class="font-semibold text-slate-900 truncate" title="${esc(r.adsetName)}">${esc(r.adsetName)}</p>
+        <div class="flex items-center gap-1.5">
+          <p class="font-semibold text-slate-900 truncate" title="${esc(r.adsetName)}">${esc(r.adsetName)}</p>
+          ${r.isNew ? '<span class="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 text-[9px] font-bold shrink-0">NEW</span>' : ''}
+        </div>
         <p class="text-[10px] font-mono text-slate-400">${esc(r.adsetId)} · ₹${r.dailyBudgetRs || 0}/day · <strong class="text-slate-600">${r.ageDays}d old</strong></p>
       </td>
       <td class="p-3 whitespace-nowrap text-slate-700">
@@ -13942,14 +13966,18 @@ function toggleTrimAdsetsAllVisible(checked) {
 
 function selectTrimAdsetsRows(mode) {
   const focusAcct = STATE.trimAdsetsAcctFocus || 'ALL';
+  const rawNewMax = parseFloat(document.getElementById('trimAdsetsNewMaxAgeDays')?.value);
+  const newMax = (Number.isFinite(rawNewMax) && rawNewMax >= 0.25) ? rawNewMax : 1;
   (STATE.trimAdsetsCleanupRows || []).forEach(r => {
-    if (r.role === 'PAUSED_DONE') r.selected = false;
-    else if (mode === 'NONE') r.selected = false;
-    else if (mode === 'PAUSE') {
-      if (focusAcct !== 'ALL' && r.account !== focusAcct) return;
-      if (window.CampMulti && r.campaignId && !CampMulti.has('trimAdsetsCampFilter', r.campaignId)) return;
-      r.selected = (r.role === 'PAUSE');
-    }
+    if (r.role === 'PAUSED_DONE') { r.selected = false; return; }
+    if (mode === 'NONE') { r.selected = false; return; }
+    if (focusAcct !== 'ALL' && r.account !== focusAcct) return;
+    if (window.CampMulti && r.campaignId && !CampMulti.has('trimAdsetsCampFilter', r.campaignId)) return;
+    const isNewRow = !!r.isNew || Number(r.ageDays || 0) <= newMax;
+    if (mode === 'PAUSE') r.selected = (r.role === 'PAUSE');
+    else if (mode === 'ALL_NEW') r.selected = isNewRow;
+    else if (mode === 'NON_PERF') r.selected = !!r.isNonPerforming;
+    else if (mode === 'NEW_NON_PERF') r.selected = isNewRow && !!r.isNonPerforming;
   });
   renderTrimAdsetsCleanupTable();
 }

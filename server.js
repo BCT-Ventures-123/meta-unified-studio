@@ -3847,7 +3847,10 @@ const server = http.createServer(async (req, res) => {
         minAgeDays: body.minAgeDays,
         noSpendDays: body.noSpendDays,
         noSpendMaxRs: body.noSpendMaxRs,
-        refCpt: body.refCpt
+        refCpt: body.refCpt,
+        pauseMode: body.pauseMode,
+        newMaxAgeDays: body.newMaxAgeDays,
+        includeUnderCap: !!body.includeUnderCap
       });
       if (body.dryRun) {
         const toPause = (data.rows || []).filter(r => r.role === 'PAUSE');
