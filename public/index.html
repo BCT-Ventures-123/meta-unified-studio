@@ -2642,6 +2642,42 @@
 
           <div id="ageSummaryWrap" class="space-y-3"></div>
 
+          <!-- PER-ACCOUNT SAME-WINDOW AGE COHORT CARDS (DAY 0..DAY 4+ ACROSS RECENT DAYS) -->
+          <div id="ageCohortSection" class="border border-slate-200 rounded-xl overflow-hidden bg-white">
+            <div class="bg-slate-50 px-3 py-2.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div>
+                <div class="font-bold text-slate-900 flex flex-wrap items-center gap-2">
+                  <span>📊 Same-Window Age Comparison (Per Account)</span>
+                  <span id="ageCohortWindowBadge" class="px-2 py-0.5 rounded-full bg-[#1E3A6D] text-white text-[10px] font-bold">12:00 AM – Now IST</span>
+                </div>
+                <div class="text-[11px] text-slate-500">Day 0 / Day 1 / Day 2 / Day 3 / Day 4+ / TOTAL side-by-side across days using exact time up to now.</div>
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <select id="ageCohortDays" onchange="scanAgeCohort(true)" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold">
+                  <option value="3">Last 3 Days</option>
+                  <option value="4">Last 4 Days</option>
+                  <option value="5">Last 5 Days</option>
+                  <option value="7">Last 7 Days</option>
+                </select>
+                <select id="ageCohortWindow" onchange="scanAgeCohort(true)" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold">
+                  <option value="now">Same Window (12 AM – Now)</option>
+                  <option value="full">Full Day (24h)</option>
+                </select>
+                <select id="ageCohortEntity" onchange="scanAgeCohort(true)" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold">
+                  <option value="campaign">By Campaign Age</option>
+                  <option value="adset">By Ad Set Age</option>
+                </select>
+                <select id="ageCohortMetric" onchange="renderAgeCohortCards()" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold">
+                  <option value="meta">Show: Meta Sales + Spend/CPT</option>
+                  <option value="shopify">Show: Shopify Units + Spend/CPT</option>
+                </select>
+              </div>
+            </div>
+            <div id="ageCohortWrap" class="p-3 bg-slate-50/40">
+              <div class="p-5 text-center text-xs text-slate-400 border border-dashed border-slate-200 rounded-xl bg-white">Click <strong>🔍 Scan Live Meta Ages</strong> above to load per-account Day 0 – Day 4+ tables.</div>
+            </div>
+          </div>
+
           <div class="flex flex-wrap items-center justify-between gap-2 text-xs pt-1">
             <div class="flex flex-wrap items-center gap-1.5" id="ageBucketFilterBar">
               <button type="button" onclick="setAgeBucketFilter('ALL')" data-age="ALL" class="age-filter-btn px-2.5 py-1 rounded-lg border font-bold bg-slate-900 text-white">All Ages</button>

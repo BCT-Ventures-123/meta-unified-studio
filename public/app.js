@@ -294,6 +294,10 @@ function applyUserPrefs(prefs = {}) {
     const aip = document.getElementById('ageIncludePausedChk');
     if (aip && p.ageIncludePaused !== undefined) aip.checked = !!p.ageIncludePaused;
     setElVal('ageAcctFilter', p.ageAcctFilter);
+    setElVal('ageCohortDays', p.ageCohortDays);
+    setElVal('ageCohortWindow', p.ageCohortWindow);
+    setElVal('ageCohortEntity', p.ageCohortEntity);
+    setElVal('ageCohortMetric', p.ageCohortMetric);
   } finally {
     _prefsHydrating = false;
   }
@@ -322,7 +326,11 @@ document.addEventListener('change', e => {
     anaStateFilter: () => ({ anaStateFilter: el.value }),
     ageDatePreset: () => ({ ageDatePreset: el.value }),
     ageIncludePausedChk: () => ({ ageIncludePaused: !!el.checked }),
-    ageAcctFilter: () => ({ ageAcctFilter: el.value })
+    ageAcctFilter: () => ({ ageAcctFilter: el.value }),
+    ageCohortDays: () => ({ ageCohortDays: el.value }),
+    ageCohortWindow: () => ({ ageCohortWindow: el.value }),
+    ageCohortEntity: () => ({ ageCohortEntity: el.value }),
+    ageCohortMetric: () => ({ ageCohortMetric: el.value })
   };
   if (map[el.id]) saveUserPrefs(map[el.id]());
 });
@@ -1366,12 +1374,23 @@ async function scanAgeBreakdown(refresh = true) {
   if (sumEl && !STATE.ageBreakdown) {
     sumEl.innerHTML = '<div class="p-4 text-center text-xs text-slate-500">Scanning Campaigns, Ad Sets, Ads &amp; Spend/Sales/CPT from Meta...</div>';
   }
-  await withBusyAction('scan_age_breakdown', 'Scanning Ages, Spend, Sales & CPT...', 'Fetching live Meta Campaigns, Ad Sets, Ads + Spend, Sales & CPT...', 'btnScanAge', async () => {
+  await withBusyAction('scan_age_breakdown', 'Scanning Ages, Spend, Sales & CPT...', 'Fetching live Meta Campaigns, Ad Sets, Ads + Same-Window Multi-Day Cohort...', 'btnScanAge', async () => {
     try {
       const qs = new URLSearchParams({ accounts: 'ALL', includePaused: includePaused ? '1' : '0', refresh: refresh ? '1' : '0', datePreset });
-      const data = await api(`/api/counters/age-breakdown?${qs.toString()}`);
+      const cohortQs = new URLSearchParams({
+        accounts: 'ALL',
+        days: document.getElementById('ageCohortDays')?.value || '3',
+        windowMode: document.getElementById('ageCohortWindow')?.value || 'now',
+        entity: document.getElementById('ageCohortEntity')?.value || 'campaign',
+        refresh: refresh ? '1' : '0'
+      });
+      const [data, cohortData] = await Promise.all([
+        api(`/api/counters/age-breakdown?${qs.toString()}`),
+        api(`/api/counters/age-cohort?${cohortQs.toString()}`).catch(() => null)
+      ]);
       if (data && data.ok) {
         STATE.ageBreakdown = data;
+        if (cohortData && cohortData.ok) STATE.ageCohort = cohortData;
         if (acctSel) {
           const cur = acctSel.value || accounts;
           const opts = ['<option value="ALL">All Accounts</option>', ...(data.accounts || []).map(a => `<option value="${esc(a)}">${esc(a)}</option>`)].join('');
@@ -1379,8 +1398,10 @@ async function scanAgeBreakdown(refresh = true) {
           acctSel.value = (data.accounts || []).includes(cur) || cur === 'ALL' ? cur : 'ALL';
         }
         renderAgeBreakdownView();
-        if (data.errors && data.errors.length) {
-          showToast(`Age scan done with ${data.errors.length} account error(s): ${data.errors[0]}`, 'warn');
+        renderAgeCohortCards();
+        const errs = [...(data.errors || []), ...((cohortData && cohortData.errors) || [])];
+        if (errs.length) {
+          showToast(`Age scan done with ${errs.length} account note(s): ${errs[0]}`, 'warn');
         }
       }
     } catch (e) {
@@ -1389,6 +1410,27 @@ async function scanAgeBreakdown(refresh = true) {
       STATE.ageLoading = false;
     }
   });
+}
+
+async function scanAgeCohort(refresh = true) {
+  const wrap = document.getElementById('ageCohortWrap');
+  if (wrap) wrap.innerHTML = '<div class="p-6 text-center text-xs text-slate-500">Loading same-window multi-day cohort tables...</div>';
+  try {
+    const cohortQs = new URLSearchParams({
+      accounts: 'ALL',
+      days: document.getElementById('ageCohortDays')?.value || '3',
+      windowMode: document.getElementById('ageCohortWindow')?.value || 'now',
+      entity: document.getElementById('ageCohortEntity')?.value || 'campaign',
+      refresh: refresh ? '1' : '0'
+    });
+    const cohortData = await api(`/api/counters/age-cohort?${cohortQs.toString()}`);
+    if (cohortData && cohortData.ok) {
+      STATE.ageCohort = cohortData;
+      renderAgeCohortCards();
+    }
+  } catch (e) {
+    showErrorBanner(e.message);
+  }
 }
 
 function fmtAgeRs(val) {
@@ -1413,6 +1455,7 @@ function agePresetLabelText(preset) {
 
 function onAgeFilterChange() {
   renderAgeBreakdownView();
+  renderAgeCohortCards();
 }
 
 function setAgeBucketFilter(bucketKey) {
@@ -1478,68 +1521,106 @@ function renderAgeBreakdownView() {
       </div>`;
   };
 
-  const acctRows = Object.entries(data.byAccount || {});
-  const matrixCellHtml = (val, bucket) => {
-    const cm = val.metrics?.campaigns?.[bucket] || { count: val.campaigns?.[bucket] || 0, spend: 0, sales: 0, cpt: null };
-    const am = val.metrics?.adsets?.[bucket] || { count: val.adsets?.[bucket] || 0, spend: 0, sales: 0, cpt: null };
-    const adm = val.metrics?.ads?.[bucket] || { count: val.ads?.[bucket] || 0, spend: 0, sales: 0, cpt: null };
-    return `
-      <div class="leading-tight">
-        <div>${cm.count}C / <strong>${am.count}</strong>AS / ${adm.count}Ad</div>
-        <div class="text-[10px] text-slate-600">${fmtAgeRs(am.spend)} · <strong>${fmtAgeSales(am.sales)}</strong>S · ${am.cpt != null ? fmtAgeRs(am.cpt) : '—'}</div>
-      </div>`;
-  };
-  const matrixHtml = acctRows.length > 1 ? `
-    <div class="border border-slate-200 rounded-xl overflow-hidden">
-      <div class="bg-slate-50 px-3 py-2 border-b border-slate-200 text-xs font-bold text-slate-700 flex items-center justify-between">
-        <span>Per-Account Age Matrix (Count + Spend · Sales · CPT — ${esc(presetLabel)})</span>
-        <span class="text-[10px] text-slate-500 font-normal">Click any account row to filter below</span>
-      </div>
-      <div class="overflow-x-auto">
-        <table class="w-full text-left text-[11px]">
-          <thead class="bg-slate-50 text-slate-600 border-b border-slate-200">
-            <tr>
-              <th class="p-2 font-bold">Account</th>
-              <th class="p-2 font-bold text-right">C / AS / Ads</th>
-              <th class="p-2 font-bold text-right">Total Spend · Sales · CPT</th>
-              <th class="p-2 font-bold text-right text-emerald-700">Today (0d)</th>
-              <th class="p-2 font-bold text-right text-blue-700">1 Day</th>
-              <th class="p-2 font-bold text-right text-indigo-700">2 Days</th>
-              <th class="p-2 font-bold text-right text-amber-700">3 Days</th>
-              <th class="p-2 font-bold text-right text-orange-700">4 Days</th>
-              <th class="p-2 font-bold text-right text-rose-700">5+ Days</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-slate-100">
-            ${acctRows.map(([name, val]) => {
-              const totAm = val.metrics?.campaigns?.total || { spend: 0, sales: 0, cpt: null };
-              return `
-              <tr class="hover:bg-slate-50 cursor-pointer ${acctFilter === name ? 'bg-indigo-50/70' : ''}" onclick="document.getElementById('ageAcctFilter').value='${esc(name)}';saveUserPrefs({ageAcctFilter:'${esc(name)}'});onAgeFilterChange();">
-                <td class="p-2 font-bold text-slate-900">${esc(name)}</td>
-                <td class="p-2 text-right font-bold">${val.campaigns?.total || 0} / ${val.adsets?.total || 0} / ${val.ads?.total || 0}</td>
-                <td class="p-2 text-right font-semibold">${fmtAgeRs(totAm.spend)} · <span class="text-emerald-700 font-bold">${fmtAgeSales(totAm.sales)}</span> · <span class="text-indigo-700 font-bold">${totAm.cpt != null ? fmtAgeRs(totAm.cpt) : '—'}</span></td>
-                <td class="p-2 text-right">${matrixCellHtml(val, 'd0')}</td>
-                <td class="p-2 text-right">${matrixCellHtml(val, 'd1')}</td>
-                <td class="p-2 text-right">${matrixCellHtml(val, 'd2')}</td>
-                <td class="p-2 text-right">${matrixCellHtml(val, 'd3')}</td>
-                <td class="p-2 text-right">${matrixCellHtml(val, 'd4')}</td>
-                <td class="p-2 text-right">${matrixCellHtml(val, 'd5p')}</td>
-              </tr>`;
-            }).join('')}
-          </tbody>
-        </table>
-      </div>
-    </div>` : '';
-
   sumEl.innerHTML = `
     <div class="space-y-3">
       ${renderMetricBucketRow(`Campaigns by Age (${acctFilter === 'ALL' ? 'All Accounts' : acctFilter})`, scopeAcct.campaigns || {}, metricsRoot.campaigns || {})}
       ${renderMetricBucketRow(`Ad Sets by Age (${acctFilter === 'ALL' ? 'All Accounts' : acctFilter})`, scopeAcct.adsets || {}, metricsRoot.adsets || {})}
       ${renderMetricBucketRow(`Ads by Age — Today Ads (0d) & Aged Ads (${acctFilter === 'ALL' ? 'All Accounts' : acctFilter})`, scopeAcct.ads || {}, metricsRoot.ads || {}, true)}
-    </div>
-    ${matrixHtml}`;
+    </div>`;
 
+  renderAgeCohortCards();
   renderAgeCampaignsList();
+}
+
+function fmtCohortShortDate(ymd) {
+  try {
+    const dt = new Date(`${ymd}T12:00:00+05:30`);
+    return new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short' }).format(dt);
+  } catch {
+    return ymd;
+  }
+}
+
+function renderAgeCohortCards() {
+  const data = STATE.ageCohort;
+  const wrap = document.getElementById('ageCohortWrap');
+  const winBadge = document.getElementById('ageCohortWindowBadge');
+  if (!wrap) return;
+  if (!data || !data.dates) return;
+
+  if (winBadge) winBadge.textContent = data.windowLabel || '12:00 AM – Now IST';
+  const metricSel = document.getElementById('ageCohortMetric')?.value || 'meta';
+  const useShopify = metricSel === 'shopify' && !!data.shopifyConfigured;
+  const acctFilter = document.getElementById('ageAcctFilter')?.value || 'ALL';
+  const entityWord = data.entity === 'adset' ? 'ad set age' : 'campaign age';
+
+  const rowDefs = [
+    { key: 'd0', label: 'Day 0', cls: '' },
+    { key: 'd1', label: 'Day 1', cls: '' },
+    { key: 'd2', label: 'Day 2', cls: '' },
+    { key: 'd3', label: 'Day 3', cls: '' },
+    { key: 'd4p', label: 'Day 4+', cls: '' },
+    { key: 'total', label: 'TOTAL', cls: 'bg-slate-100 font-extrabold' }
+  ];
+
+  const renderCard = (title, grid, acctKey = '') => {
+    const selectedBorder = (acctKey && acctFilter === acctKey) ? 'ring-2 ring-[#1877F2]' : '';
+    const clickAttr = acctKey
+      ? `onclick="document.getElementById('ageAcctFilter').value='${esc(acctKey)}';saveUserPrefs({ageAcctFilter:'${esc(acctKey)}'});onAgeFilterChange();" class="border border-slate-200 rounded-xl overflow-hidden bg-white shadow-sm cursor-pointer hover:border-[#1877F2] transition ${selectedBorder}"`
+      : `class="border border-slate-300 rounded-xl overflow-hidden bg-white shadow-sm"`;
+    return `
+      <div ${clickAttr}>
+        <div class="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+          <div class="text-xs font-extrabold text-slate-900">${esc(title)}</div>
+          <span class="text-[10px] font-semibold text-slate-500">${esc(data.windowLabel || '')}</span>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-[11px] border-collapse">
+            <thead>
+              <tr class="bg-[#1E3A6D] text-white">
+                <th class="px-2.5 py-1.5 text-left font-bold border-r border-white/15">Age group</th>
+                ${data.dates.map(d => `<th class="px-2.5 py-1.5 text-right font-bold border-r border-white/15 last:border-r-0">${esc(fmtCohortShortDate(d))}${d === data.today ? ' <span class="text-[9px] font-normal opacity-80">(Today)</span>' : ''}</th>`).join('')}
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-200">
+              ${rowDefs.map(rd => `
+                <tr class="${rd.cls || 'hover:bg-slate-50/70'}">
+                  <td class="px-2.5 py-1.5 font-semibold text-slate-800 border-r border-slate-200 whitespace-nowrap">${esc(rd.label)}</td>
+                  ${data.dates.map(d => {
+                    const cell = (grid && grid[d] && grid[d][rd.key]) || { spend: 0, sales: 0, cpt: null, shopifyUnits: 0, shopifyCpt: null };
+                    const primaryVal = useShopify ? cell.shopifyUnits : cell.sales;
+                    const primaryCpt = useShopify ? cell.shopifyCpt : cell.cpt;
+                    const altBadge = (data.shopifyConfigured && !useShopify && cell.shopifyUnits > 0)
+                      ? ` · <span class="text-teal-700 font-semibold">${fmtAgeSales(cell.shopifyUnits)}u</span>`
+                      : ((data.shopifyConfigured && useShopify && cell.sales > 0)
+                        ? ` · <span class="text-indigo-700 font-semibold">${fmtAgeSales(cell.sales)}s</span>`
+                        : '');
+                    return `
+                      <td class="px-2.5 py-1.5 text-right border-r border-slate-100 last:border-r-0 align-top">
+                        <div class="text-xs font-extrabold text-slate-900">${fmtAgeSales(primaryVal)}</div>
+                        <div class="text-[10px] font-normal text-slate-500 whitespace-nowrap">${fmtAgeRs(cell.spend)} · ${primaryCpt != null ? fmtAgeRs(primaryCpt) : '—'}${altBadge}</div>
+                      </td>`;
+                  }).join('')}
+                </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>`;
+  };
+
+  const cards = [];
+  if (acctFilter === 'ALL') {
+    cards.push(renderCard(`ALL ACCOUNTS — ${useShopify ? 'units' : 'sales'} by ${entityWord}`, data.allAccounts, ''));
+    for (const acctName of (data.accounts || [])) {
+      if (data.byAccount && data.byAccount[acctName]) {
+        cards.push(renderCard(`${acctName} — ${useShopify ? 'units' : 'sales'} by ${entityWord}`, data.byAccount[acctName], acctName));
+      }
+    }
+  } else if (data.byAccount && data.byAccount[acctFilter]) {
+    cards.push(renderCard(`${acctFilter} — ${useShopify ? 'units' : 'sales'} by ${entityWord}`, data.byAccount[acctFilter], acctFilter));
+  }
+
+  wrap.innerHTML = `<div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">${cards.join('')}</div>`;
 }
 
 function renderAgeCampaignsList() {
