@@ -16375,3 +16375,167 @@ async function commitSheetLaunch(mode = 'queue') {
     }
   });
 }
+
+// ══════════════════════════════════════════════════════════════════════════════
+// GLOBAL DASHBOARD CLICK & CHANGE AUDIT TRACKER (BATСHED BEACON TO /api/audit/log)
+// ══════════════════════════════════════════════════════════════════════════════
+(function initDashboardAuditTracker() {
+  const AUDIT_ENDPOINT = '/api/audit/log';
+  const SENSITIVE_FIELD_RE = /pass|pin|secret|token|smtp/i;
+  const beforeCache = new WeakMap();
+  const queue = [];
+  let flushTimer = null;
+
+  function safeText(s, max = 90) {
+    const clean = String(s || '').replace(/\s+/g, ' ').trim();
+    return clean.length > max ? `${clean.slice(0, max - 3)}...` : clean;
+  }
+
+  function isSensitiveInput(el) {
+    if (!el) return false;
+    if ((el.type || '').toLowerCase() === 'password') return true;
+    const key = `${el.id || ''} ${el.name || ''} ${el.placeholder || ''}`;
+    return SENSITIVE_FIELD_RE.test(key);
+  }
+
+  function readElementValue(el) {
+    if (!el) return '';
+    if (isSensitiveInput(el)) return '[REDACTED]';
+    const tag = (el.tagName || '').toUpperCase();
+    const type = (el.type || '').toLowerCase();
+    if (type === 'checkbox' || type === 'radio') return el.checked ? 'checked' : 'unchecked';
+    if (tag === 'SELECT' && el.selectedOptions && el.selectedOptions.length) {
+      const labels = Array.from(el.selectedOptions).map(o => safeText(o.textContent || o.value, 50));
+      return safeText(labels.join(', '), 160);
+    }
+    return safeText(el.value, 160);
+  }
+
+  function labelForElement(el) {
+    if (!el) return '';
+    const tag = (el.tagName || '').toLowerCase();
+    const idPart = el.id ? `#${el.id}` : '';
+    const explicit = el.getAttribute('aria-label') || el.getAttribute('title') || '';
+    if (explicit) return safeText(`${explicit}${idPart ? ` (${idPart})` : ''}`, 140);
+    if (tag === 'input' || tag === 'select' || tag === 'textarea') {
+      const lbl = el.closest('label')?.textContent || '';
+      const nm = lbl ? safeText(lbl, 60) : (el.placeholder ? safeText(el.placeholder, 50) : (el.id || el.name || tag));
+      return safeText(`${tag.toUpperCase()}: ${nm}${idPart ? ` (${idPart})` : ''}`, 140);
+    }
+    const txt = safeText(el.innerText || el.textContent || '', 80);
+    return safeText(`${txt || tag}${idPart ? ` (${idPart})` : ''}`, 140);
+  }
+
+  function rowContextForElement(el) {
+    if (!el || !el.closest) return '';
+    const tr = el.closest('tr');
+    if (tr) {
+      const cells = Array.from(tr.querySelectorAll('td')).slice(0, 3).map(td => safeText(td.innerText, 45)).filter(Boolean);
+      if (cells.length) return safeText(cells.join(' · '), 140);
+    }
+    const modal = el.closest('[id^="modal"]');
+    if (modal && modal.id) return modal.id;
+    return '';
+  }
+
+  function enqueue(ev) {
+    if (typeof STATE === 'undefined' || !STATE.user) return;
+    queue.push({
+      tsMs: Date.now(),
+      tabMode: (typeof STATE !== 'undefined' && STATE.activeMode) || '',
+      pathRoute: window.location.pathname + window.location.hash,
+      ...ev
+    });
+    if (queue.length >= 15) flush(false);
+    else if (!flushTimer) flushTimer = setTimeout(() => flush(false), 2500);
+  }
+
+  function flush(useBeacon = false) {
+    if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+    if (!queue.length) return;
+    const batch = queue.splice(0, 50);
+    const body = JSON.stringify({ events: batch });
+    try {
+      if (useBeacon && navigator.sendBeacon) {
+        navigator.sendBeacon(AUDIT_ENDPOINT, new Blob([body], { type: 'application/json' }));
+        return;
+      }
+      fetch(AUDIT_ENDPOINT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+        keepalive: true
+      }).catch(() => {});
+    } catch {}
+  }
+
+  document.addEventListener('focusin', (e) => {
+    const el = e.target;
+    if (!el || !el.tagName) return;
+    if (/^(INPUT|SELECT|TEXTAREA)$/i.test(el.tagName)) {
+      beforeCache.set(el, readElementValue(el));
+    }
+  }, true);
+
+  document.addEventListener('change', (e) => {
+    const el = e.target;
+    if (!el || !el.tagName) return;
+    const afterVal = readElementValue(el);
+    const beforeVal = beforeCache.has(el) ? beforeCache.get(el) : '';
+    beforeCache.set(el, afterVal);
+    enqueue({
+      source: 'UI Change',
+      eventType: 'ui_change',
+      elementOrAction: labelForElement(el),
+      targetOrAccount: rowContextForElement(el),
+      beforeVal,
+      afterVal,
+      status: 'OK'
+    });
+  }, true);
+
+  document.addEventListener('click', (e) => {
+    const target = e.target && e.target.closest
+      ? e.target.closest('button, a, [role="button"], [onclick], summary, input[type="checkbox"], input[type="radio"]')
+      : null;
+    if (!target) return;
+    if (target.tagName === 'INPUT') return; // handled by change listener cleanly
+    const extra = target.getAttribute('onclick') || target.getAttribute('href') || '';
+    enqueue({
+      source: 'UI Click',
+      eventType: 'ui_click',
+      elementOrAction: labelForElement(target),
+      targetOrAccount: rowContextForElement(target),
+      afterVal: target.getAttribute('href') ? safeText(target.getAttribute('href'), 100) : '',
+      status: 'OK',
+      details: extra ? safeText(extra, 140) : ''
+    });
+  }, true);
+
+  window.addEventListener('pagehide', () => flush(true));
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flush(true);
+  });
+
+  window.addEventListener('DOMContentLoaded', () => {
+    if (typeof window.switchMode === 'function' && !window.switchMode._auditWrapped) {
+      const origSwitchMode = window.switchMode;
+      window.switchMode = function wrappedSwitchMode(mode, ...rest) {
+        const prev = (typeof STATE !== 'undefined' && STATE.activeMode) || '';
+        const res = origSwitchMode.apply(this, [mode, ...rest]);
+        if (mode && mode !== prev) {
+          enqueue({
+            source: 'Tab Switch',
+            eventType: 'tab_view',
+            elementOrAction: `Switch Tab -> ${mode}`,
+            beforeVal: prev,
+            afterVal: String(mode),
+            status: 'OK'
+          });
+        }
+        return res;
+      };
+      window.switchMode._auditWrapped = true;
+    }
+  });
+})();

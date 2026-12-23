@@ -3,6 +3,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { URL } = require('url');
 const { execFile } = require('child_process');
 
@@ -190,6 +191,17 @@ const {
   sendTestAdminEmail
 } = require('./lib/mailer');
 const {
+  loadAuditConfig,
+  saveAuditConfig,
+  getAuditConfigPublic,
+  recordAuditEvent,
+  summarizeApiMutation,
+  exportEventsSince,
+  skipEventsUntil,
+  queryRecentAuditEvents,
+  buildAuditCsvAll
+} = require('./lib/audit_clicks');
+const {
   fetchPanelCampaigns,
   fetchPanelAccountDetails,
   fetchPanelAdSets,
@@ -266,8 +278,9 @@ const PORT = process.env.PORT || 3000;
 const HOST = process.env.HOST || undefined;
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
-// Initialize default users file on startup
+// Initialize default users & audit store on startup
 loadUsersStore();
+loadAuditConfig();
 
 // Global SSE broadcast state
 const sseClients = new Set();
@@ -342,7 +355,9 @@ function readJsonBody(req, maxBytes = 60 * 1024 * 1024) {
     req.on('end', () => {
       try {
         const raw = Buffer.concat(chunks).toString('utf8');
-        resolve(raw ? JSON.parse(raw) : {});
+        const parsed = raw ? JSON.parse(raw) : {};
+        req._auditBody = parsed;
+        resolve(parsed);
       } catch {
         reject(new Error('Invalid JSON body'));
       }
@@ -1690,10 +1705,62 @@ const server = http.createServer(async (req, res) => {
   try {
     const reqUrl = new URL(req.url, `http://localhost:${PORT}`);
     const pathname = reqUrl.pathname;
+    const reqStartedAt = Date.now();
+    const reqIp = String(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || (req.socket && req.socket.remoteAddress) || '').split(',')[0].trim();
+
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && !pathname.startsWith('/api/audit/')) {
+      res.on('finish', () => {
+        try {
+          const sess = req._auditSession || getSessionFromRequest(req);
+          if (!sess || !sess.authenticated) {
+            if (!['/api/auth/login', '/api/auth/logout', '/api/auth/request-access', '/api/auth/access/complete-invite'].includes(pathname)) return;
+          }
+          summarizeApiMutation({
+            method: req.method,
+            pathname,
+            body: req._auditBody,
+            session: sess,
+            statusCode: res.statusCode,
+            durationMs: Date.now() - reqStartedAt,
+            ip: reqIp
+          });
+        } catch {}
+      });
+    }
 
     // ── GCP HEALTH CHECK ──
     if (req.method === 'GET' && pathname === '/api/health') {
       return sendJson(res, 200, { ok: true, status: 'healthy', tz: process.env.TZ || 'Asia/Kolkata' });
+    }
+
+    // ── DASHBOARD AUDIT EXPORT / SKIP (Apps Script Sheet Sync, matches Worker /export + /skip) ──
+    const isValidAuditExportKey = () => {
+      const cfg = loadAuditConfig();
+      const supplied = String(reqUrl.searchParams.get('key') || req.headers['x-audit-key'] || '').trim();
+      if (!cfg.exportSecret || !supplied) return false;
+      const a = Buffer.from(supplied, 'utf8');
+      const b = Buffer.from(cfg.exportSecret, 'utf8');
+      return a.length === b.length && crypto.timingSafeEqual(a, b);
+    };
+
+    if (req.method === 'GET' && pathname === '/api/audit/export') {
+      if (!isValidAuditExportKey()) return sendJson(res, 401, { ok: false, error: 'Unauthorized export key' });
+      const cursor = reqUrl.searchParams.get('cursor') || '0';
+      const limit = reqUrl.searchParams.get('limit') || '100';
+      const cfg = getAuditConfigPublic();
+      return sendJson(res, 200, {
+        ok: true,
+        sheetId: cfg.sheetId,
+        sheetUrl: cfg.sheetUrl,
+        tabName: cfg.tabName,
+        ...exportEventsSince({ cursor, limit })
+      });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/audit/skip') {
+      if (!isValidAuditExportKey()) return sendJson(res, 401, { ok: false, error: 'Unauthorized export key' });
+      const since = reqUrl.searchParams.get('since') || '';
+      return sendJson(res, 200, { ok: true, ...skipEventsUntil({ since }) });
     }
 
     // ── AUTHENTICATION ROUTES (PUBLIC) ──
@@ -1731,6 +1798,7 @@ const server = http.createServer(async (req, res) => {
       if (!user) {
         return sendJson(res, 401, { ok: false, error: 'Invalid email/username or password.' });
       }
+      req._auditSession = { ...user, authenticated: true };
       const cookie = issueSessionCookie(req, user);
       return sendJson(res, 200, { ok: true, user: { ...user, authenticated: true, adminUnlocked: user.role === 'admin' } }, { 'Set-Cookie': cookie });
     }
@@ -1869,6 +1937,70 @@ const server = http.createServer(async (req, res) => {
     const session = getSessionFromRequest(req);
     if (!session.authenticated) {
       return sendJson(res, 401, { ok: false, error: 'Authentication required. Please sign in.' });
+    }
+    req._auditSession = session;
+
+    // ── DASHBOARD CLICK & CHANGE AUDIT ROUTES ──
+    if (req.method === 'POST' && pathname === '/api/audit/log') {
+      const body = await readJsonBody(req).catch(() => ({}));
+      const list = Array.isArray(body.events) ? body.events : (body && body.eventType ? [body] : []);
+      let recorded = 0;
+      for (const ev of list.slice(0, 60)) {
+        if (!ev || typeof ev !== 'object') continue;
+        recordAuditEvent({
+          source: ev.source || 'UI Click',
+          eventType: ev.eventType || 'ui_click',
+          user: session.displayName || session.username,
+          username: session.username,
+          role: session.role,
+          tabMode: ev.tabMode || '',
+          elementOrAction: ev.elementOrAction || ev.label || '',
+          targetOrAccount: ev.targetOrAccount || '',
+          beforeVal: ev.beforeVal || '',
+          afterVal: ev.afterVal || '',
+          status: ev.status || 'OK',
+          pathRoute: ev.pathRoute || '/',
+          details: ev.details || '',
+          ip: reqIp,
+          tsMs: ev.tsMs
+        });
+        recorded++;
+      }
+      return sendJson(res, 200, { ok: true, recorded });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/audit/events') {
+      const limit = reqUrl.searchParams.get('limit') || '200';
+      const eventType = reqUrl.searchParams.get('eventType') || '';
+      const user = reqUrl.searchParams.get('user') || '';
+      const search = reqUrl.searchParams.get('search') || '';
+      return sendJson(res, 200, {
+        ok: true,
+        config: getAuditConfigPublic(),
+        ...queryRecentAuditEvents({ limit, eventType, user, search })
+      });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/audit/csv') {
+      const limit = reqUrl.searchParams.get('limit') || '5000';
+      const csv = buildAuditCsvAll(limit);
+      res.writeHead(200, {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': `attachment; filename="dashboard-clicks-${new Date().toISOString().slice(0, 10)}.csv"`,
+        'Cache-Control': 'no-cache'
+      });
+      return res.end(csv);
+    }
+
+    if (req.method === 'GET' && pathname === '/api/audit/config') {
+      if (!session.adminUnlocked) return sendJson(res, 403, { ok: false, error: 'Admin access required.' });
+      return sendJson(res, 200, { ok: true, config: getAuditConfigPublic() });
+    }
+
+    if (req.method === 'PUT' && pathname === '/api/audit/config') {
+      if (!session.adminUnlocked) return sendJson(res, 403, { ok: false, error: 'Admin access required.' });
+      const body = await readJsonBody(req);
+      return sendJson(res, 200, { ok: true, config: saveAuditConfig(body) });
     }
 
     const requireAdmin = () => {
