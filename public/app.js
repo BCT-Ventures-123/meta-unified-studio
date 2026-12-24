@@ -8760,6 +8760,7 @@ function getFilteredAnalyzerRows({ ignoreCategory = false } = {}) {
       if (metric === 'created') return parseMetaDateMs(r.createdTime) || (dir === 'asc' ? Number.MAX_SAFE_INTEGER : -1);
       if (metric === 'spend') return Number(r.totalSpend || 0);
       if (metric === 'sales') return Number(r.totalSales || 0);
+      if (metric === 'shopify') return Number(r.shopifyUnits || 0);
       if (metric === 'cpt') return r.overallCpt > 0 ? Number(r.overallCpt) : (dir === 'asc' ? Number.MAX_SAFE_INTEGER : -1);
       return 0;
     };
@@ -8771,10 +8772,10 @@ function getFilteredAnalyzerRows({ ignoreCategory = false } = {}) {
 function toggleAnalyzerSort(metric) {
   const cur = STATE.analyzerSort || '';
   STATE.analyzerSort = cur === `${metric}_desc` ? `${metric}_asc` : (cur === `${metric}_asc` ? '' : `${metric}_desc`);
-  ['created', 'spend', 'cpt', 'sales'].forEach(m => {
+  ['created', 'spend', 'cpt', 'sales', 'shopify'].forEach(m => {
     const btn = document.getElementById(`anaSortBtn-${m}`);
     if (!btn) return;
-    const label = m === 'created' ? 'Created' : (m === 'cpt' ? 'CPT' : (m === 'spend' ? 'Spend' : 'Sales'));
+    const label = m === 'created' ? 'Created' : (m === 'cpt' ? 'CPT' : (m === 'spend' ? 'Spend' : (m === 'shopify' ? 'Shop' : 'Sales')));
     const on = STATE.analyzerSort && STATE.analyzerSort.startsWith(`${m}_`);
     const descTxt = m === 'created' ? '↓ Newest' : '↓ High→Low';
     const ascTxt = m === 'created' ? '↑ Oldest' : '↑ Low→High';
@@ -8901,7 +8902,7 @@ function renderAnalyzerTable() {
   }
   updateAnaBulkUi(rows);
   if (!rows.length) {
-    body.innerHTML = '<tr><td colspan="11" class="p-8 text-center text-slate-400">No ad sets match current filter/search.</td></tr>';
+    body.innerHTML = '<tr><td colspan="12" class="p-8 text-center text-slate-400">No ad sets match current filter/search.</td></tr>';
     return;
   }
   body.innerHTML = rows.map(r => {
@@ -8941,7 +8942,14 @@ function renderAnalyzerTable() {
         <td class="p-3 whitespace-nowrap text-[11px]" data-sort="${parseMetaDateMs(r.createdTime)}">${formatPanelCreatedDateHtml(r.createdTime)}</td>
         <td class="p-3">${r.ageDays}d</td>
         <td class="p-3 whitespace-nowrap font-medium">₹${r.totalSpend} · ${r.totalSales}s · ${r.overallCpt ? '₹' + r.overallCpt : '—'}</td>
-        <td class="p-3 max-w-[240px] text-[11px] text-slate-600">${esc(r.daywise)}</td>
+        <td class="p-3 whitespace-nowrap text-[11px]">${r.shopifyUnits == null
+          ? '<span class="text-slate-300">—</span>'
+          : `<div class="font-bold ${r.shopifyUnits > 0 ? 'text-teal-700' : 'text-slate-400'}">${r.shopifyUnits}u (${r.shopifyOrders || 0} ord)</div>
+             <div class="text-[10px] ${r.shopifyCpt ? 'text-slate-600' : 'text-slate-400'}">${r.shopifyCpt ? `CPT ₹${r.shopifyCpt} · ` : ''}Rev ₹${Number(r.shopifyRevenue || 0).toLocaleString()}${r.shopifyRoas ? ` · ${r.shopifyRoas}x` : ''}</div>`}</td>
+        <td class="p-3 max-w-[240px] text-[11px] text-slate-600">
+          <div>${esc(r.daywise)}</div>
+          ${r.shopifyDaywise ? `<div class="mt-0.5 text-[10px] font-semibold text-teal-700">Shopify: ${esc(r.shopifyDaywise)}</div>` : ''}
+        </td>
         <td class="p-3">
           <div class="flex flex-wrap items-center gap-1">
             <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${badgeCls}">${esc(r.suggest)}</span>

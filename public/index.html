@@ -907,10 +907,10 @@
                   </label>
                   <label class="flex items-center gap-2 p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200 cursor-pointer font-semibold text-emerald-950">
                     <input type="checkbox" id="aslInheritBudgetBid" onchange="toggleAslInheritBudgetBid()" class="rounded border-emerald-300" />
-                    <span>Copy Budget &amp; Bid from each Campaign's existing Ad Set only</span>
+                    <span>Copy Mode Budget &amp; Bid across each Campaign's Ad Sets (most repeating value)</span>
                   </label>
                   <div id="aslInheritBudgetBidNote" class="hidden rounded-xl bg-emerald-50 border border-emerald-200 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-900">
-                    Each selected campaign will automatically use its own existing Ad Set's Budget &amp; Bid / ROAS.
+                    Each selected campaign will automatically use the most common (mode) Budget &amp; Bid / ROAS across all its ad sets.
                   </div>
                   <div id="aslCustomTargetRow" class="hidden grid grid-cols-2 gap-2">
                     <div>
@@ -1445,6 +1445,7 @@
                 <button type="button" id="anaSortBtn-spend" onclick="toggleAnalyzerSort('spend')" title="Sort Analyzer by Spend: High → Low / Low → High" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-indigo-50 transition">Spend ⇅</button>
                 <button type="button" id="anaSortBtn-cpt" onclick="toggleAnalyzerSort('cpt')" title="Sort Analyzer by CPT: High → Low / Low → High" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-indigo-50 transition">CPT ⇅</button>
                 <button type="button" id="anaSortBtn-sales" onclick="toggleAnalyzerSort('sales')" title="Sort Analyzer by Sales: High → Low / Low → High" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-indigo-50 transition">Sales ⇅</button>
+                <button type="button" id="anaSortBtn-shopify" onclick="toggleAnalyzerSort('shopify')" title="Sort Analyzer by Shopify Units: High → Low / Low → High" class="rounded-lg border border-teal-300 bg-teal-50 px-2 py-1 text-[11px] font-semibold text-teal-800 hover:bg-teal-100 transition">Shop ⇅</button>
               </div>
               <button onclick="openPushResults()" class="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-semibold hover:bg-indigo-100" title="How the ad sets made by Relaunch, New Root, Top Ads and Top Ad Sets are doing">📈 Push Results</button>
               <button onclick="setAnalyzerAllSuggested()" class="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 font-semibold hover:bg-emerald-100">Use All Suggestions</button>
@@ -1482,6 +1483,7 @@
                   <th class="p-3 whitespace-nowrap">Created</th>
                   <th class="p-3">Age</th>
                   <th class="p-3">Spend / Sales / CPT</th>
+                  <th class="p-3">Shopify Orders</th>
                   <th class="p-3">Day-Wise Breakdown</th>
                   <th class="p-3">Suggestion</th>
                   <th class="p-3">Action (Your Choice)</th>
@@ -1490,7 +1492,7 @@
                 </tr>
               </thead>
               <tbody id="anaTableBody" class="divide-y divide-slate-100">
-                <tr><td colspan="11" class="p-8 text-center text-slate-400">Click <strong>Analyze Ad Sets</strong> to inspect active ad sets running ≥ N days.</td></tr>
+                <tr><td colspan="12" class="p-8 text-center text-slate-400">Click <strong>Analyze Ad Sets</strong> to inspect active ad sets running ≥ N days.</td></tr>
               </tbody>
             </table>
           </div>
