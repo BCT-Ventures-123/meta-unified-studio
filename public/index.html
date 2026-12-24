@@ -1144,6 +1144,14 @@
                 <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
                 <span>Load Live</span>
               </button>
+              <button type="button" onclick="downloadPanelData('xlsx')" id="btnPanelDownloadXlsx" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 transition" title="Download visible Panel table as Excel (.xlsx)">
+                <i data-lucide="file-spreadsheet" class="w-3.5 h-3.5"></i>
+                <span>Excel</span>
+              </button>
+              <button type="button" onclick="downloadPanelData('csv')" id="btnPanelDownloadCsv" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-slate-100 text-slate-800 border border-slate-300 hover:bg-slate-200 transition" title="Download visible Panel table as CSV">
+                <i data-lucide="download" class="w-3.5 h-3.5"></i>
+                <span>CSV</span>
+              </button>
               <button onclick="pushPanelSelected()" id="btnPanelPush" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700 transition shadow-sm">
                 <i data-lucide="upload-cloud" class="w-3.5 h-3.5"></i>
                 <span id="btnPanelPushLabel">Push Edits</span>

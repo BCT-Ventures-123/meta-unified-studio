@@ -6208,6 +6208,233 @@ function renderPanelTable() {
   body.innerHTML = htmlParts.join('');
 }
 
+function formatPanelIstFull(iso) {
+  if (!iso) return '';
+  try {
+    return new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: true
+    }).format(new Date(iso));
+  } catch {
+    return String(iso || '');
+  }
+}
+
+function panelMetricExportValue(colId, r, rowLevel) {
+  switch (colId) {
+    case 'curBudget':
+      if (rowLevel === 'ads' || rowLevel === 'accounts') return '';
+      if (rowLevel === 'campaigns' && !r.isCbo) {
+        const abo = formatAboCurBudget(r);
+        return `${abo.main}${abo.sub ? ` (${abo.sub})` : ''}`;
+      }
+      return Number(r.curBudgetRs || 0) || '';
+    case 'newBudget':
+      if (rowLevel === 'ads' || rowLevel === 'accounts') return '';
+      if (rowLevel === 'campaigns' && !r.isCbo) {
+        return formatAboNewPreview(r) || '';
+      }
+      return r.newBudgetRs !== '' && r.newBudgetRs != null ? Number(r.newBudgetRs) : '';
+    case 'curBid': {
+      if (rowLevel === 'ads' || rowLevel === 'accounts') return '';
+      if (r.isRoas) {
+        const rv = rowLevel === 'campaigns' ? r.curAdSetRoas : r.curRoas;
+        return rv ? Number(rv) : 'Max Value';
+      }
+      const bv = rowLevel === 'campaigns' ? r.curAdSetBidRs : r.curBidRs;
+      return bv ? Number(bv) : '';
+    }
+    case 'newBid':
+      if (rowLevel === 'ads' || rowLevel === 'accounts') return '';
+      return r.isRoas
+        ? (r.newRoas !== '' && r.newRoas != null ? Number(r.newRoas) : '')
+        : (r.newBidRs !== '' && r.newBidRs != null ? Number(r.newBidRs) : '');
+    case 'spend':
+      return Number(r.spendToday || 0);
+    case 'cpm':
+      return Number(r.cpm || 0);
+    case 'ctr':
+      return Number(r.ctr || 0);
+    case 'cpc':
+      return Number(r.cpc || 0);
+    case 'linkClicks':
+      return Number(r.linkClicks || 0);
+    case 'cvr':
+      return Number(r.cvr || 0);
+    case 'panelCvr':
+      return Number(r.panelCvr || 0);
+    case 'cpt':
+      return r.cpt != null ? Number(r.cpt) : '';
+    case 'panelCpt':
+      return r.panelCpt != null ? Number(r.panelCpt) : '';
+    case 'purchases':
+      return Number(r.metaPurchases || 0);
+    case 'realSales':
+      return Number(r.realSales || 0);
+    case 'shopifyUnits':
+      return r.shopifyUnits != null ? Number(r.shopifyUnits) : '';
+    case 'shopifyCpt':
+      return r.shopifyCpt != null ? Number(r.shopifyCpt) : '';
+    case 'shopifyRoas':
+      return r.shopifyRoas != null ? Number(r.shopifyRoas) : '';
+    case 'realRoas':
+      return Number(r.realRoas || 0);
+    case 'roas':
+      return Number(r.panelRoas != null ? r.panelRoas : (r.roas || 0));
+    case 'purchRatio':
+      return r.purchRatioInfinite ? 'INF' : (r.purchRatio != null ? Number(Number(r.purchRatio).toFixed(2)) : '');
+    default:
+      return '';
+  }
+}
+
+function triggerFileBlobDownload(filename, content, mimeType) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    URL.revokeObjectURL(url);
+    a.remove();
+  }, 500);
+}
+
+function downloadPanelData(format = 'xlsx') {
+  const mode = STATE.panelMode || 'campaigns';
+  const sortVal = document.getElementById('panelSortBy')?.value || 'state_series';
+  const dateLbl = getPanelDateShortLabel().replace(/[^a-z0-9_-]+/gi, '_').replace(/^_+|_+$/g, '') || 'today';
+  const todayStamp = new Date().toISOString().slice(0, 10);
+  const visibleCols = getVisiblePanelColumns();
+  let headers = [];
+  let aoaRows = [];
+
+  if (mode === 'logs') {
+    const statusF = document.getElementById('panelLogStatusFilter')?.value || 'ALL';
+    const q = String(document.getElementById('panelLogSearch')?.value || '').trim().toLowerCase();
+    const rows = (STATE.panelLogs || []).filter(l => {
+      if (!AcctMulti.has('panelLogAccountFilter', l.account)) return false;
+      if (statusF === 'OK' && !l.ok) return false;
+      if (statusF === 'FAIL' && l.ok) return false;
+      if (q && !matchesMultiSearch(q, [l.user, l.account, l.action, l.level, l.targetName, l.targetId, l.change, l.error])) return false;
+      return true;
+    });
+    if (!rows.length) return showErrorBanner('No Panel Edit Logs match the current filter to download.');
+    headers = ['Time (IST)', 'User', 'Account', 'Action', 'Level', 'Target Name', 'Target ID', 'Change', 'Status', 'Error'];
+    aoaRows = rows.map(l => [
+      formatPanelIstFull(l.at),
+      l.user || 'Team',
+      l.account || '',
+      l.action || '',
+      l.level || '',
+      l.targetName || '',
+      String(l.targetId || ''),
+      l.change || '',
+      l.ok ? 'OK' : 'FAILED',
+      l.error || ''
+    ]);
+  } else if (mode === 'accounts') {
+    const acctRows = (STATE.panelRows || []).slice();
+    if (!acctRows.length) return showErrorBanner('Load Account Detail data first before downloading.');
+    sortPanelRowsArray(acctRows, sortVal === 'state_series' ? 'account_series' : sortVal);
+    const list = STATE.panelSummaryRow ? [...acctRows, STATE.panelSummaryRow] : acctRows;
+    headers = ['Account', 'Scope', 'Date Range', ...visibleCols.map(c => c.label)];
+    aoaRows = list.map(r => [
+      r.account || '',
+      r.name || r.account || '',
+      getPanelDateShortLabel(),
+      ...visibleCols.map(c => panelMetricExportValue(c.id, r, 'accounts'))
+    ]);
+  } else {
+    const topRows = getFilteredPanelRows();
+    if (!topRows.length) return showErrorBanner(`No ${mode} rows to download. Load data or clear filters first.`);
+    const flatItems = [];
+    for (const r of topRows) {
+      flatItems.push({ row: r, level: mode, parentCamp: r.campaignName || '', parentAs: r.adsetName || '' });
+      if (mode === 'campaigns' && STATE.panelExpandedCamps && STATE.panelExpandedCamps.has(String(r.id))) {
+        const childSets = sortPanelRowsArray((STATE.panelCampAdsets[String(r.id)] || []).slice(), sortVal);
+        for (const asRow of childSets) {
+          flatItems.push({ row: asRow, level: 'adsets', parentCamp: r.name || '', parentAs: '' });
+          if (STATE.panelExpandedAdsets && STATE.panelExpandedAdsets.has(String(asRow.id))) {
+            const childAds = sortPanelRowsArray((STATE.panelAdsetAds[String(asRow.id)] || []).slice(), sortVal);
+            for (const adRow of childAds) {
+              flatItems.push({ row: adRow, level: 'ads', parentCamp: r.name || '', parentAs: asRow.name || '' });
+            }
+          }
+        }
+      } else if (mode === 'adsets' && STATE.panelExpandedAdsets && STATE.panelExpandedAdsets.has(String(r.id))) {
+        const childAds = sortPanelRowsArray((STATE.panelAdsetAds[String(r.id)] || []).slice(), sortVal);
+        for (const adRow of childAds) {
+          flatItems.push({ row: adRow, level: 'ads', parentCamp: r.campaignName || '', parentAs: r.name || '' });
+        }
+      }
+    }
+
+    const levelLabel = lv => lv === 'campaigns' ? 'Campaign' : (lv === 'adsets' ? 'Ad Set' : 'Ad');
+    headers = [
+      'Level', 'Account', 'State', 'Name', 'ID',
+      'Parent Campaign', 'Parent Ad Set', 'Created (IST)',
+      'Mode / Delivery', 'Status',
+      ...visibleCols.map(c => c.label),
+      'Impressions', 'All Clicks', 'Shopify Orders', 'Shopify Revenue (₹)'
+    ];
+    aoaRows = flatItems.map(({ row: r, level, parentCamp, parentAs }) => [
+      levelLabel(level),
+      r.account || '',
+      r.state && r.state !== 'Unmapped' ? r.state : '',
+      r.newName || r.name || '',
+      String(r.id || ''),
+      parentCamp || r.campaignName || '',
+      parentAs || r.adsetName || '',
+      formatPanelIstFull(r.createdTime),
+      level === 'ads' ? String(r.deliveryStatus || '').toUpperCase() : (r.budgetMode || ''),
+      r.newStatus || r.status || '',
+      ...visibleCols.map(c => panelMetricExportValue(c.id, r, level)),
+      Number(r.impressions || 0),
+      Number(r.clicks || 0),
+      r.shopifyOrders != null ? Number(r.shopifyOrders) : '',
+      r.shopifyRevenue != null ? Number(r.shopifyRevenue) : ''
+    ]);
+  }
+
+  const baseName = `panel-${mode}-${dateLbl}-${todayStamp}`;
+  if (format === 'xlsx' && typeof XLSX !== 'undefined') {
+    const ws = XLSX.utils.aoa_to_sheet([headers, ...aoaRows]);
+    ws['!cols'] = headers.map((h, colIdx) => {
+      let maxLen = String(h || '').length;
+      for (let r = 0; r < Math.min(aoaRows.length, 200); r++) {
+        const len = String(aoaRows[r][colIdx] ?? '').length;
+        if (len > maxLen) maxLen = len;
+      }
+      return { wch: Math.min(48, Math.max(10, maxLen + 2)) };
+    });
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, mode.slice(0, 31));
+    XLSX.writeFile(wb, `${baseName}.xlsx`);
+    showToast(`Downloaded ${aoaRows.length} ${mode} row(s) as Excel (.xlsx)`, 'success');
+    appendLog(`Downloaded Panel ${mode} (${aoaRows.length} rows) as ${baseName}.xlsx`, 'info');
+    return;
+  }
+
+  const csvCell = v => {
+    const s = v == null ? '' : String(v);
+    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const csvLines = ['\ufeff' + headers.map(csvCell).join(',')];
+  for (const row of aoaRows) csvLines.push(row.map(csvCell).join(','));
+  triggerFileBlobDownload(`${baseName}.csv`, csvLines.join('\r\n'), 'text/csv;charset=utf-8;');
+  showToast(`Downloaded ${aoaRows.length} ${mode} row(s) as CSV`, 'success');
+  appendLog(`Downloaded Panel ${mode} (${aoaRows.length} rows) as ${baseName}.csv`, 'info');
+}
+
 function panelToggleRow(id, checked) {
   const r = findPanelRowAny(id);
   if (r) {
