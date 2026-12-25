@@ -4523,6 +4523,7 @@ const server = http.createServer(async (req, res) => {
         const merged = normalizeHourlyCptScaleSettings({ ...prev, ...(body.hourlyCptScale || {}) });
         rs.schedules.hourlyCptScale = {
           ...merged,
+          userCustomized: true,
           lastRunAt: prev.lastRunAt || null,
           nextRunAt: merged.enabled ? new Date(now + merged.intervalMin * 60 * 1000).toISOString() : null
         };

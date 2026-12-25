@@ -9425,13 +9425,13 @@ function renderRulesAll() {
   }
   const csc = sched.hourlyCptScale || {};
   if (document.getElementById('cptScaleMeta')) {
-    document.getElementById('cptScaleMeta').textContent = `CPT < ₹${csc.maxCptRs ?? 300} · +${csc.dayBoostPct ?? 10}–${csc.morningBoostPct ?? 15}% · Cap ₹${csc.maxBudgetRs ?? 3500} · ${csc.startHour ?? 6}–${csc.endHour ?? 21}h IST · ${csc.intervalMin ?? 60}m`;
+    document.getElementById('cptScaleMeta').textContent = `CPT < ₹${csc.maxCptRs ?? 300} · +${csc.dayBoostPct ?? 10}–${csc.morningBoostPct ?? 15}% · Cap ₹${csc.maxBudgetRs ?? 3500} · ${csc.startHour ?? 4}–${csc.endHour ?? 21}h IST · ${csc.requireNewSale !== false ? 'New Order Only' : 'Any Order'} · ${csc.intervalMin ?? 60}m`;
   }
   const setCptVal = (id, val) => { const el = document.getElementById(id); if (el && val !== undefined && val !== null) el.value = val; };
   setCptVal('cptScaleIntervalMin', csc.intervalMin ?? 60);
-  setCptVal('cptScaleStartHour', csc.startHour ?? 6);
+  setCptVal('cptScaleStartHour', csc.startHour ?? 4);
   setCptVal('cptScaleEndHour', csc.endHour ?? 21);
-  setCptVal('cptScaleMorningStartHour', csc.morningStartHour ?? 6);
+  setCptVal('cptScaleMorningStartHour', csc.morningStartHour ?? 4);
   setCptVal('cptScaleMorningEndHour', csc.morningEndHour ?? 12);
   setCptVal('cptScaleCooldownMin', csc.cooldownMin ?? 60);
   setCptVal('cptScaleMaxBudgetRs', csc.maxBudgetRs ?? 3500);
@@ -9444,6 +9444,8 @@ function renderRulesAll() {
   setCptVal('cptScaleMorningMinSpendPct', csc.morningMinSpendPct ?? 20);
   setCptVal('cptScaleDayMinSpendPct', csc.dayMinSpendPct ?? 60);
   setCptVal('cptScaleAccounts', csc.accounts || 'ALL');
+  const reqNewEl = document.getElementById('cptScaleRequireNewSale');
+  if (reqNewEl) reqNewEl.checked = csc.requireNewSale !== false;
   if (document.getElementById('highSpendCutMeta')) {
     document.getElementById('highSpendCutMeta').textContent = `Yest > ₹${cfgObj.highSpendCutThreshold || 5000} → -${cfgObj.highSpendCutPct || 40}% (${fmtHm(sched.highSpendCut, 2, 0)} Auto)`;
   }
@@ -10006,15 +10008,16 @@ function readHourlyCptScaleFormPayload(enabled) {
   return {
     enabled: !!enabled,
     intervalMin: Number(document.getElementById('cptScaleIntervalMin')?.value) || 60,
-    startHour: Number(document.getElementById('cptScaleStartHour')?.value ?? 6),
+    startHour: Number(document.getElementById('cptScaleStartHour')?.value ?? 4),
     endHour: Number(document.getElementById('cptScaleEndHour')?.value ?? 21),
-    morningStartHour: Number(document.getElementById('cptScaleMorningStartHour')?.value ?? 6),
+    morningStartHour: Number(document.getElementById('cptScaleMorningStartHour')?.value ?? 4),
     morningEndHour: Number(document.getElementById('cptScaleMorningEndHour')?.value ?? 12),
     cooldownMin: Number(document.getElementById('cptScaleCooldownMin')?.value) || 60,
     maxBudgetRs: Number(document.getElementById('cptScaleMaxBudgetRs')?.value) || 3500,
     maxCptRs: Number(document.getElementById('cptScaleMaxCptRs')?.value) || 300,
     lowCptRs: Number(document.getElementById('cptScaleLowCptRs')?.value ?? 200),
     minSales: Number(document.getElementById('cptScaleMinSales')?.value) || 1,
+    requireNewSale: document.getElementById('cptScaleRequireNewSale') ? !!document.getElementById('cptScaleRequireNewSale').checked : true,
     morningBoostPct: Number(document.getElementById('cptScaleMorningBoostPct')?.value) || 15,
     dayBoostPct: Number(document.getElementById('cptScaleDayBoostPct')?.value) || 10,
     boostMode: document.getElementById('cptScaleBoostMode')?.value || 'both',
