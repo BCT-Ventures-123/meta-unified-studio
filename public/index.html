@@ -807,6 +807,7 @@
                     <input type="url" id="fDestUrl" oninput="onDestUrlInput()" placeholder="https://example.com/product" class="flex-1 min-w-0 rounded-xl border border-slate-300 px-3 py-2 text-xs outline-none focus:border-[#1877F2]" />
                     <button type="button" onclick="verifyBuilderUrl()" id="btnVerifyUrl" class="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 border border-slate-300 hover:bg-slate-200 shrink-0">Verify</button>
                   </div>
+                  <div id="fDestUrlProductHint" class="mt-1 text-[11px] text-slate-500"></div>
                   <div id="urlVerifyBadge" class="mt-1 text-[11px] text-slate-500"></div>
                 </div>
               </div>
@@ -992,6 +993,7 @@
                     <div>
                       <label class="block font-semibold text-slate-700 mb-1">Default URL (opt.)</label>
                       <input type="url" id="aslDestUrl" placeholder="Blank = Acct URL" class="w-full rounded-xl border border-slate-300 px-2.5 py-1.5" />
+                      <div id="aslDestUrlProductHint" class="mt-0.5 text-[10px] text-slate-500"></div>
                     </div>
                   </div>
                   <div id="aslMultiAcctConfigWrap" class="hidden rounded-xl border border-indigo-200 bg-indigo-50/50 p-2.5 space-y-2">
@@ -999,7 +1001,7 @@
                       <span class="font-bold text-indigo-900">Per-Account Config (Selected Campaigns)</span>
                       <span id="aslMultiAcctCount" class="text-[10px] font-semibold text-indigo-700"></span>
                     </div>
-                    <p class="text-[10px] text-indigo-700">Each account automatically uses its own Destination URL, Value Rules, Budget &amp; Bid.</p>
+                    <p class="text-[10px] text-indigo-700">Each account automatically uses its own AT/MT Destination URL, Value Rules, Budget &amp; Bid.</p>
                     <div id="aslMultiAcctConfigRows" class="space-y-2 max-h-60 overflow-y-auto thin-scroll pr-0.5"></div>
                   </div>
                 </div>

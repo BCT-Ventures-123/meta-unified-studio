@@ -2440,6 +2440,7 @@ function onBuilderAccountChange(opts = {}) {
   if (!acct) return;
   const acctChanged = STATE.lastBuilderAccount !== acct.name;
   const forceUrl = !!(opts && opts.forceUrl);
+  const curProd = document.getElementById('fProduct')?.value || 'AT';
   const isConfigOn = isAcctPartnerOn(acct);
   const partnerLbl = isConfigOn ? 'Partnership ON' : 'Partnership OFF (Direct)';
   document.getElementById('fAccountPixelHint').textContent = `Page: ${acct.page || 'Auto'} · Pixel: ${acct.pixel || 'Auto'} · ${partnerLbl}`;
@@ -2447,7 +2448,7 @@ function onBuilderAccountChange(opts = {}) {
   const urlInput = document.getElementById('fDestUrl');
   if (!STATE.editingQueueId) {
     if (!keepDupUrl && (acctChanged || forceUrl || !(urlInput && urlInput.value.trim()))) {
-      if (urlInput) urlInput.value = acct.destUrl || '';
+      if (urlInput) urlInput.value = getAcctDestUrl(acct, curProd);
       const badge = document.getElementById('urlVerifyBadge');
       if (badge) badge.textContent = '';
     }
@@ -2472,21 +2473,67 @@ function onBuilderAccountChange(opts = {}) {
   if (STATE.builderMultiMode && !STATE.builderMultiAccounts.includes(acct.name)) {
     STATE.builderMultiAccounts = [acct.name, ...STATE.builderMultiAccounts];
   }
+  updateBuilderDestUrlHint();
   renderBuilderMultiAcctUi();
   updateNamePreview();
+}
+
+function getAcctDestUrl(acct, prod = 'AT') {
+  if (!acct) return '';
+  const p = String(prod || 'AT').trim().toUpperCase();
+  const mt = String(acct.mtDestUrl || '').trim();
+  if (p === 'MT' && mt) return mt;
+  return String(acct.destUrl || '').trim();
+}
+
+function updateBuilderDestUrlHint() {
+  const el = document.getElementById('fDestUrlProductHint');
+  if (!el) return;
+  const acctName = document.getElementById('fAccount')?.value;
+  const acct = STATE.accountMap[acctName];
+  const prod = String(document.getElementById('fProduct')?.value || 'AT').toUpperCase();
+  if (!acct) { el.textContent = ''; return; }
+  const mtUrl = String(acct.mtDestUrl || '').trim();
+  if (prod === 'MT') {
+    el.className = `mt-1 text-[11px] font-medium ${mtUrl ? 'text-amber-700' : 'text-slate-400'}`;
+    el.textContent = mtUrl ? `Using MT URL from Settings (${acct.name})` : `No MT URL set in Settings for ${acct.name} — using AT URL`;
+  } else if (prod === 'BOTH') {
+    el.className = `mt-1 text-[11px] font-medium ${mtUrl ? 'text-indigo-700' : 'text-slate-400'}`;
+    el.textContent = mtUrl ? `AT ads → AT URL · MT ads → ${mtUrl}` : `No MT URL set in Settings for ${acct.name} — both AT & MT use AT URL`;
+  } else {
+    el.className = 'mt-1 text-[11px] text-slate-500';
+    el.textContent = '';
+  }
+}
+
+function updateAslDestUrlHint() {
+  const el = document.getElementById('aslDestUrlProductHint');
+  if (!el) return;
+  const prod = String(document.getElementById('aslProduct')?.value || 'AT').toUpperCase();
+  if (prod === 'MT') {
+    el.className = 'mt-0.5 text-[10px] font-medium text-amber-700';
+    el.textContent = 'Blank = each account MT URL (from Settings)';
+  } else if (prod === 'BOTH') {
+    el.className = 'mt-0.5 text-[10px] font-medium text-indigo-700';
+    el.textContent = 'Blank = AT URL for AT ads · MT URL for MT ads';
+  } else {
+    el.className = 'mt-0.5 text-[10px] text-slate-400';
+    el.textContent = '';
+  }
 }
 
 function getOrInitAccountOverride(storeObj, acctName, defaults = {}) {
   const acct = STATE.accountMap[acctName];
   if (!acct) return null;
   const rules = Array.isArray(acct.valueRules) && acct.valueRules.length ? acct.valueRules : ['None'];
+  const defAcctUrl = getAcctDestUrl(acct, defaults.product || 'AT');
   if (!storeObj[acctName]) {
     const defVr = defaults.valueRule && rules.includes(defaults.valueRule) ? defaults.valueRule : rules[0];
     const defPartner = defaults.partnership !== undefined
       ? defaults.partnership
       : (isAcctPartnerOn(acct) ? 'ON' : 'OFF');
     storeObj[acctName] = {
-      destUrl: defaults.keepUrl && defaults.destUrl ? defaults.destUrl : (acct.destUrl || defaults.destUrl || ''),
+      destUrl: defaults.keepUrl && defaults.destUrl ? defaults.destUrl : (defAcctUrl || defaults.destUrl || ''),
       valueRule: defVr,
       budget: defaults.budget !== undefined ? defaults.budget : 500,
       bid: defaults.bid !== undefined ? defaults.bid : 120,
@@ -2499,7 +2546,7 @@ function getOrInitAccountOverride(storeObj, acctName, defaults = {}) {
     const cur = storeObj[acctName];
     if (!rules.includes(cur.valueRule)) cur.valueRule = rules[0];
     if (defaults.syncUrlIfAuto && !cur._urlManual) {
-      cur.destUrl = (defaults.keepUrl && defaults.destUrl) ? defaults.destUrl : (acct.destUrl || defaults.destUrl || '');
+      cur.destUrl = (defaults.keepUrl && defaults.destUrl) ? defaults.destUrl : (defAcctUrl || defaults.destUrl || '');
     }
     if (defaults.syncBudgetIfAuto && !cur._budgetManual && defaults.budget !== undefined) {
       cur.budget = defaults.budget;
@@ -2516,6 +2563,7 @@ function renderAccountConfigCard({
   ov,
   scope,
   subtitle = '',
+  product = 'AT',
   budgetDisabled = false,
   bidDisabled = false,
   bidIsRoas = false,
@@ -2534,6 +2582,12 @@ function renderAccountConfigCard({
     : `<option value="ON" ${ov.partnership === 'ON' ? 'selected' : ''} ${partnerOn ? '' : 'disabled'}>ON${partnerOn ? '' : ' (OFF)'}</option>
        <option value="OFF" ${ov.partnership === 'OFF' ? 'selected' : ''}>OFF</option>`;
   const bidVal = bidDisabled ? 0 : (ov.bid ?? 0);
+  const pUp = String(product || 'AT').toUpperCase();
+  const acctProdUrl = getAcctDestUrl(acct, pUp);
+  const urlLabel = pUp === 'MT' ? `MT URL (${acct.name})` : (pUp === 'BOTH' ? `AT URL (${acct.name})` : `Destination URL (${acct.name})`);
+  const bothMtHint = pUp === 'BOTH'
+    ? `<div class="text-[9px] truncate ${acct.mtDestUrl ? 'text-amber-700 font-medium' : 'text-slate-400'}">MT → ${esc(acct.mtDestUrl || '(Uses AT URL)')}</div>`
+    : '';
 
   return `
     <div class="rounded-xl bg-white border border-indigo-200/80 p-2.5 space-y-2 shadow-xs">
@@ -2549,8 +2603,9 @@ function renderAccountConfigCard({
       </div>
       <div class="grid grid-cols-12 gap-1.5 items-end">
         <div class="col-span-5 sm:col-span-5">
-          <label class="block text-[10px] font-semibold text-slate-600 mb-0.5">Destination URL (${esc(acct.name)})</label>
-          <input type="url" value="${esc(ov.destUrl || '')}" onchange="${onChangeFn}('${esc(acct.name)}', 'destUrl', this.value)" placeholder="${esc(acct.destUrl || 'https://...')}" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] outline-none focus:border-indigo-500" />
+          <label class="block text-[10px] font-semibold text-slate-600 mb-0.5">${esc(urlLabel)}</label>
+          <input type="url" value="${esc(ov.destUrl || '')}" onchange="${onChangeFn}('${esc(acct.name)}', 'destUrl', this.value)" placeholder="${esc(acctProdUrl || 'https://...')}" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] outline-none focus:border-indigo-500" />
+          ${bothMtHint}
         </div>
         <div class="col-span-3 sm:col-span-3">
           <label class="block text-[10px] font-semibold text-slate-600 mb-0.5">Value Rule</label>
@@ -2630,6 +2685,7 @@ function toggleBuilderMultiAccountPill(acctName) {
 
 function updateBuilderAcctOverride(acctName, field, rawVal) {
   const ov = getOrInitAccountOverride(STATE.builderAccountOverrides, acctName, {
+    product: document.getElementById('fProduct')?.value || 'AT',
     budget: parseFloat(document.getElementById('fBudget')?.value) || 500,
     bid: parseFloat(document.getElementById('fBid')?.value) || 120,
     valueRule: document.getElementById('fValueRule')?.value || 'None'
@@ -2690,6 +2746,7 @@ function renderBuilderMultiAcctUi() {
     return `<button type="button" onclick="toggleBuilderMultiAccountPill('${esc(a.name)}')" class="px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${on ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs' : 'bg-white text-slate-600 border-slate-300 hover:border-indigo-300'}">${esc(a.name)}</button>`;
   }).join('');
 
+  const curProd = document.getElementById('fProduct')?.value || 'AT';
   const defBudget = parseFloat(document.getElementById('fBudget')?.value) || 500;
   const defBid = parseFloat(document.getElementById('fBid')?.value) || 120;
   const defVr = document.getElementById('fValueRule')?.value || 'None';
@@ -2699,14 +2756,17 @@ function renderBuilderMultiAcctUi() {
   const selectedAccts = STATE.accounts.filter(a => selectedSet.has(a.name));
   rowsEl.innerHTML = selectedAccts.map(acct => {
     const ov = getOrInitAccountOverride(STATE.builderAccountOverrides, acct.name, {
+      product: curProd,
       budget: defBudget,
       bid: defBid,
-      valueRule: defVr
+      valueRule: defVr,
+      syncUrlIfAuto: true
     });
     return renderAccountConfigCard({
       acct,
       ov,
       scope: 'builder',
+      product: curProd,
       bidDisabled,
       bidIsRoas: typeof bidIsRoas !== 'undefined' ? bidIsRoas : false,
       budgetLabel: 'Budget (₹)',
@@ -2998,6 +3058,20 @@ async function ensureLanguagesForOffer(product, offer, { forceRefresh = false } 
 async function onBuilderProductChange() {
   const prod = document.getElementById('fProduct').value;
   saveUserPrefs({ builderProduct: prod });
+  const acct = STATE.accountMap[document.getElementById('fAccount')?.value];
+  const urlInput = document.getElementById('fDestUrl');
+  if (acct && urlInput && !STATE.editingQueueId) {
+    const curVal = urlInput.value.trim();
+    const normU = u => String(u || '').trim().replace(/\/+$/, '').toLowerCase();
+    const isAutoAcctUrl = !curVal || normU(curVal) === normU(acct.destUrl) || (acct.mtDestUrl && normU(curVal) === normU(acct.mtDestUrl));
+    if (isAutoAcctUrl) {
+      urlInput.value = getAcctDestUrl(acct, prod);
+      const badge = document.getElementById('urlVerifyBadge');
+      if (badge) badge.textContent = '';
+    }
+  }
+  updateBuilderDestUrlHint();
+  if (STATE.builderMultiMode) renderBuilderMultiAcctUi();
   let offers = getOffersForProd(prod);
   STATE.builderAdSets.forEach(as => {
     as.product = prod;
@@ -3971,7 +4045,7 @@ async function saveBuilderToQueue({ keepForDuplicate = false } = {}) {
   for (const acctName of targetAccts) {
     const acct = STATE.accountMap[acctName];
     const ov = useMultiAcctCfg
-      ? getOrInitAccountOverride(STATE.builderAccountOverrides, acctName, { budget: defBudget, bid: defBid, valueRule: defVr })
+      ? getOrInitAccountOverride(STATE.builderAccountOverrides, acctName, { product: prod, budget: defBudget, bid: defBid, valueRule: defVr })
       : null;
     if (ov && !String(ov.destUrl || '').trim()) {
       return showErrorBanner(`Enter a Destination URL for ${acctName} in Multi-Account Launch.`);
@@ -4085,7 +4159,7 @@ function duplicateQueueItem(uid) {
   if (q.gender) document.getElementById('fGender').value = q.gender;
   if (q.ageMin) document.getElementById('fAgeMin').value = q.ageMin;
   if (q.ageMax) document.getElementById('fAgeMax').value = q.ageMax;
-  document.getElementById('fDestUrl').value = q.destUrl || (acct && acct.destUrl) || '';
+  document.getElementById('fDestUrl').value = q.destUrl || getAcctDestUrl(acct, q.product) || '';
   STATE.builderAdSets = JSON.parse(JSON.stringify(q.adsets || []));
   STATE.builderAdSets.forEach(as => {
     if (as.mediaSource !== 'local' && as.offer) ensureLanguagesForOffer(as.product, as.offer);
@@ -4097,6 +4171,7 @@ function duplicateQueueItem(uid) {
   onBuilderIGChange();
   onBidStrategyChange();
   updateDuplicateUiState();
+  updateBuilderDestUrlHint();
   renderBuilderAdSets();
   STATE.campNameManual = false;
   updateNamePreview();
@@ -4123,12 +4198,14 @@ function openMultiCloneModal() {
 }
 
 function updateMultiCloneAcctOverride(acctName, field, rawVal) {
+  const baseProd = document.getElementById('fProduct')?.value || 'AT';
   const baseBudget = parseFloat(document.getElementById('fBudget')?.value) || 500;
   const baseBid = parseFloat(document.getElementById('fBid')?.value) || 0;
   const baseVr = document.getElementById('fValueRule')?.value || 'None';
   const baseUrl = document.getElementById('fDestUrl')?.value.trim() || '';
   const keepUrl = !!document.getElementById('multiCloneKeepUrl')?.checked;
   const ov = getOrInitAccountOverride(STATE.multiCloneAccountOverrides, acctName, {
+    product: baseProd,
     budget: baseBudget,
     bid: baseBid,
     valueRule: baseVr,
@@ -4161,6 +4238,7 @@ function renderMultiCloneAccountConfigs() {
     wrap.innerHTML = '<p class="text-slate-400 italic p-2">Select one or more Target Accounts above.</p>';
     return;
   }
+  const baseProd = document.getElementById('fProduct')?.value || 'AT';
   const baseBudget = parseFloat(document.getElementById('fBudget')?.value) || 500;
   const baseBid = parseFloat(document.getElementById('fBid')?.value) || 0;
   const baseVr = document.getElementById('fValueRule')?.value || 'None';
@@ -4172,6 +4250,7 @@ function renderMultiCloneAccountConfigs() {
   wrap.innerHTML = accts.map(acctName => {
     const acct = STATE.accountMap[acctName];
     const ov = getOrInitAccountOverride(STATE.multiCloneAccountOverrides, acctName, {
+      product: baseProd,
       budget: baseBudget,
       bid: baseBid,
       valueRule: baseVr,
@@ -4183,6 +4262,7 @@ function renderMultiCloneAccountConfigs() {
       acct,
       ov,
       scope: 'multiclone',
+      product: baseProd,
       bidDisabled,
       bidIsRoas: typeof bidIsRoas !== 'undefined' ? bidIsRoas : false,
       budgetLabel: 'Budget (₹)',
@@ -4205,6 +4285,7 @@ async function confirmMultiClone() {
   for (const acctName of accts) {
     const acct = STATE.accountMap[acctName];
     const ov = getOrInitAccountOverride(STATE.multiCloneAccountOverrides, acctName, {
+      product: baseItem.product,
       budget: baseItem.budget,
       bid: baseItem.bid,
       valueRule: baseItem.valueRule,
@@ -4213,7 +4294,7 @@ async function confirmMultiClone() {
     });
     const vrRules = (acct && acct.valueRules) || ['None'];
     const chosenVr = (ov && vrRules.includes(ov.valueRule)) ? ov.valueRule : (vrRules.includes(baseItem.valueRule) ? baseItem.valueRule : 'None');
-    const chosenUrl = (ov && ov.destUrl) || (keepUrl ? baseItem.destUrl : ((acct && acct.destUrl) || baseItem.destUrl));
+    const chosenUrl = (ov && ov.destUrl) || (keepUrl ? baseItem.destUrl : (getAcctDestUrl(acct, baseItem.product) || baseItem.destUrl));
     const chosenBudget = (ov && Number(ov.budget)) || baseItem.budget;
     const chosenBid = strat === 'Highest Volume' ? 0 : ((ov && ov.bid !== undefined) ? Number(ov.bid) : (strat === 'ROAS' ? (baseItem.minRoas || 0) : baseItem.bid));
     const chosenPartner = isAcctPartnerOn(acct) ? ((ov && ov.partnership) || ((acct.name === baseItem.accountName && baseItem.partnership === 'OFF') ? 'OFF' : 'ON')) : 'OFF';
@@ -4419,7 +4500,8 @@ function editQueueItem(uid) {
   if (q.gender) document.getElementById('fGender').value = q.gender;
   if (q.ageMin) document.getElementById('fAgeMin').value = q.ageMin;
   if (q.ageMax) document.getElementById('fAgeMax').value = q.ageMax;
-  document.getElementById('fDestUrl').value = q.destUrl || (acct && acct.destUrl) || '';
+  document.getElementById('fDestUrl').value = q.destUrl || getAcctDestUrl(acct, q.product) || '';
+  updateBuilderDestUrlHint();
   STATE.builderAdSets = JSON.parse(JSON.stringify(q.adsets || []));
   STATE.builderAdSets.forEach(as => {
     if (as.mediaSource !== 'local' && as.offer) ensureLanguagesForOffer(as.product, as.offer);
@@ -12618,6 +12700,8 @@ function toggleAslInheritBudgetBid() {
 
 async function onAslProductChange() {
   const prod = document.getElementById('aslProduct').value || 'AT';
+  updateAslDestUrlHint();
+  renderAslMultiAcctConfig();
   const offers = getOffersForProd(prod);
   STATE.aslAdSets.forEach(as => {
     as.product = prod;
@@ -12917,6 +13001,7 @@ function onAslGlobalBudgetOrBidChange(which) {
 
 function updateAslAcctOverride(acctName, field, rawVal) {
   const ov = getOrInitAccountOverride(STATE.aslAccountOverrides, acctName, {
+    product: document.getElementById('aslProduct')?.value || 'AT',
     budget: parseFloat(document.getElementById('aslBudget')?.value) || 500,
     bid: parseFloat(document.getElementById('aslBid')?.value) || 120,
     valueRule: document.getElementById('aslValueRule')?.value || 'None',
@@ -12946,6 +13031,7 @@ function renderAslMultiAcctConfig() {
   const cntEl = document.getElementById('aslMultiAcctCount');
   if (!wrap || !rowsEl) return;
 
+  updateAslDestUrlHint();
   const counts = getSelectedAslAccountCounts();
   const selectedAccts = STATE.accounts.filter(a => counts.has(a.name));
   if (!selectedAccts.length) {
@@ -12956,6 +13042,7 @@ function renderAslMultiAcctConfig() {
   wrap.classList.remove('hidden');
   if (cntEl) cntEl.textContent = `${selectedAccts.length} account(s)`;
 
+  const aslProd = document.getElementById('aslProduct')?.value || 'AT';
   const defBudget = parseFloat(document.getElementById('aslBudget')?.value) || 500;
   const defBid = parseFloat(document.getElementById('aslBid')?.value) || 120;
   const defVr = document.getElementById('aslValueRule')?.value || 'None';
@@ -12968,17 +13055,20 @@ function renderAslMultiAcctConfig() {
 
   rowsEl.innerHTML = selectedAccts.map(acct => {
     const ov = getOrInitAccountOverride(STATE.aslAccountOverrides, acct.name, {
+      product: aslProd,
       budget: defBudget,
       bid: defBid,
       valueRule: defVr,
       partnership: defPartner,
-      destUrl: defUrl
+      destUrl: defUrl,
+      syncUrlIfAuto: true
     });
     const campCnt = counts.get(acct.name) || 0;
     return renderAccountConfigCard({
       acct,
       ov,
       scope: 'asl',
+      product: aslProd,
       subtitle: inheritBudgetBid
         ? `${campCnt} selected camp(s) · Copying each camp's Ad Set Budget & Bid`
         : `${campCnt} selected camp(s) · ${isAcctPartnerOn(acct) ? 'Partner ON' : 'Partner OFF'}`,
@@ -13018,6 +13108,7 @@ async function launchAdSetsIntoSelectedCampaigns() {
     }
   }
   const counts = getSelectedAslAccountCounts();
+  const aslProd = document.getElementById('aslProduct')?.value || 'AT';
   const defBudget = parseFloat(document.getElementById('aslBudget').value) || 500;
   const strat = document.getElementById('aslBidStrategy').value;
   const rawAslBid = parseFloat(document.getElementById('aslBid').value) || 0;
@@ -13030,6 +13121,7 @@ async function launchAdSetsIntoSelectedCampaigns() {
   const accountOverrides = {};
   for (const acctName of counts.keys()) {
     const ov = getOrInitAccountOverride(STATE.aslAccountOverrides, acctName, {
+      product: aslProd,
       budget: defBudget,
       bid: isAslRoas ? rawAslBid : defBid,
       valueRule: defVr,

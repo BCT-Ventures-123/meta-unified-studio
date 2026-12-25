@@ -611,7 +611,7 @@ async function handleValidateQueue(items, session) {
       if (!acct.page) warnings.push('No Facebook Page ID configured yet (auto-discovers at launch).');
     }
 
-    const destUrl = acct ? effectiveDestUrl(acct, item.destUrl) : String(item.destUrl || '').trim(); // account URL wins
+    const destUrl = acct ? effectiveDestUrl(acct, item.destUrl, item.product || 'AT') : String(item.destUrl || '').trim(); // account URL wins
     if (!/^https?:\/\/.+\..+/i.test(destUrl)) {
       errors.push('Destination URL is missing or invalid.');
     }
