@@ -206,6 +206,26 @@ function saveUserPrefs(patch = {}) {
   }, 300);
 }
 
+function getOffersForProd(prod) {
+  const p = String(prod || 'AT').trim().toUpperCase();
+  const byProd = STATE.offersByProduct || { AT: [], MT: [] };
+  if (p === 'BOTH' || p === 'AT+MT' || p === 'AT_MT') {
+    if (Array.isArray(byProd.BOTH) && byProd.BOTH.length) return byProd.BOTH;
+    const at = Array.isArray(byProd.AT) ? byProd.AT : [];
+    const mt = Array.isArray(byProd.MT) ? byProd.MT : [];
+    const mtSet = new Set(mt.map(x => String(x).toLowerCase()));
+    const shared = at.filter(x => mtSet.has(String(x).toLowerCase()));
+    if (shared.length) return shared;
+    return Array.from(new Set([...at, ...mt]));
+  }
+  return Array.isArray(byProd[p]) ? byProd[p] : [];
+}
+
+function formatProdLabel(prod) {
+  const p = String(prod || 'AT').trim().toUpperCase();
+  return (p === 'BOTH' || p === 'AT+MT' || p === 'AT_MT') ? 'AT+MT' : p;
+}
+
 function applyUserPrefs(prefs = {}) {
   const p = (prefs && typeof prefs === 'object') ? prefs : {};
   _prefsHydrating = true;
@@ -244,26 +264,6 @@ function applyUserPrefs(prefs = {}) {
         el.value = String(val);
       }
     };
-
-function getOffersForProd(prod) {
-  const p = String(prod || 'AT').trim().toUpperCase();
-  const byProd = STATE.offersByProduct || { AT: [], MT: [] };
-  if (p === 'BOTH' || p === 'AT+MT' || p === 'AT_MT') {
-    if (Array.isArray(byProd.BOTH) && byProd.BOTH.length) return byProd.BOTH;
-    const at = Array.isArray(byProd.AT) ? byProd.AT : [];
-    const mt = Array.isArray(byProd.MT) ? byProd.MT : [];
-    const mtSet = new Set(mt.map(x => String(x).toLowerCase()));
-    const shared = at.filter(x => mtSet.has(String(x).toLowerCase()));
-    if (shared.length) return shared;
-    return Array.from(new Set([...at, ...mt]));
-  }
-  return Array.isArray(byProd[p]) ? byProd[p] : [];
-}
-
-function formatProdLabel(prod) {
-  const p = String(prod || 'AT').trim().toUpperCase();
-  return (p === 'BOTH' || p === 'AT+MT' || p === 'AT_MT') ? 'AT+MT' : p;
-}
 
     if (p.builderProduct === 'AT' || p.builderProduct === 'MT' || p.builderProduct === 'BOTH') {
       const fp = document.getElementById('fProduct');
