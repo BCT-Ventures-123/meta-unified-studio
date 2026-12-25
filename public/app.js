@@ -3684,7 +3684,8 @@ function campNameAttrDigits(attr) {
 
 function formatAutoCampName({ product, state, ig, campNum, budgetMode, attribution, bidStrategy, goal, prefixOverride = '' }) {
   const prod = String(product || 'AT').trim().toUpperCase();
-  const basePrefix = prefixOverride ? prefixOverride : `${prod === 'MT' ? 'MT ' : ''}${locNameLabel(state)}`;
+  const prodTag = prod === 'MT' ? 'MT ' : (prod === 'BOTH' ? 'AT+MT ' : '');
+  const basePrefix = prefixOverride ? prefixOverride : `${prodTag}${locNameLabel(state)}`;
   const igClean = String(ig || '').replace(/\s+/g, '');
   const attrDigits = campNameAttrDigits(attribution);
   const strat = bidStrategy || (document.getElementById('fBidStrategy')?.value || 'Cost Cap');
@@ -3698,7 +3699,7 @@ function updateNamePreview() {
   const isMultiStates = !STATE.editingQueueId && STATE.builderMultiStateMode && targetStates.length > 1;
   const primaryStateRaw = isMultiStates ? targetStates[0] : document.getElementById('fState').value;
   const state = locNameLabel(primaryStateRaw); // "A||B" -> "A + B" for names
-  const prodPrefix = prod === 'MT' ? 'MT ' : '';
+  const prodPrefix = prod === 'MT' ? 'MT ' : (prod === 'BOTH' ? 'AT+MT ' : '');
   const count = Math.max(1, Math.min(5, parseInt(document.getElementById('fCampCount')?.value, 10) || 1));
   const targetAccts = getBuilderTargetAccountNames();
   const isMultiAccts = !STATE.editingQueueId && STATE.builderMultiMode && targetAccts.length > 1;
@@ -4302,7 +4303,8 @@ async function confirmMultiClone() {
     for (const igName of igs) {
       const nextNum = nextCampNumOption(acctName, baseItem.product, baseItem.state, igName, baseItem.budgetMode, baseItem.campNum);
       const igClean = igName.replace(/\s+/g, '');
-      const campName = `${baseItem.product} ${locNameLabel(baseItem.state)} ${nextNum} ${igClean} ${baseItem.budgetMode}`;
+      const campPrefix = baseItem.product === 'MT' ? 'MT ' : (baseItem.product === 'BOTH' ? 'AT+MT ' : '');
+      const campName = `${campPrefix}${locNameLabel(baseItem.state)} ${igClean} ${nextNum} ${baseItem.budgetMode}`.replace(/\s+/g, ' ').trim();
       const cloneItem = {
         ...baseItem,
         uid: `q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
