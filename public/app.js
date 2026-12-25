@@ -16568,13 +16568,13 @@ function openSheetLaunchModal(mode = 'campaign') {
 
   if (nextMode === 'ads') {
     if (titleEl) titleEl.textContent = '🎬 Push Ads into Existing Ad Sets (Excel / Google Sheet)';
-    if (subEl) subEl.innerHTML = 'Push additional <strong>Ad #</strong> (or next <strong>Ads</strong> from Drive) into <strong>EXISTING Ad Sets</strong>. Match by <code>Ad Set ID</code> (or <code>Campaign ID</code> + <code>Ad Set Name</code> / <code>Root</code> + <code>Language</code>). Skips ads already active; reason/note columns are ignored.';
+    if (subEl) subEl.innerHTML = 'Push additional <strong>Ad #</strong> (or next <strong>Ads</strong> from Drive) into <strong>EXISTING Ad Sets</strong>. Include <code>Product</code> (<code>AT</code>, <code>MT</code>, or <code>BOTH</code>) to choose which Drive to push from. Match by <code>Ad Set ID</code> (or <code>Campaign ID</code> + <code>Ad Set Name</code> / <code>Root</code> + <code>Language</code>). Skips ads already active; reason/note columns are ignored.';
     if (adsetBanner) {
-      adsetBanner.innerHTML = '<strong>🎬 Existing Ad Set Ads Mode:</strong> Required: <code>Account</code>, <code>Ad Set ID</code> (or <code>Campaign ID</code> + <code>Ad Set Name</code> / <code>Root</code> + <code>Language</code>), <code>Root</code>, <code>Language</code>, <code>Ad #</code> (or <code>Ads</code> + <code>Start #</code>). Budget &amp; Bid are not needed; reason columns are ignored.';
+      adsetBanner.innerHTML = '<strong>🎬 Existing Ad Set Ads Mode:</strong> Required: <code>Account</code>, <code>Ad Set ID</code> (or <code>Campaign ID</code> + <code>Ad Set Name</code> / <code>Root</code> + <code>Language</code>), <code>Product</code> (<code>AT</code> / <code>MT</code> / <code>BOTH</code>), <code>Root</code>, <code>Language</code>, <code>Ad #</code> (or <code>Ads</code> + <code>Start #</code>). Budget &amp; Bid are not needed; reason columns are ignored.';
       adsetBanner.classList.remove('hidden');
     }
     if (copyBtn) copyBtn.textContent = '📋 Copy Ads Sheet Format';
-    if (pastedEl) pastedEl.placeholder = 'Account\tAd Set ID\tCampaign ID\tCampaign Name\tAd Set Name\tRoot\tLanguage\tAd #\tAds\tStart #\tStatus\tPartnership\nMA1\t120252333182280015\t120252333182270015\tAT Uttar Pradesh state Camp  IG 18 CPT ABO\tAT SWAP Hindi Series 1\tSWAP\tHindi\t139,126,136,129\t4\t1\tACTIVE\tAuto';
+    if (pastedEl) pastedEl.placeholder = 'Account\tAd Set ID\tCampaign ID\tCampaign Name\tAd Set Name\tProduct\tRoot\tLanguage\tAd #\tAds\tStart #\tStatus\tPartnership\nMA1\t120252333182280015\t120252333182270015\tAT Uttar Pradesh state Camp  IG 18 CPT ABO\tAT SWAP Hindi Series 1\tAT\tSWAP\tHindi\t139,126,136,129\t4\t1\tACTIVE\tAuto';
     btnAds?.classList.remove('hidden');
     btnAdset?.classList.add('hidden');
     btnSync?.classList.add('hidden');
@@ -16582,13 +16582,13 @@ function openSheetLaunchModal(mode = 'campaign') {
     btnLaunch?.classList.add('hidden');
   } else if (nextMode === 'adset') {
     if (titleEl) titleEl.textContent = '➕ Launch New Ad Sets into Existing Campaigns (Excel / Google Sheet)';
-    if (subEl) subEl.innerHTML = 'Upload your <strong>Existing-Campaign Ad Set Excel</strong> or Google Sheet. Matches <code>Campaign ID</code> first (or Campaign Name), inherits IG/Geo/Placements/Attribution from live (ACTIVE) ad sets or PAUSED ad sets when blank, and uses Sheet <strong>Budget &amp; Bid</strong>.';
+    if (subEl) subEl.innerHTML = 'Upload your <strong>Existing-Campaign Ad Set Excel</strong> or Google Sheet. Use <code>Product</code> (<code>AT</code>, <code>MT</code>, or <code>BOTH</code> for 50/50 split). Matches <code>Campaign ID</code> first (or Campaign Name), inherits IG/Geo/Placements/Attribution from live (ACTIVE) ad sets or PAUSED ad sets when blank, and uses Sheet <strong>Budget &amp; Bid</strong>.';
     if (adsetBanner) {
-      adsetBanner.innerHTML = '<strong>➕ Existing Campaign Ad Set Mode:</strong> Required: <code>Account</code>, <code>Campaign ID</code> (or <code>Campaign Name</code>), <code>Budget</code>, <code>Bid Strategy</code>, <code>Bid / ROAS</code>, <code>Root</code>, <code>Language</code>, <code>Ad #</code> / <code>Ads</code>. Optional: <code>IG</code>, <code>State</code>, <code>Attribution</code>, <code>Placements</code> — <strong>if left blank, copies IG/Geo/Placements/Attribution from live (ACTIVE) ad sets first, or PAUSED ad sets if none are live</strong> (always uses Sheet Budget &amp; Bid).';
+      adsetBanner.innerHTML = '<strong>➕ Existing Campaign Ad Set Mode:</strong> Required: <code>Account</code>, <code>Campaign ID</code> (or <code>Campaign Name</code>), <code>Budget</code>, <code>Bid Strategy</code>, <code>Bid / ROAS</code>, <code>Product</code> (<code>AT</code> / <code>MT</code> / <code>BOTH</code>), <code>Root</code>, <code>Language</code>, <code>Ad #</code> / <code>Ads</code>. Optional: <code>IG</code>, <code>State</code>, <code>Attribution</code>, <code>Placements</code> — <strong>if left blank, copies IG/Geo/Placements/Attribution from live (ACTIVE) ad sets first, or PAUSED ad sets if none are live</strong> (always uses Sheet Budget &amp; Bid).';
       adsetBanner.classList.remove('hidden');
     }
     if (copyBtn) copyBtn.textContent = '📋 Copy Ad Set Sheet Format';
-    if (pastedEl) pastedEl.placeholder = 'Account\tCampaign ID\tCampaign Name\tBudget\tBid Strategy\tBid / ROAS\tRoot\tLanguage\tAd #\tAds\tStart #\tStatus\tIG\tState\tAttribution\tPartnership\nMA1\t120252333182270015\tAT Uttar Pradesh state Camp  IG 18 CPT ABO\t2282\tCost Cap\t70\tLT5\tHindi\t23,21,14,13,22,24,31,32\t8\t1\tACTIVE\t\t\t\tAuto';
+    if (pastedEl) pastedEl.placeholder = 'Account\tCampaign ID\tCampaign Name\tBudget\tBid Strategy\tBid / ROAS\tProduct\tRoot\tLanguage\tAd #\tAds\tStart #\tStatus\tIG\tState\tAttribution\tPartnership\nMA1\t120252333182270015\tAT Uttar Pradesh state Camp  IG 18 CPT ABO\t2282\tCost Cap\t70\tAT\tLT5\tHindi\t23,21,14,13,22,24,31,32\t8\t1\tACTIVE\t\t\t\tAuto';
     btnAds?.classList.add('hidden');
     btnAdset?.classList.remove('hidden');
     btnSync?.classList.add('hidden');
@@ -16596,7 +16596,7 @@ function openSheetLaunchModal(mode = 'campaign') {
     btnLaunch?.classList.add('hidden');
   } else {
     if (titleEl) titleEl.textContent = '🚀 Launch New Campaigns from Excel / Google Sheet';
-    if (subEl) subEl.innerHTML = 'Upload an <strong>Excel (<code>.xlsx</code>, <code>.xls</code>, <code>.csv</code>)</strong> file from your computer, paste a Google Sheet URL (<strong>Anyone with link can view</strong>), or paste rows. Supports short codes (<code>MA1–MA4, FA1–FA5</code>) AND Meta account names (<code>Jadoo Diet</code>, <code>DBC 2</code>, <code>Dr.Bimal\'s</code>, etc.).';
+    if (subEl) subEl.innerHTML = 'Upload an <strong>Excel (<code>.xlsx</code>, <code>.xls</code>, <code>.csv</code>)</strong> file from your computer, paste a Google Sheet URL (<strong>Anyone with link can view</strong>), or paste rows. Supports short codes (<code>MA1–MA4, FA1–FA5</code>) AND Meta account names (<code>Jadoo Diet</code>, <code>DBC 2</code>, <code>Dr.Bimal\'s</code>, etc.). Use <code>Product</code> column: <code>AT</code>, <code>MT</code>, or <code>BOTH</code>.';
     adsetBanner?.classList.add('hidden');
     if (copyBtn) copyBtn.textContent = '📋 Copy Campaign Sheet Format';
     if (pastedEl) pastedEl.placeholder = 'Account\tCampaign Name\tState\tProduct\tIG\tBudget Mode\tBudget\tBid Strategy\tBid / ROAS\tAttribution\tPartnership\tSource\tRoot\tLanguage\tAd #\tAds\tStart #\tStatus\tLaunch Time\nMA1\tMH | IG 16 | ABO 711 | Camp 1\tMaharashtra\tAT\tIG 16\tABO\t500\tCost Cap\t140\t7-1-1\tAuto\tdrive\tSWAP\tHindi\t1,2,4,7\t4\t1\tACTIVE\t14:30';
@@ -16613,32 +16613,33 @@ function openSheetLaunchModal(mode = 'campaign') {
 
 function copySheetLaunchTemplate() {
   if (STATE.sheetLaunchMode === 'ads') {
-    const header = ['Account', 'Ad Set ID', 'Campaign ID', 'Campaign Name', 'Ad Set Name', 'Root', 'Language', 'Ad #', 'Ads', 'Start #', 'Status', 'Partnership'].join('\t');
-    const row1 = ['MA1', '120252333182280015', '120252333182270015', 'AT Uttar Pradesh state Camp  IG 18 CPT ABO', 'AT SWAP Hindi Series 1', 'SWAP', 'Hindi', '139,126,136,129', '4', '1', 'ACTIVE', 'Auto'].join('\t');
-    const tpl = `${header}\n${row1}`;
+    const header = ['Account', 'Ad Set ID', 'Campaign ID', 'Campaign Name', 'Ad Set Name', 'Product', 'Root', 'Language', 'Ad #', 'Ads', 'Start #', 'Status', 'Partnership'].join('\t');
+    const row1 = ['MA1', '120252333182280015', '120252333182270015', 'AT Uttar Pradesh state Camp  IG 18 CPT ABO', 'AT SWAP Hindi Series 1', 'AT', 'SWAP', 'Hindi', '139,126,136,129', '4', '1', 'ACTIVE', 'Auto'].join('\t');
+    const row2 = ['MA1', '120252333182280016', '120252333182270015', 'MT Uttar Pradesh state Camp  IG 18 CPT ABO', 'MT SWAP Hindi Series 1', 'MT', 'SWAP', 'Hindi', '', '6', '1', 'ACTIVE', 'Auto'].join('\t');
+    const tpl = `${header}\n${row1}\n${row2}`;
     navigator.clipboard?.writeText(tpl).then(
-      () => showToast('Copied Ads-in-Existing-AdSet Sheet Format — paste into A1!', 'success'),
-      () => showToast('Columns: Account, Ad Set ID, Campaign ID, Campaign Name, Ad Set Name, Root, Language, Ad #, Ads, Start #, Status, Partnership', 'info')
+      () => showToast('Copied Ads-in-Existing-AdSet Sheet Format (with Product: AT / MT / BOTH) — paste into A1!', 'success'),
+      () => showToast('Columns: Account, Ad Set ID, Campaign ID, Campaign Name, Ad Set Name, Product, Root, Language, Ad #, Ads, Start #, Status, Partnership', 'info')
     );
     return;
   }
   if (STATE.sheetLaunchMode === 'adset') {
-    const header = ['Account', 'Campaign ID', 'Campaign Name', 'Budget', 'Bid Strategy', 'Bid / ROAS', 'Root', 'Language', 'Ad #', 'Ads', 'Start #', 'Status', 'IG', 'State', 'Attribution', 'Partnership'].join('\t');
-    const row1 = ['MA1', '120252333182270015', 'AT Uttar Pradesh state Camp  IG 18 CPT ABO', '2282', 'Cost Cap', '70', 'LT5', 'Hindi', '23,21,14,13,22,24,31,32', '8', '1', 'ACTIVE', '', '', '', 'Auto'].join('\t');
-    const row2 = ['MA1', '120252333182270015', 'AT Uttar Pradesh state Camp  IG 18 CPT ABO', '2282', 'Cost Cap', '70', 'SWAP', 'Hindi', '139,126,136,129,153,150', '6', '1', 'ACTIVE', 'IG 18', 'Uttar Pradesh', '7-1-1', 'Auto'].join('\t');
+    const header = ['Account', 'Campaign ID', 'Campaign Name', 'Budget', 'Bid Strategy', 'Bid / ROAS', 'Product', 'Root', 'Language', 'Ad #', 'Ads', 'Start #', 'Status', 'IG', 'State', 'Attribution', 'Partnership'].join('\t');
+    const row1 = ['MA1', '120252333182270015', 'AT Uttar Pradesh state Camp  IG 18 CPT ABO', '2282', 'Cost Cap', '70', 'AT', 'LT5', 'Hindi', '23,21,14,13,22,24,31,32', '8', '1', 'ACTIVE', '', '', '', 'Auto'].join('\t');
+    const row2 = ['MA1', '120252333182270015', 'MT Uttar Pradesh state Camp  IG 18 CPT ABO', '2282', 'Cost Cap', '70', 'MT', 'SWAP', 'Hindi', '139,126,136,129,153,150', '6', '1', 'ACTIVE', 'IG 18', 'Uttar Pradesh', '7-1-1', 'Auto'].join('\t');
     const tpl = `${header}\n${row1}\n${row2}`;
     navigator.clipboard?.writeText(tpl).then(
-      () => showToast('Copied Existing-Campaign Ad Set Sheet Format! Leave IG / State / Attribution blank to copy from live/paused ad sets.', 'success'),
-      () => showToast('Columns: Account, Campaign ID, Campaign Name, Budget, Bid Strategy, Bid / ROAS, Root, Language, Ad #, Ads, Start #, Status, IG, State, Attribution, Partnership', 'info')
+      () => showToast('Copied Existing-Campaign Ad Set Sheet Format (with Product: AT / MT / BOTH)! Leave IG / State / Attribution blank to copy from live/paused ad sets.', 'success'),
+      () => showToast('Columns: Account, Campaign ID, Campaign Name, Budget, Bid Strategy, Bid / ROAS, Product, Root, Language, Ad #, Ads, Start #, Status, IG, State, Attribution, Partnership', 'info')
     );
     return;
   }
   const header = ['Account', 'Campaign Name', 'State', 'Product', 'IG', 'Budget Mode', 'Budget', 'Bid Strategy', 'Bid / ROAS', 'Attribution', 'Partnership', 'Source', 'Root', 'Language', 'Ad #', 'Ads', 'Start #', 'Status', 'Launch Time'].join('\t');
   const row1 = ['MA1', 'MH | IG 16 | ABO 711 | Camp 1', 'Maharashtra', 'AT', 'IG 16', 'ABO', '500', 'Cost Cap', '140', '7-1-1', 'Auto', 'drive', 'SWAP', 'Hindi', '1,2,4,7', '4', '1', 'ACTIVE', '14:30'].join('\t');
-  const row2 = ['MA1', 'MH | IG 16 | ABO 711 | Camp 1', 'Maharashtra', 'AT', 'IG 16', 'ABO', '500', 'Cost Cap', '140', '7-1-1', 'Auto', 'drive', 'DR 1ST', 'Marathi', '', '6', '1', 'ACTIVE', '14:30'].join('\t');
+  const row2 = ['MA1', 'MH | IG 16 | ABO 711 | Camp 1', 'Maharashtra', 'MT', 'IG 16', 'ABO', '500', 'Cost Cap', '140', '7-1-1', 'Auto', 'drive', 'DR 1ST', 'Marathi', '', '6', '1', 'ACTIVE', '14:30'].join('\t');
   const tpl = `${header}\n${row1}\n${row2}`;
   navigator.clipboard?.writeText(tpl).then(
-    () => showToast('Copied Campaign Sheet Format (with Launch Time 24h column) — paste into A1 of your Google Sheet!', 'success'),
+    () => showToast('Copied Campaign Sheet Format (Product: AT / MT / BOTH, with Launch Time 24h) — paste into A1 of your Google Sheet!', 'success'),
     () => showToast('Use columns: Account, Campaign Name, State, Product, IG, Budget Mode, Budget, Bid Strategy, Bid / ROAS, Attribution, Partnership, Source, Root, Language, Ad #, Ads, Start #, Status, Launch Time', 'info')
   );
 }
@@ -16746,7 +16747,7 @@ function renderSheetLaunchPreview() {
       const nums = Array.isArray(a.driveAdNumbers) && a.driveAdNumbers.length
         ? `#${a.driveAdNumbers.join(',')}`
         : `${a.adsCount}ads (from #${a.driveStartNum || 1})`;
-      return `${a.offer}${a.lang ? `/${a.lang}` : ''} [${a.mediaSource}, ${nums}]`;
+      return `${formatProdLabel(a.product || c.product)} | ${a.offer}${a.lang ? `/${a.lang}` : ''} [${a.mediaSource}, ${nums}]`;
     }).join(' · ');
     const isAdsetMode = STATE.sheetLaunchMode === 'adset';
     const isAdsMode = STATE.sheetLaunchMode === 'ads';
