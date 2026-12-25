@@ -9307,6 +9307,7 @@ async function loadRulesState() {
 const EXCL_RULE_NAMES = {
   autoApply: 'Auto-Apply Pause/Unpause',
   budgetAuto: 'Budget Auto-Raise',
+  hourlyCptScale: 'Hourly CPT Scale (+10-15%)',
   nightlyCut: 'Nightly Spend Cut',
   highSpendCut: '2:00 AM High-Spend -40%',
   salesCut: 'Sales Budget Cut',
@@ -9392,12 +9393,13 @@ function renderRulesAll() {
   const sched = st.schedules || {};
   const autoOn = !!(sched.autoApply && sched.autoApply.enabled);
   const bgtOn = !!(sched.budgetAuto && sched.budgetAuto.enabled);
+  const cptScaleOn = !!(sched.hourlyCptScale && sched.hourlyCptScale.enabled);
   const nightOn = !!(sched.nightlyCut && sched.nightlyCut.enabled);
   const salesCutOn = !!(sched.salesCut && sched.salesCut.enabled);
   const highSpendOn = !!(sched.highSpendCut && sched.highSpendCut.enabled);
   const pusherOn = !!(sched.pusherAuto && sched.pusherAuto.enabled);
 
-  document.getElementById('navRulesAutoDot').classList.toggle('hidden', !(autoOn || bgtOn || nightOn || salesCutOn || highSpendOn || pusherOn));
+  document.getElementById('navRulesAutoDot').classList.toggle('hidden', !(autoOn || bgtOn || cptScaleOn || nightOn || salesCutOn || highSpendOn || pusherOn));
   const setToggleBtn = (id, on) => {
     const el = document.getElementById(id);
     if (!el) return;
@@ -9406,6 +9408,7 @@ function renderRulesAll() {
   };
   setToggleBtn('btnToggleAutoApply', autoOn);
   setToggleBtn('btnToggleBudgetAuto', bgtOn);
+  setToggleBtn('btnToggleHourlyCptScale', cptScaleOn);
   setToggleBtn('btnToggleNightlyCut', nightOn);
   setToggleBtn('btnToggleSalesCut', salesCutOn);
   setToggleBtn('btnToggleHighSpendCut', highSpendOn);
@@ -9420,6 +9423,27 @@ function renderRulesAll() {
   if (document.getElementById('budgetAutoMeta')) {
     document.getElementById('budgetAutoMeta').textContent = `1 sale→max ₹600 · +300/sale · ${cfgObj.budgetGapMinutes || 30}m`;
   }
+  const csc = sched.hourlyCptScale || {};
+  if (document.getElementById('cptScaleMeta')) {
+    document.getElementById('cptScaleMeta').textContent = `CPT < ₹${csc.maxCptRs ?? 300} · +${csc.dayBoostPct ?? 10}–${csc.morningBoostPct ?? 15}% · Cap ₹${csc.maxBudgetRs ?? 3500} · ${csc.startHour ?? 6}–${csc.endHour ?? 21}h IST · ${csc.intervalMin ?? 60}m`;
+  }
+  const setCptVal = (id, val) => { const el = document.getElementById(id); if (el && val !== undefined && val !== null) el.value = val; };
+  setCptVal('cptScaleIntervalMin', csc.intervalMin ?? 60);
+  setCptVal('cptScaleStartHour', csc.startHour ?? 6);
+  setCptVal('cptScaleEndHour', csc.endHour ?? 21);
+  setCptVal('cptScaleMorningStartHour', csc.morningStartHour ?? 6);
+  setCptVal('cptScaleMorningEndHour', csc.morningEndHour ?? 12);
+  setCptVal('cptScaleCooldownMin', csc.cooldownMin ?? 60);
+  setCptVal('cptScaleMaxBudgetRs', csc.maxBudgetRs ?? 3500);
+  setCptVal('cptScaleMaxCptRs', csc.maxCptRs ?? 300);
+  setCptVal('cptScaleLowCptRs', csc.lowCptRs ?? 200);
+  setCptVal('cptScaleMinSales', csc.minSales ?? 1);
+  setCptVal('cptScaleMorningBoostPct', csc.morningBoostPct ?? 15);
+  setCptVal('cptScaleDayBoostPct', csc.dayBoostPct ?? 10);
+  setCptVal('cptScaleBoostMode', csc.boostMode || 'both');
+  setCptVal('cptScaleMorningMinSpendPct', csc.morningMinSpendPct ?? 20);
+  setCptVal('cptScaleDayMinSpendPct', csc.dayMinSpendPct ?? 60);
+  setCptVal('cptScaleAccounts', csc.accounts || 'ALL');
   if (document.getElementById('highSpendCutMeta')) {
     document.getElementById('highSpendCutMeta').textContent = `Yest > ₹${cfgObj.highSpendCutThreshold || 5000} → -${cfgObj.highSpendCutPct || 40}% (${fmtHm(sched.highSpendCut, 2, 0)} Auto)`;
   }
@@ -9972,6 +9996,53 @@ async function triggerBudgetJob(apply) {
     } catch (e) { showErrorBanner(e.message); }
   });
 }
+function toggleCptScaleSettingsPanel(force) {
+  const el = document.getElementById('cptScaleSettingsPanel');
+  if (!el) return;
+  if (typeof force === 'boolean') el.classList.toggle('hidden', !force);
+  else el.classList.toggle('hidden');
+}
+function readHourlyCptScaleFormPayload(enabled) {
+  return {
+    enabled: !!enabled,
+    intervalMin: Number(document.getElementById('cptScaleIntervalMin')?.value) || 60,
+    startHour: Number(document.getElementById('cptScaleStartHour')?.value ?? 6),
+    endHour: Number(document.getElementById('cptScaleEndHour')?.value ?? 21),
+    morningStartHour: Number(document.getElementById('cptScaleMorningStartHour')?.value ?? 6),
+    morningEndHour: Number(document.getElementById('cptScaleMorningEndHour')?.value ?? 12),
+    cooldownMin: Number(document.getElementById('cptScaleCooldownMin')?.value) || 60,
+    maxBudgetRs: Number(document.getElementById('cptScaleMaxBudgetRs')?.value) || 3500,
+    maxCptRs: Number(document.getElementById('cptScaleMaxCptRs')?.value) || 300,
+    lowCptRs: Number(document.getElementById('cptScaleLowCptRs')?.value ?? 200),
+    minSales: Number(document.getElementById('cptScaleMinSales')?.value) || 1,
+    morningBoostPct: Number(document.getElementById('cptScaleMorningBoostPct')?.value) || 15,
+    dayBoostPct: Number(document.getElementById('cptScaleDayBoostPct')?.value) || 10,
+    boostMode: document.getElementById('cptScaleBoostMode')?.value || 'both',
+    morningMinSpendPct: Number(document.getElementById('cptScaleMorningMinSpendPct')?.value ?? 20),
+    dayMinSpendPct: Number(document.getElementById('cptScaleDayMinSpendPct')?.value ?? 60),
+    accounts: document.getElementById('cptScaleAccounts')?.value.trim() || 'ALL'
+  };
+}
+async function saveHourlyCptScaleSettings() {
+  try {
+    const sched = (STATE.rulesState && STATE.rulesState.schedules) || {};
+    const curEnabled = !!(sched.hourlyCptScale && sched.hourlyCptScale.enabled);
+    await api('/api/rules/schedules', {
+      method: 'PUT',
+      body: JSON.stringify({ hourlyCptScale: readHourlyCptScaleFormPayload(curEnabled) })
+    });
+    await loadRulesState();
+    showToast('Hourly CPT Scale settings saved!', 'success');
+  } catch (e) { showErrorBanner(e.message); }
+}
+async function triggerHourlyCptScaleJob(apply) {
+  await withBusyAction('rules_cpt_scale', apply ? 'Running Hourly CPT Scale...' : 'Hourly CPT Scale Dry Run...', 'Checking CPT < target, time window & high-budget cap.', null, async () => {
+    try {
+      await api(apply ? '/api/rules/cpt-scale/apply' : '/api/rules/cpt-scale/dry-run', { method: 'POST', body: '{}' });
+      showLiveBanner(10, 'Hourly CPT Scale scan running...');
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
 async function triggerNightlyJob(apply) {
   await withBusyAction('rules_nightly', apply ? 'Running 11:30 PM Cut...' : 'Nightly Cut Dry Run...', 'Checking under-spending ad sets.', null, async () => {
     try {
@@ -10038,6 +10109,7 @@ async function toggleRulesSchedule(which) {
     };
     if (which === 'autoApply') payload.autoApply = { enabled: !cur, intervalMin: Number(document.getElementById('schedIntervalMin').value) || 30 };
     if (which === 'budgetAuto') payload.budgetAuto = { enabled: !cur, intervalMin: Number(document.getElementById('cfgBudgetGapMin')?.value) || 30 };
+    if (which === 'hourlyCptScale') payload.hourlyCptScale = readHourlyCptScaleFormPayload(!cur);
     if (which === 'nightlyCut') payload.nightlyCut = { enabled: !cur, ...parseHm('schedNightlyTime', 23, 30) };
     if (which === 'salesCut') payload.salesCut = { enabled: !cur, ...parseHm('schedSalesCutTime', 3, 0) };
     if (which === 'highSpendCut') payload.highSpendCut = { enabled: !cur, ...parseHm('schedHighSpendTime', 2, 0) };

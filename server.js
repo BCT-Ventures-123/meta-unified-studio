@@ -103,6 +103,8 @@ const {
   runRulesApplyNow,
   applySelectedSuggestions,
   runBudgetJob,
+  runHourlyCptScaleJob,
+  normalizeHourlyCptScaleSettings,
   runNightlyBudgetJob,
   runSalesBudgetCutJob,
   runHighSpendCutJob,
@@ -4516,6 +4518,15 @@ const server = http.createServer(async (req, res) => {
           nextRunAt: enabled ? new Date(now + intervalMin * 60 * 1000).toISOString() : null
         };
       }
+      if (body.hourlyCptScale) {
+        const prev = rs.schedules.hourlyCptScale || {};
+        const merged = normalizeHourlyCptScaleSettings({ ...prev, ...(body.hourlyCptScale || {}) });
+        rs.schedules.hourlyCptScale = {
+          ...merged,
+          lastRunAt: prev.lastRunAt || null,
+          nextRunAt: merged.enabled ? new Date(now + merged.intervalMin * 60 * 1000).toISOString() : null
+        };
+      }
       if (body.nightlyCut) {
         const prev = rs.schedules.nightlyCut;
         const enabled = !!body.nightlyCut.enabled;
@@ -4633,6 +4644,23 @@ const server = http.createServer(async (req, res) => {
       if (st.isRulesRunning) return sendJson(res, 409, { ok: false, error: `Already running: ${st.currentTaskName}` });
       sendJson(res, 202, { ok: true, started: true });
       runBudgetJob({ apply: true, source: `manual:${session.displayName}` }).catch(err => broadcast('rules_done', { ok: false, error: err.message }));
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/rules/cpt-scale/dry-run') {
+      const st = getRulesStatePayload();
+      if (st.isRulesRunning) return sendJson(res, 409, { ok: false, error: `Already running: ${st.currentTaskName}` });
+      sendJson(res, 202, { ok: true, started: true });
+      runHourlyCptScaleJob({ apply: false, source: `manual:${session.displayName}` }).catch(err => broadcast('rules_done', { ok: false, error: err.message }));
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/rules/cpt-scale/apply') {
+      if (!requireAdmin()) return;
+      const st = getRulesStatePayload();
+      if (st.isRulesRunning) return sendJson(res, 409, { ok: false, error: `Already running: ${st.currentTaskName}` });
+      sendJson(res, 202, { ok: true, started: true });
+      runHourlyCptScaleJob({ apply: true, source: `manual:${session.displayName}` }).catch(err => broadcast('rules_done', { ok: false, error: err.message }));
       return;
     }
 

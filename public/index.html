@@ -1951,6 +1951,21 @@
                 <button onclick="toggleRulesSchedule('budgetAuto')" id="btnToggleBudgetAuto" class="px-3 py-1 rounded-lg text-xs font-bold bg-slate-200 text-slate-700 admin-lockable">OFF</button>
               </div>
             </div>
+            <div class="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <p class="text-xs font-bold text-slate-900">Hourly CPT Scale</p>
+                <p id="cptScaleMeta" class="text-[11px] text-slate-600 truncate">CPT &lt; ₹300 · +10–15% · Cap ₹3,500 · 06–21 IST</p>
+                <div class="flex flex-wrap items-center gap-1 mt-1">
+                  <button type="button" id="exclBtn-hourlyCptScale" onclick="openExclPanel('hourlyCptScale')" class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100" title="Exclude campaigns or ad sets from this automation">Exclude IDs (0)</button>
+                  <button type="button" onclick="toggleCptScaleSettingsPanel()" class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-100 border border-emerald-300 text-emerald-900 hover:bg-emerald-200">⚙ Settings</button>
+                </div>
+              </div>
+              <div class="flex items-center gap-1 shrink-0">
+                <button onclick="triggerHourlyCptScaleJob(false)" class="px-2 py-1 rounded-lg text-[11px] font-semibold bg-white border border-emerald-300 text-emerald-800 hover:bg-emerald-50" title="Preview which ad sets / CBOs qualify right now. Nothing changes on Meta.">Dry</button>
+                <button onclick="triggerHourlyCptScaleJob(true)" class="px-2 py-1 rounded-lg text-[11px] font-bold bg-emerald-600 text-white hover:bg-emerald-700 admin-lockable" title="Scale qualifying CPT < ₹300 budgets right now">Run</button>
+                <button onclick="toggleRulesSchedule('hourlyCptScale')" id="btnToggleHourlyCptScale" class="px-2.5 py-1 rounded-lg text-xs font-bold bg-slate-200 text-slate-700 admin-lockable">OFF</button>
+              </div>
+            </div>
             <div class="rounded-xl border border-slate-200 bg-slate-50 p-3 flex items-center justify-between gap-2">
               <div>
                 <p class="text-xs font-bold text-slate-900">Nightly Spend Cut</p>
@@ -1999,6 +2014,92 @@
                 <button onclick="runAutoPusherDryRun()" class="px-2 py-1 rounded-lg text-[11px] font-semibold bg-white border border-violet-300 text-violet-700 hover:bg-violet-50" title="Test: show which ad sets would get how many ads. Nothing is created on Meta.">Dry</button>
                 <button onclick="runAutoPusherManual()" class="px-2 py-1 rounded-lg text-[11px] font-semibold bg-white border border-slate-300 hover:bg-slate-100">Run</button>
                 <button onclick="togglePusherAutoSchedule()" id="btnTogglePusherAutoRules" class="px-3 py-1 rounded-lg text-xs font-bold bg-slate-200 text-slate-700 admin-lockable">OFF</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Hourly CPT Scale Full Panel Controls (Time + Balance Ceiling + CPT + Boost %) -->
+          <div id="cptScaleSettingsPanel" class="hidden rounded-xl border-2 border-emerald-300 bg-emerald-50/40 p-3.5 space-y-3 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p class="text-xs font-bold text-emerald-950">⚙ Hourly CPT Budget Scaling — Time, Balance &amp; CPT Controls</p>
+                <p class="text-[11px] text-slate-600">Customize when it runs, morning sales space, high-budget stop ceiling (₹3,000–₹4,000+), CPT target, and +10–15% scale rate.</p>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <button type="button" onclick="saveHourlyCptScaleSettings()" class="px-3 py-1.5 rounded-lg text-[11px] font-bold bg-emerald-600 text-white hover:bg-emerald-700 admin-lockable">Save Settings</button>
+                <button type="button" onclick="toggleCptScaleSettingsPanel(false)" class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100">Close</button>
+              </div>
+            </div>
+            <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2.5">
+              <div>
+                <label class="block text-[11px] font-bold text-slate-700 mb-1">Run Every (min)</label>
+                <input id="cptScaleIntervalMin" type="number" min="15" max="720" value="60" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold text-slate-700 mb-1">Active Start (IST hr)</label>
+                <input id="cptScaleStartHour" type="number" min="0" max="23" value="6" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable" title="0-23 (e.g. 6 = 6:00 AM IST)" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold text-slate-700 mb-1">Active End (IST hr)</label>
+                <input id="cptScaleEndHour" type="number" min="1" max="24" value="21" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable" title="1-24 (e.g. 21 = 9:00 PM IST, 24 = all night)" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold text-indigo-800 mb-1">Morning Start (hr)</label>
+                <input id="cptScaleMorningStartHour" type="number" min="0" max="23" value="6" class="w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 font-semibold admin-lockable" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold text-indigo-800 mb-1">Morning End (hr)</label>
+                <input id="cptScaleMorningEndHour" type="number" min="1" max="24" value="12" class="w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 font-semibold admin-lockable" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold text-slate-700 mb-1">Cooldown (min)</label>
+                <input id="cptScaleCooldownMin" type="number" min="5" max="1440" value="60" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable" />
+              </div>
+
+              <div>
+                <label class="block text-[11px] font-bold text-rose-700 mb-1">Stop Budget Cap (₹)</label>
+                <input id="cptScaleMaxBudgetRs" type="number" min="300" step="100" value="3500" class="w-full rounded-lg border border-rose-300 bg-white px-2 py-1 font-bold text-rose-800 admin-lockable" title="Do not raise if current budget >= this amount (e.g. 3000 or 4000)" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold text-emerald-800 mb-1">CPT Below (₹)</label>
+                <input id="cptScaleMaxCptRs" type="number" min="50" step="10" value="300" class="w-full rounded-lg border border-emerald-300 bg-white px-2 py-1 font-bold text-emerald-800 admin-lockable" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold text-emerald-800 mb-1">Extra Low CPT &lt; ₹</label>
+                <input id="cptScaleLowCptRs" type="number" min="0" step="10" value="200" class="w-full rounded-lg border border-emerald-200 bg-white px-2 py-1 font-semibold admin-lockable" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold text-slate-700 mb-1">Min Sales (orders)</label>
+                <input id="cptScaleMinSales" type="number" min="1" max="50" value="1" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold text-indigo-800 mb-1">Morning / Low Boost %</label>
+                <input id="cptScaleMorningBoostPct" type="number" min="1" max="100" value="15" class="w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 font-bold admin-lockable" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold text-slate-700 mb-1">Standard Boost %</label>
+                <input id="cptScaleDayBoostPct" type="number" min="1" max="100" value="10" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-bold admin-lockable" />
+              </div>
+
+              <div class="col-span-2">
+                <label class="block text-[11px] font-bold text-slate-700 mb-1">Boost % Rule</label>
+                <select id="cptScaleBoostMode" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable">
+                  <option value="both">Morning Window OR Extra-Low CPT → High %, else Standard %</option>
+                  <option value="time">Time Only: Morning Window → High %, Rest of Day → Standard %</option>
+                  <option value="cpt">CPT Only: Extra-Low CPT → High %, Else → Standard %</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold text-indigo-800 mb-1">Morning Min Spend %</label>
+                <input id="cptScaleMorningMinSpendPct" type="number" min="0" max="500" value="20" class="w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 font-semibold admin-lockable" title="Lower % gives early morning sales more space (0 = ignore spend %)" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold text-slate-700 mb-1">Day Min Spend %</label>
+                <input id="cptScaleDayMinSpendPct" type="number" min="0" max="500" value="60" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable" />
+              </div>
+              <div class="col-span-2">
+                <label class="block text-[11px] font-bold text-slate-700 mb-1">Accounts (ALL or e.g. MA1,MA2)</label>
+                <input id="cptScaleAccounts" type="text" value="ALL" placeholder="ALL or MA1,MA2,FA1" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable" />
               </div>
             </div>
           </div>
@@ -2241,6 +2342,7 @@
                 <option value="rules_auto">Pause / Unpause Rules</option>
                 <option value="rules_selected">Rules (Selected)</option>
                 <option value="budget_auto">Budget Auto-Raise</option>
+                <option value="hourly_cpt_scale">Hourly CPT Scale (+10-15%)</option>
                 <option value="nightly_cut">11:30 PM Budget Cut</option>
               </select>
               <select id="autoLogAccountFilter" onchange="setAutoLogAccountFilter(this.value)" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold outline-none">
