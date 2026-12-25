@@ -26,6 +26,10 @@ const STATE = {
   igMap: {},
   igCombineCheckedIdx: new Set(),
   adCopies: {},
+  mtAdCopies: {},
+  adCopyTab: 'AT',
+  driveMemory: {},
+  driveOrderSelectedAccts: new Set(),
   baseGroups: [],
   editingBaseGroupId: null,
   bgEditorAdSets: [],
@@ -241,11 +245,31 @@ function applyUserPrefs(prefs = {}) {
       }
     };
 
-    if (p.builderProduct === 'AT' || p.builderProduct === 'MT') {
+function getOffersForProd(prod) {
+  const p = String(prod || 'AT').trim().toUpperCase();
+  const byProd = STATE.offersByProduct || { AT: [], MT: [] };
+  if (p === 'BOTH' || p === 'AT+MT' || p === 'AT_MT') {
+    if (Array.isArray(byProd.BOTH) && byProd.BOTH.length) return byProd.BOTH;
+    const at = Array.isArray(byProd.AT) ? byProd.AT : [];
+    const mt = Array.isArray(byProd.MT) ? byProd.MT : [];
+    const mtSet = new Set(mt.map(x => String(x).toLowerCase()));
+    const shared = at.filter(x => mtSet.has(String(x).toLowerCase()));
+    if (shared.length) return shared;
+    return Array.from(new Set([...at, ...mt]));
+  }
+  return Array.isArray(byProd[p]) ? byProd[p] : [];
+}
+
+function formatProdLabel(prod) {
+  const p = String(prod || 'AT').trim().toUpperCase();
+  return (p === 'BOTH' || p === 'AT+MT' || p === 'AT_MT') ? 'AT+MT' : p;
+}
+
+    if (p.builderProduct === 'AT' || p.builderProduct === 'MT' || p.builderProduct === 'BOTH') {
       const fp = document.getElementById('fProduct');
       if (fp && fp.value !== p.builderProduct) {
         fp.value = p.builderProduct;
-        const offers = STATE.offersByProduct[p.builderProduct] || [];
+        const offers = getOffersForProd(p.builderProduct);
         (STATE.builderAdSets || []).forEach(as => {
           as.product = p.builderProduct;
           if (offers.length && !offers.includes(as.offer)) as.offer = offers[0];
@@ -2199,6 +2223,8 @@ function applyBootstrapData(data) {
     data.queues.forEach(q => { if (q && q.jobId) STATE.queues[q.jobId] = q; });
   }
   STATE.adCopies = data.adCopies || {};
+  STATE.mtAdCopies = data.mtAdCopies || {};
+  STATE.driveMemory = data.driveMemory || {};
   STATE.queue = Array.isArray(data.stagedQueue) ? data.stagedQueue : [];
   STATE.launchHistory = data.launchHistory || [];
   if (data.dailyCounters && data.dailyCounters.ok) {
@@ -2209,6 +2235,7 @@ function applyBootstrapData(data) {
     }
   }
   populateDropdowns();
+  if (typeof renderAllDriveOrderPills === 'function') renderAllDriveOrderPills();
   const curUname = (STATE.user && STATE.user.username) ? String(STATE.user.username).trim().toLowerCase() : '';
   if (curUname && STATE._prefsHydratedUser !== curUname) {
     STATE._prefsHydratedUser = curUname;
@@ -2971,7 +2998,7 @@ async function ensureLanguagesForOffer(product, offer, { forceRefresh = false } 
 async function onBuilderProductChange() {
   const prod = document.getElementById('fProduct').value;
   saveUserPrefs({ builderProduct: prod });
-  let offers = STATE.offersByProduct[prod] || [];
+  let offers = getOffersForProd(prod);
   STATE.builderAdSets.forEach(as => {
     as.product = prod;
     if (offers.length) {
@@ -3067,11 +3094,12 @@ function builderSeriesNumberForRow(as, list = STATE.builderAdSets) {
 
 function builderAutoAdsetName(as, stateStr) {
   const ser = builderSeriesNumberForRow(as);
+  const pLbl = formatProdLabel(as && as.product);
   if (as && as.mediaSource === 'multi_lang') {
     const info = getMultiLangUiInfo(stateStr);
-    return `${as.product} ${as.offer} MultiLang (${info.tagsStr}) Series ${ser}`;
+    return `${pLbl} ${as.offer} MultiLang (${info.tagsStr}) Series ${ser}`;
   }
-  return [as.product, as.offer, as.lang, `Series ${ser}`].filter(Boolean).join(' ');
+  return [pLbl, as.offer, as.lang, `Series ${ser}`].filter(Boolean).join(' ');
 }
 function builderAdsetName(as, stateStr) {
   return (as.customName && as.customName.trim()) || builderAutoAdsetName(as, stateStr);
@@ -3081,7 +3109,7 @@ function aslPinAdsetName() {
   return '';
 }
 function aslAutoAdsetName(as, idx) {
-  const prod = String(as.product || 'AT').toUpperCase();
+  const prod = formatProdLabel(as && as.product);
   if (as && as.mediaSource === 'multi_lang') {
     const inherit = !!document.getElementById('aslInheritTargeting')?.checked;
     const stStr = inherit ? '' : (document.getElementById('aslState')?.value || '');
@@ -3213,7 +3241,7 @@ async function rescanDriveQuick() {
     STATE.offersByProduct = d.offersByProduct || STATE.offersByProduct;
     const toFetch = [];
     STATE.builderAdSets.forEach(as => {
-      const list = STATE.offersByProduct[as.product] || [];
+      const list = getOffersForProd(as.product);
       if (as.mediaSource !== 'local' && list.length && !list.includes(as.offer)) {
         as.offer = list[0];
         as.lang = '';
@@ -3282,7 +3310,7 @@ function parseClientAdNumbers(raw) {
 
 function addBuilderAdSet(preset = {}) {
   const prod = preset.product || document.getElementById('fProduct').value || 'AT';
-  const offers = STATE.offersByProduct[prod] || [];
+  const offers = getOffersForProd(prod);
   const chosenOffer = preset.offer !== undefined ? preset.offer : (offers[0] || '');
   const cachedLangs = STATE.langsByOfferCache[langsCacheKey(prod, chosenOffer)];
   const chosenLang = preset.lang !== undefined
@@ -3372,7 +3400,7 @@ function renderBuilderAdSets() {
   const mlUi = getMultiLangUiInfo(curStateVal);
 
   wrap.innerHTML = STATE.builderAdSets.map((as, idx) => {
-    let offers = (STATE.offersByProduct[as.product] || []).slice();
+    let offers = getOffersForProd(as.product).slice();
     if (as.offer && !offers.includes(as.offer)) offers.unshift(as.offer);
     const offerOpts = offers.length
       ? offers.map(o => `<option value="${esc(o)}" ${o === as.offer ? 'selected' : ''}>${esc(o)}</option>`).join('')
@@ -3464,15 +3492,20 @@ async function previewAdSetDrive(idx, targetKind = 'camp') {
       : (document.getElementById('fState')?.value || 'PAN India');
     const adNums = parseClientAdNumbers(as.driveAdNumbers || as.driveAdNumbersText || '');
     const adNumsParam = adNums.length ? `&adNums=${encodeURIComponent(adNums.join(','))}` : '';
+    const acctName = targetKind === 'asl'
+      ? (window.AcctMulti ? AcctMulti.list('aslAccountFilter').filter(x => x !== 'ALL')[0] : '') || ''
+      : (STATE.builderMultiMode ? (STATE.builderMultiAccounts[0] || '') : (document.getElementById('fAccount')?.value || ''));
+    const acctParam = acctName ? `&account=${encodeURIComponent(acctName)}` : '';
     const url = as.mediaSource === 'multi_lang'
-      ? `/api/drive/preview?mediaSource=multi_lang&product=${encodeURIComponent(as.product)}&offer=${encodeURIComponent(as.offer)}&state=${encodeURIComponent(stateVal)}&multiLangMode=${encodeURIComponent(as.multiLangMode || 'auto')}&start=${as.driveStartNum}&count=${as.adsCount}${adNumsParam}`
-      : `/api/drive/preview?product=${encodeURIComponent(as.product)}&offer=${encodeURIComponent(as.offer)}&lang=${encodeURIComponent(as.lang)}&start=${as.driveStartNum}&count=${as.adsCount}${adNumsParam}`;
+      ? `/api/drive/preview?mediaSource=multi_lang&product=${encodeURIComponent(as.product)}&offer=${encodeURIComponent(as.offer)}&state=${encodeURIComponent(stateVal)}&multiLangMode=${encodeURIComponent(as.multiLangMode || 'auto')}&start=${as.driveStartNum}&count=${as.adsCount}${adNumsParam}${acctParam}`
+      : `/api/drive/preview?product=${encodeURIComponent(as.product)}&offer=${encodeURIComponent(as.offer)}&lang=${encodeURIComponent(as.lang)}&start=${as.driveStartNum}&count=${as.adsCount}${adNumsParam}${acctParam}`;
     const d = await api(url);
+    const prodLbl = formatProdLabel(as.product);
     document.getElementById('previewModalMeta').textContent = as.mediaSource === 'multi_lang'
-      ? `${as.product} / ${as.offer} (${stateVal}) — ${d.selectedCount} multi-lang ad(s): ${d.reason}`
-      : `${as.product} / ${as.offer} / ${as.lang} — ${d.selectedCount} selected (${d.totalAvailable} available): ${d.reason}`;
+      ? `${prodLbl} / ${as.offer} (${stateVal}) — ${d.selectedCount} multi-lang ad(s): ${d.reason}`
+      : `${prodLbl} / ${as.offer} / ${as.lang}${acctName ? ` [${acctName}: ${d.direction === 'desc' ? 'Bottom→Top' : 'Top→Bottom'}]` : ''} — ${d.selectedCount} selected (${d.totalAvailable} available): ${d.reason}`;
     document.getElementById('previewModalList').innerHTML = (d.items || []).map(it =>
-      `<div class="p-2 rounded-lg bg-slate-50 border border-slate-200 flex justify-between gap-2"><span class="truncate">${esc(it.name)}</span><span class="font-bold uppercase text-[#1877F2] shrink-0">${esc(it.type)}</span></div>`
+      `<div class="p-2 rounded-lg bg-slate-50 border border-slate-200 flex justify-between gap-2"><span class="truncate">${it.product ? `<span class="px-1.5 py-0.5 mr-1 rounded text-[10px] font-bold ${it.product === 'MT' ? 'bg-amber-100 text-amber-800' : 'bg-blue-100 text-blue-800'}">${esc(it.product)}</span>` : ''}${esc(it.name)}</span><span class="font-bold uppercase text-[#1877F2] shrink-0">${esc(it.type)}</span></div>`
     ).join('') || '<p class="text-rose-600">No files found.</p>';
     document.getElementById('modalPreviewFiles').classList.remove('hidden');
   } catch (e) { showErrorBanner(e.message); }
@@ -8875,7 +8908,7 @@ function bulkSetAnalyzerAction(action) {
   targets.forEach(r => {
     r.action = action;
     if (action === 'New Root') {
-      const offers = STATE.offersByProduct[r.product] || [];
+      const offers = getOffersForProd(r.product);
       if (!r.newOffer || (offers.length && !offers.includes(r.newOffer))) r.newOffer = offers[0] || '';
       if (r.newOffer) ensureLanguagesForOffer(r.product, r.newOffer);
     }
@@ -8910,7 +8943,7 @@ function renderAnalyzerTable() {
     const badgeCls = r.suggest === 'Relaunch' ? 'bg-blue-100 text-blue-800'
       : r.suggest === 'Stop or New Root' ? 'bg-rose-100 text-rose-800'
         : 'bg-emerald-100 text-emerald-800';
-    let offers = (STATE.offersByProduct[r.product] || []).slice();
+    let offers = getOffersForProd(r.product).slice();
     if (r.newOffer && !offers.includes(r.newOffer)) offers.unshift(r.newOffer);
     const chosenOffer = r.newOffer || offers[0] || '';
     const anaLangKey = langsCacheKey(r.product, chosenOffer);
@@ -8991,7 +9024,7 @@ function updateAnaRow(uid, field, val) {
   row[field] = val;
   if (field === 'action') {
     if (val === 'New Root') {
-      const offers = STATE.offersByProduct[row.product] || [];
+      const offers = getOffersForProd(row.product);
       if (!row.newOffer || (offers.length && !offers.includes(row.newOffer))) {
         row.newOffer = offers[0] || '';
       }
@@ -9078,24 +9111,42 @@ function togglePusherSelectAll(checked) {
 }
 
 function renderPusherTable() {
+  if (typeof renderAllDriveOrderPills === 'function') renderAllDriveOrderPills();
   const body = document.getElementById('pusherTableBody');
   if (!STATE.pusherRows.length) {
     body.innerHTML = '<tr><td colspan="7" class="p-8 text-center text-slate-400">All active ad sets already have enough live ads!</td></tr>';
     return;
   }
-  body.innerHTML = STATE.pusherRows.map(r => `
+  body.innerHTML = STATE.pusherRows.map(r => {
+    const acctObj = STATE.accountMap[r.account] || {};
+    const dir = (r.driveOrder || acctObj.driveOrder || 'asc') === 'desc' ? 'desc' : 'asc';
+    const dirBadge = dir === 'desc'
+      ? '<span class="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-bold">↓ N→1</span>'
+      : '<span class="px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 text-[10px] font-bold">↑ 1→N</span>';
+    const memBadge = Number(r.memCount || 0) > 0
+      ? `<span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-semibold" title="Previously pushed numbers remembered in Drive Memory">Mem:${r.memCount}</span>`
+      : '';
+    const wrapBadge = r.wrapped
+      ? '<span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold" title="Cycle completed — wrapped back around">↻ Wrap</span>'
+      : '';
+    const prodLabel = formatProdLabel(r.product);
+    return `
     <tr class="hover:bg-slate-50/70">
       <td class="p-3"><input type="checkbox" ${r.selected ? 'checked' : ''} ${!r.canPush ? 'disabled' : ''} onchange="updatePusherSelect('${esc(r.uid)}', this.checked)" /></td>
-      <td class="p-3 font-bold">${esc(r.account)}</td>
+      <td class="p-3">
+        <div class="font-bold">${esc(r.account)}</div>
+        <div class="flex flex-wrap gap-1 mt-0.5">${dirBadge}${memBadge}${wrapBadge}</div>
+      </td>
       <td class="p-3 max-w-[240px]">
         <p class="font-semibold text-slate-900 truncate">${esc(r.adsetName)}</p>
         <p class="text-[11px] text-slate-500 truncate">${esc(r.campaignName)}</p>
       </td>
       <td class="p-3 font-semibold">${r.liveCount} / ${r.targetCount} <span class="text-violet-700">(+${r.needed})</span></td>
-      <td class="p-3">${r.product ? `<span class="px-2 py-0.5 rounded-md bg-slate-100 font-semibold">${esc(`${r.product} / ${r.offer} / ${r.lang}`)}</span>` : '—'}</td>
+      <td class="p-3">${r.product ? `<span class="px-2 py-0.5 rounded-md ${prodLabel === 'AT+MT' ? 'bg-amber-100 text-amber-900' : 'bg-slate-100'} font-semibold">${esc(`${prodLabel} / ${r.offer} / ${r.lang}`)}</span>` : '—'}</td>
       <td class="p-3 text-[11px] text-slate-600">${r.plannedFiles.length ? esc(r.plannedFiles.map(f => f.adName).join(', ')) : esc(r.reason)}</td>
       <td class="p-3 text-[11px] font-semibold">${esc(r.resultMsg || r.reason)}</td>
-    </tr>`).join('');
+    </tr>`;
+  }).join('');
 }
 
 function updatePusherSelect(uid, checked) {
@@ -10347,6 +10398,11 @@ function renderAccountsGrid() {
       ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
       : 'bg-slate-100 border-slate-300 text-slate-600';
     const pBadgeTxt = partnerOn ? 'Partnership ON' : 'Partnership OFF';
+    const isDesc = String(a.driveOrder || 'asc').toLowerCase() === 'desc';
+    const dBadgeCls = isDesc
+      ? 'bg-indigo-50 border-indigo-300 text-indigo-800 hover:bg-indigo-100'
+      : 'bg-blue-50 border-blue-200 text-[#1877F2] hover:bg-blue-100';
+    const dBadgeTxt = isDesc ? '↓ Bottom→Top (N→1)' : '↑ Top→Bottom (1→N)';
     return `
       <div class="rounded-2xl border border-slate-200 p-4 space-y-2 text-xs">
         <div class="flex items-center justify-between">
@@ -10355,6 +10411,8 @@ function renderAccountsGrid() {
         </div>
         <p class="text-slate-500">ID: ${esc(a.id)} · Pixel: ${esc(a.pixel || 'Auto')}</p>
         <p class="text-slate-500 truncate">Page: ${esc(a.page)} · IG: ${esc(a.ig || 'None')}</p>
+        <p class="text-[11px] text-slate-500 truncate">AT URL: <span class="text-slate-700 font-medium">${esc(a.destUrl || 'Default')}</span></p>
+        <p class="text-[11px] text-slate-500 truncate">MT URL: <span class="${a.mtDestUrl ? 'text-amber-700 font-semibold' : 'text-slate-400'}">${esc(a.mtDestUrl || '(Uses AT URL)')}</span></p>
         <p class="text-[11px] text-slate-400 truncate">Token: ${esc(a.tokenPreview || 'Missing')}</p>
         <div class="flex items-center justify-between gap-2 pt-0.5">
           <span class="px-2 py-0.5 rounded-md border text-[10px] font-bold ${pBadgeCls}">${esc(pBadgeTxt)}</span>
@@ -10364,6 +10422,11 @@ function renderAccountsGrid() {
             <div class="relative w-9 h-5 bg-slate-300 peer-checked:bg-[#1877F2] peer-disabled:opacity-50 peer-disabled:cursor-not-allowed rounded-full transition-colors after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-4"></div>
           </label>
         </div>
+        <div class="flex items-center justify-between gap-2">
+          <button type="button" onclick="toggleAccountDriveOrder('${esc(a.name)}')" class="w-full px-2 py-1 rounded-lg border text-[11px] font-bold ${dBadgeCls} admin-lockable" title="Click to toggle Drive creative push direction for ${esc(a.name)}">
+            Drive Order: ${dBadgeTxt}
+          </button>
+        </div>
         ${h && !h.ok && h.message ? `<p class="text-[11px] text-rose-600 font-medium break-words">${esc(h.message)}</p>` : ''}
         <div class="flex gap-2 pt-1">
           <button onclick="verifyOneAccount('${esc(a.name)}')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Verify</button>
@@ -10371,7 +10434,117 @@ function renderAccountsGrid() {
         </div>
       </div>`;
   }).join('');
+  renderAllDriveOrderPills();
   renderUserAdminBadge();
+}
+
+function renderDriveOrderPillsInto(containerId) {
+  const el = document.getElementById(containerId);
+  if (!el) return;
+  const selSet = STATE.driveOrderSelectedAccts || (STATE.driveOrderSelectedAccts = new Set());
+  el.innerHTML = (STATE.accounts || []).map((a, idx) => {
+    const isDesc = String(a.driveOrder || 'asc').toLowerCase() === 'desc';
+    const isChecked = selSet.has(a.name);
+    const pillCls = isDesc
+      ? 'bg-indigo-50 border-indigo-300 text-indigo-900'
+      : 'bg-blue-50 border-blue-200 text-blue-900';
+    return `
+      <div class="inline-flex items-center gap-1 rounded-xl border px-2 py-1 text-[11px] font-bold ${pillCls}">
+        <input type="checkbox" ${isChecked ? 'checked' : ''} onchange="toggleDriveOrderPick('${esc(a.name)}', this.checked)" title="Check to include ${esc(a.name)} in bulk assignment" class="rounded border-slate-400 cursor-pointer admin-lockable" />
+        <button type="button" onclick="toggleAccountDriveOrder('${esc(a.name)}')" class="inline-flex items-center gap-1 hover:underline admin-lockable" title="#${idx + 1} ${esc(a.name)} — Click to toggle Top→Bottom vs Bottom→Top">
+          <span class="text-slate-500 font-normal">#${idx + 1}</span>
+          <span>${esc(a.name)}</span>
+          <span>${isDesc ? '↓ N→1' : '↑ 1→N'}</span>
+        </button>
+      </div>`;
+  }).join('');
+}
+
+function renderAllDriveOrderPills() {
+  renderDriveOrderPillsInto('settingsDriveOrderPills');
+  renderDriveOrderPillsInto('pusherDriveOrderPills');
+  const memBadge = document.getElementById('driveMemoryBadge');
+  if (memBadge) {
+    const dm = STATE.driveMemory || {};
+    const adsets = Object.keys(dm).length;
+    const totalNums = Object.values(dm).reduce((sum, entry) => {
+      if (!entry || !entry.byKey) return sum;
+      return sum + Object.values(entry.byKey).reduce((s2, rec) => s2 + (Array.isArray(rec.pushedNums) ? rec.pushedNums.length : 0), 0);
+    }, 0);
+    memBadge.textContent = `Memory: ${adsets} ad set${adsets === 1 ? '' : 's'} · ${totalNums} numbers tracked`;
+  }
+}
+
+function toggleDriveOrderPick(name, checked) {
+  if (!STATE.driveOrderSelectedAccts) STATE.driveOrderSelectedAccts = new Set();
+  if (checked) STATE.driveOrderSelectedAccts.add(name);
+  else STATE.driveOrderSelectedAccts.delete(name);
+  renderAllDriveOrderPills();
+}
+
+async function toggleAccountDriveOrder(name) {
+  const cur = (STATE.accountMap[name]?.driveOrder || 'asc').toLowerCase();
+  const next = cur === 'desc' ? 'asc' : 'desc';
+  try {
+    const res = await api('/api/accounts/drive-order', {
+      method: 'POST',
+      body: JSON.stringify({ name, driveOrder: next })
+    });
+    if (res && Array.isArray(res.accounts)) {
+      STATE.accounts = res.accounts;
+      STATE.accountMap = Object.fromEntries(res.accounts.map(a => [a.name, a]));
+    }
+    renderAccountsGrid();
+    renderAllDriveOrderPills();
+    showToast(`${name} Drive Order → ${next === 'desc' ? 'Bottom→Top (N→1)' : 'Top→Bottom (1→N)'}`, 'success');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+async function applyBulkDriveOrder(dir) {
+  const picked = Array.from(STATE.driveOrderSelectedAccts || []);
+  const targets = picked.length ? picked : (STATE.accounts || []).map(a => a.name);
+  const payload = dir === 'desc' ? { descAccounts: targets } : { ascAccounts: targets };
+  try {
+    const res = await api('/api/accounts/drive-order', { method: 'POST', body: JSON.stringify(payload) });
+    if (res && Array.isArray(res.accounts)) {
+      STATE.accounts = res.accounts;
+      STATE.accountMap = Object.fromEntries(res.accounts.map(a => [a.name, a]));
+    }
+    renderAccountsGrid();
+    renderAllDriveOrderPills();
+    showToast(`${picked.length ? picked.join(', ') : 'All accounts'} → ${dir === 'desc' ? 'Bottom→Top (N→1)' : 'Top→Bottom (1→N)'}`, 'success');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+async function applyInverseBulkDriveOrder(checkedDir = 'asc') {
+  const picked = new Set(Array.from(STATE.driveOrderSelectedAccts || []));
+  if (!picked.size) return showToast('Check one or more accounts first (e.g. #1, #3, #5).', 'warn');
+  const all = (STATE.accounts || []).map(a => a.name);
+  const checkedList = all.filter(n => picked.has(n));
+  const restList = all.filter(n => !picked.has(n));
+  const payload = checkedDir === 'desc'
+    ? { descAccounts: checkedList, ascAccounts: restList }
+    : { ascAccounts: checkedList, descAccounts: restList };
+  try {
+    const res = await api('/api/accounts/drive-order', { method: 'POST', body: JSON.stringify(payload) });
+    if (res && Array.isArray(res.accounts)) {
+      STATE.accounts = res.accounts;
+      STATE.accountMap = Object.fromEntries(res.accounts.map(a => [a.name, a]));
+    }
+    renderAccountsGrid();
+    renderAllDriveOrderPills();
+    showToast(`Set ${checkedList.join(', ')} → ↑ 1→N, and ${restList.join(', ') || 'none'} → ↓ N→1`, 'success');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+async function resetAllDriveMemoryPrompt() {
+  if (!confirm('Clear ALL Drive creative push memory across every ad set? Next push will only skip currently LIVE ads on Meta.')) return;
+  try {
+    await api('/api/drive/memory/reset', { method: 'POST', body: JSON.stringify({ all: true }) });
+    STATE.driveMemory = {};
+    renderAllDriveOrderPills();
+    showToast('Drive push memory cleared.', 'success');
+  } catch (e) { showErrorBanner(e.message); }
 }
 
 async function toggleAccountPartner(name, partner) {
@@ -10446,7 +10619,9 @@ function openAddAccountModal() {
   document.getElementById('accRealConv').value = 'real purchase';
   document.getElementById('accPartner').value = 'always_on';
   document.getElementById('accSponsor').value = '';
+  document.getElementById('accDriveOrder').value = 'asc';
   document.getElementById('accDestUrl').value = '';
+  document.getElementById('accMtDestUrl').value = '';
   document.getElementById('accToken').value = '';
   document.getElementById('modalAddAccount').classList.remove('hidden');
 }
@@ -10463,7 +10638,9 @@ function openEditAccountModal(name) {
   document.getElementById('accRealConv').value = a.realConv || 'real purchase';
   document.getElementById('accPartner').value = (a.partner === 'always_on' || a.partner === true) ? 'always_on' : 'off';
   document.getElementById('accSponsor').value = a.partnerSponsor || '';
+  document.getElementById('accDriveOrder').value = (String(a.driveOrder || 'asc').toLowerCase() === 'desc') ? 'desc' : 'asc';
   document.getElementById('accDestUrl').value = a.destUrl || '';
+  document.getElementById('accMtDestUrl').value = a.mtDestUrl || '';
   document.getElementById('accToken').value = '';
   document.getElementById('modalAddAccount').classList.remove('hidden');
 }
@@ -10484,7 +10661,9 @@ async function saveNewAccountFromModal() {
           realConv: document.getElementById('accRealConv').value,
           partner: document.getElementById('accPartner')?.value || 'off',
           partnerSponsor: document.getElementById('accSponsor')?.value || '',
+          driveOrder: document.getElementById('accDriveOrder')?.value || 'asc',
           destUrl: document.getElementById('accDestUrl').value,
+          mtDestUrl: document.getElementById('accMtDestUrl')?.value || '',
           token: document.getElementById('accToken').value
         })
       });
@@ -10953,14 +11132,94 @@ function renderLibraryView() {
     </div>`;
   }).join('') || '<p class="text-xs text-slate-400 p-4 text-center">No matching IG presets found.</p>';
 
-  const copies = Object.values(STATE.adCopies || {});
-  document.getElementById('libCopyCount').textContent = copies.length;
-  document.getElementById('libraryCopiesContainer').innerHTML = copies.map(c => `
-    <div class="rounded-xl border border-slate-200 p-3 text-xs space-y-1">
-      <p class="font-bold text-slate-900">${esc(c.lang)} · ${esc(c.cta)}</p>
+  const tab = (STATE.adCopyTab === 'MT') ? 'MT' : 'AT';
+  const btnAt = document.getElementById('copyTabBtn-AT');
+  const btnMt = document.getElementById('copyTabBtn-MT');
+  if (btnAt) btnAt.className = `px-2.5 py-1 rounded-md ${tab === 'AT' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'}`;
+  if (btnMt) btnMt.className = `px-2.5 py-1 rounded-md ${tab === 'MT' ? 'bg-amber-100 text-amber-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'}`;
+
+  const map = tab === 'MT' ? (STATE.mtAdCopies || {}) : (STATE.adCopies || {});
+  const entries = Object.entries(map);
+  document.getElementById('libCopyCount').textContent = `${entries.length} (${tab})`;
+  document.getElementById('libraryCopiesContainer').innerHTML = entries.map(([key, c]) => `
+    <div class="rounded-xl border ${tab === 'MT' ? 'border-amber-200 bg-amber-50/30' : 'border-slate-200'} p-3 text-xs space-y-1">
+      <div class="flex items-center justify-between gap-2">
+        <p class="font-bold text-slate-900">${esc(c.lang || key)} · ${esc(c.cta || 'ORDER_NOW')}</p>
+        <div class="flex items-center gap-1 shrink-0">
+          <button type="button" onclick="openAddEditAdCopyForm('${esc(key)}')" class="px-2 py-0.5 rounded-md bg-slate-100 hover:bg-blue-50 text-[#1877F2] font-semibold">Edit</button>
+          ${tab === 'MT' ? `<button type="button" onclick="deleteMtAdCopy('${esc(key)}')" class="px-2 py-0.5 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-600 font-semibold">Del</button>` : ''}
+        </div>
+      </div>
       <p class="font-medium text-slate-700">${esc(c.headline)}</p>
       <p class="text-[11px] text-slate-500 line-clamp-2">${esc(c.primaryText)}</p>
-    </div>`).join('');
+    </div>`).join('') || `<p class="text-xs text-slate-400 p-4 text-center border border-dashed border-slate-200 rounded-xl">${tab === 'MT' ? 'No MT-specific texts yet. MT ads inherit AT texts until you click "+ Add / Edit Text".' : 'No AT language texts yet.'}</p>`;
+}
+
+function switchAdCopyProductTab(tab) {
+  STATE.adCopyTab = (tab === 'MT') ? 'MT' : 'AT';
+  closeAdCopyEditorForm();
+  renderLibraryView();
+}
+
+function openAddEditAdCopyForm(langKey = '') {
+  const tab = (STATE.adCopyTab === 'MT') ? 'MT' : 'AT';
+  const srcMap = tab === 'MT' ? (STATE.mtAdCopies || {}) : (STATE.adCopies || {});
+  const existing = langKey ? (srcMap[langKey] || (STATE.adCopies || {})[langKey]) : null;
+  document.getElementById('adCopyFormTitle').textContent = `${existing ? 'Edit' : 'Add'} ${tab} Language Text`;
+  document.getElementById('acLangInput').value = existing?.lang || (langKey ? String(langKey).toUpperCase() : '');
+  document.getElementById('acCtaInput').value = existing?.cta || 'ORDER_NOW';
+  document.getElementById('acHeadlineInput').value = existing?.headline || '';
+  document.getElementById('acPrimaryTextInput').value = existing?.primaryText || '';
+  document.getElementById('acDescInput').value = existing?.description || '';
+  document.getElementById('adCopyEditorForm').classList.remove('hidden');
+}
+
+function closeAdCopyEditorForm() {
+  document.getElementById('adCopyEditorForm')?.classList.add('hidden');
+}
+
+async function saveAdCopyFromForm() {
+  const tab = (STATE.adCopyTab === 'MT') ? 'MT' : 'AT';
+  const lang = document.getElementById('acLangInput').value.trim();
+  if (!lang) return showToast('Enter a language name (e.g. Hindi, English, Marathi).', 'warn');
+  const key = lang.toLowerCase();
+  const entry = {
+    lang,
+    cta: document.getElementById('acCtaInput').value || 'ORDER_NOW',
+    headline: document.getElementById('acHeadlineInput').value.trim(),
+    primaryText: document.getElementById('acPrimaryTextInput').value.trim(),
+    description: document.getElementById('acDescInput').value.trim()
+  };
+  const nextAdCopies = { ...(STATE.adCopies || {}) };
+  const nextMtCopies = { ...(STATE.mtAdCopies || {}) };
+  if (tab === 'MT') nextMtCopies[key] = entry;
+  else nextAdCopies[key] = entry;
+  try {
+    const res = await api('/api/ad-copies', {
+      method: 'PUT',
+      body: JSON.stringify({ adCopies: nextAdCopies, mtAdCopies: nextMtCopies })
+    });
+    STATE.adCopies = res.adCopies || nextAdCopies;
+    STATE.mtAdCopies = res.mtAdCopies || nextMtCopies;
+    closeAdCopyEditorForm();
+    renderLibraryView();
+    showToast(`Saved ${tab} text for ${lang}!`, 'success');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
+async function deleteMtAdCopy(langKey) {
+  const nextMtCopies = { ...(STATE.mtAdCopies || {}) };
+  delete nextMtCopies[langKey];
+  try {
+    const res = await api('/api/ad-copies', {
+      method: 'PUT',
+      body: JSON.stringify({ adCopies: STATE.adCopies || {}, mtAdCopies: nextMtCopies })
+    });
+    STATE.adCopies = res.adCopies || STATE.adCopies;
+    STATE.mtAdCopies = res.mtAdCopies || nextMtCopies;
+    renderLibraryView();
+    showToast(`Removed MT override for ${langKey} (will use AT text).`, 'success');
+  } catch (e) { showErrorBanner(e.message); }
 }
 
 function updateCombineIgBtn() {
@@ -11619,7 +11878,10 @@ async function setRowMaxAds(targetKind, idx) {
     } else {
       as.driveAdNumbers = [];
       as.driveAdNumbersText = '';
-      const d = await api(`/api/drive/preview?product=${encodeURIComponent(as.product)}&offer=${encodeURIComponent(as.offer)}&lang=${encodeURIComponent(as.lang)}&start=${as.driveStartNum || 1}&count=100`);
+      const acctName = targetKind === 'asl'
+        ? (window.AcctMulti ? AcctMulti.list('aslAccountFilter').filter(x => x !== 'ALL')[0] : '') || ''
+        : (STATE.builderMultiMode ? (STATE.builderMultiAccounts[0] || '') : (document.getElementById('fAccount')?.value || ''));
+      const d = await api(`/api/drive/preview?product=${encodeURIComponent(as.product)}&offer=${encodeURIComponent(as.offer)}&lang=${encodeURIComponent(as.lang)}&start=${as.driveStartNum || 1}&count=100${acctName ? `&account=${encodeURIComponent(acctName)}` : ''}`);
       const avail = Number(d.totalAvailable || 0);
       if (!avail) return showErrorBanner(d.reason || `No files found from #${as.driveStartNum || 1}.`);
       as.adsCount = Math.min(50, avail);
@@ -12281,7 +12543,7 @@ function toggleAslInheritBudgetBid() {
 
 async function onAslProductChange() {
   const prod = document.getElementById('aslProduct').value || 'AT';
-  const offers = STATE.offersByProduct[prod] || [];
+  const offers = getOffersForProd(prod);
   STATE.aslAdSets.forEach(as => {
     as.product = prod;
     as.offer = offers.includes(as.offer) ? as.offer : (offers[0] || '');
@@ -12306,7 +12568,7 @@ async function onAslProductChange() {
 
 function addAslAdSet(preset = {}) {
   const prod = preset.product || document.getElementById('aslProduct')?.value || 'AT';
-  const offers = STATE.offersByProduct[prod] || [];
+  const offers = getOffersForProd(prod);
   const offer = preset.offer !== undefined ? preset.offer : (offers[0] || '');
   const cached = STATE.langsByOfferCache[langsCacheKey(prod, offer)];
   const lang = preset.lang !== undefined ? preset.lang : (Array.isArray(cached) ? (cached[0] || '') : '');
@@ -12392,7 +12654,7 @@ function renderAslAdSets() {
   const wrap = document.getElementById('aslAdSetsContainer');
   if (!wrap) return;
   wrap.innerHTML = STATE.aslAdSets.map((as, idx) => {
-    const offers = (STATE.offersByProduct[as.product] || []).slice();
+    const offers = getOffersForProd(as.product).slice();
     if (as.offer && !offers.includes(as.offer)) offers.unshift(as.offer);
     const offerOpts = offers.length
       ? offers.map(o => `<option value="${esc(o)}" ${o === as.offer ? 'selected' : ''}>${esc(o)}</option>`).join('')
@@ -15155,7 +15417,7 @@ function initBaseGroupsView() {
 
 function addBgAdSetRow(preset = {}) {
   const prod = preset.product || document.getElementById('bgProductSelect')?.value || 'AT';
-  const offers = STATE.offersByProduct[prod] || [];
+  const offers = getOffersForProd(prod);
   const chosenOffer = preset.offer !== undefined ? preset.offer : (offers[0] || '');
   const cachedLangs = STATE.langsByOfferCache[langsCacheKey(prod, chosenOffer)];
   const chosenLang = preset.lang !== undefined
@@ -15212,7 +15474,7 @@ function updateBgAdSetField(idx, field, val) {
 
 function onBgProductChange() {
   const prod = document.getElementById('bgProductSelect')?.value || 'AT';
-  const offers = STATE.offersByProduct[prod] || [];
+  const offers = getOffersForProd(prod);
   STATE.bgEditorAdSets.forEach(r => {
     r.product = prod;
     if (!offers.includes(r.offer)) r.offer = offers[0] || '';
@@ -15227,7 +15489,7 @@ function renderBgAdSetsEditor() {
   if (!wrap) return;
 
   wrap.innerHTML = (STATE.bgEditorAdSets || []).map((as, idx) => {
-    const offers = (STATE.offersByProduct[as.product] || []).slice();
+    const offers = getOffersForProd(as.product).slice();
     if (as.offer && !offers.includes(as.offer)) offers.unshift(as.offer);
     const offerOpts = offers.length
       ? offers.map(o => `<option value="${esc(o)}" ${o === as.offer ? 'selected' : ''}>${esc(o)}</option>`).join('')

@@ -53,6 +53,11 @@ const {
   clearFolderCache
 } = require('./lib/drive');
 const {
+  normalizeDriveOrder,
+  getDriveMemoryStats,
+  clearAdsetDriveMemory
+} = require('./lib/drive_memory');
+const {
   getMediaCacheStats,
   clearAllMediaCaches,
   hasDriveTempFile,
@@ -366,8 +371,14 @@ function readJsonBody(req, maxBytes = 60 * 1024 * 1024) {
   });
 }
 
+function normalizeProductChoice(raw, fallback = 'AT') {
+  const s = String(raw || fallback || 'AT').trim().toUpperCase();
+  if (/^(?:BOTH|AT\s*[+&\/-]\s*MT|MT\s*[+&\/-]\s*AT)$/.test(s)) return 'BOTH';
+  return s === 'MT' ? 'MT' : 'AT';
+}
+
 function normalizeBaseGroupAdSet(raw = {}, fallbackProd = 'AT') {
-  const prod = String(raw.product || fallbackProd || 'AT').trim().toUpperCase() === 'MT' ? 'MT' : 'AT';
+  const prod = normalizeProductChoice(raw.product, fallbackProd);
   const srcRaw = String(raw.mediaSource || raw.source || 'drive').trim().toLowerCase();
   const mediaSource = ['drive', 'top_ads', 'multi_lang', 'local'].includes(srcRaw)
     ? srcRaw
@@ -479,11 +490,12 @@ function rowsToBaseGroups(rows, { defaultState = '', defaultProduct = 'AT', defa
     if (!offerRaw) continue;
     if (/^units|spend|cpt|total$/i.test(offerRaw)) continue;
 
-    const prod = String(prodRaw || defaultProduct || 'AT').toUpperCase() === 'MT' ? 'MT' : 'AT';
+    const prod = normalizeProductChoice(prodRaw, defaultProduct || 'AT');
     const grpName = (colGroup >= 0 ? cell(colGroup) : '') || currentSectionTpl || defaultGroupName || `${state || 'PAN India'} ${prod} Base`.trim();
     const isMl = /multi[_\s-]*lang/i.test(colSrc >= 0 ? cell(colSrc) : '') || /multi[_\s-]*lang/i.test(langRaw);
     const mediaSource = isMl ? 'multi_lang' : (colSrc >= 0 ? cell(colSrc) : 'drive');
-    const offer = matchOfferFolderName(offerRaw, offersByProduct[prod] || []);
+    const offerPool = prod === 'BOTH' ? Array.from(new Set([...(offersByProduct.AT || []), ...(offersByProduct.MT || [])])) : (offersByProduct[prod] || []);
+    const offer = matchOfferFolderName(offerRaw, offerPool);
     const key = `${grpName.toLowerCase()}::${String(state || '').toLowerCase()}::${prod}`;
     if (!groupsMap.has(key)) {
       groupsMap.set(key, {
@@ -545,13 +557,15 @@ async function buildBootstrapPayload(session) {
     },
     teamStatus: getTeamStatusPayload(),
     accounts: getAccountPublicList(),
-    products: ['AT', 'MT'],
+    products: ['AT', 'MT', 'BOTH'],
     offersByProduct: { AT: atOffers, MT: mtOffers },
     states: (st.locations && st.locations.length ? st.locations.map(l => l.name) : LOCATION_PRESETS),
     locations: st.locations || [],
     languages: [],
     igPresets: st.igPresets,
     adCopies: st.adCopies,
+    mtAdCopies: st.mtAdCopies || {},
+    driveMemory: getDriveMemoryStats(),
     attributions: ['7-1-1', '1-1-1'],
     placements: ['Feed + Story + Reels (Dominant)', 'Feed + Reels', 'Feed Only', 'Automatic (Advantage+)'],
     partnerships: ['Auto', 'ON', 'OFF'],
@@ -677,9 +691,18 @@ async function handleValidateQueue(items, session) {
       } else if (!offer || !lang) {
         reason = !offer ? 'Missing Drive Root folder' : `No Language subfolder selected under "${offer}"`;
       } else {
-        const driveRes = await listFilesInDriveFolder(prod, offer, lang, startNum, { adNumbers: driveAdNumbers });
-        found = driveAdNumbers.length ? (driveRes.files || []) : (driveRes.files || []).slice(0, adsCount);
-        reason = driveRes.reason;
+        const mediaRes = await resolveAdSetMediaGroups({
+          product: prod,
+          offer,
+          lang,
+          adsCount,
+          driveStartNum: startNum,
+          driveAdNumbers,
+          mediaSource: 'drive',
+          driveOrder: as.driveOrder || item.driveOrder || ''
+        }, { acct });
+        found = mediaRes.groups || [];
+        reason = mediaRes.reason || 'OK';
       }
 
       if (!found.length) {
@@ -802,7 +825,9 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
       attribution: String(storedItem.attribution || '7-1-1'),
       goal: String(storedItem.goal || 'CPT').toUpperCase() === 'ROAS' ? 'ROAS' : 'CPT',
       minRoas: parseFloat(storedItem.minRoas) || 0,
-      destUrl: effectiveDestUrl(acct, storedItem.destUrl), // Settings → Accounts & Quota URL wins
+      destUrl: effectiveDestUrl(acct, storedItem.destUrl, storedItem.product || 'AT'),
+      _explicitDestUrl: String(storedItem.destUrl || '').trim(),
+      driveOrder: storedItem.driveOrder || acct.driveOrder || 'asc',
       launchStatus: effLaunchStatus === 'PAUSED' ? 'PAUSED' : 'ACTIVE'
     };
 
@@ -810,7 +835,8 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
       const driveAdNumbers = parseAdNumbersList(as.driveAdNumbers || as.driveAdNumbersText || '');
       const subSpec = {
         ...campSpec,
-        product: String(as.product || campSpec.product).toUpperCase(),
+        product: normalizeProductChoice(as.product, campSpec.product),
+        driveOrder: as.driveOrder || campSpec.driveOrder || acct.driveOrder || 'asc',
         offer: String(as.offer || '').trim(),
         lang: String(as.lang || '').trim(),
         budget: parseFloat(as.budget || campSpec.budget) || 500,
@@ -837,7 +863,7 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
           let driveReason = '';
           if (need > 0 && subSpec.offer) {
             try {
-              const m = await resolveAdSetMediaGroups({ ...subSpec, mediaSource: 'drive', adsCount: need });
+              const m = await resolveAdSetMediaGroups({ ...subSpec, mediaSource: 'drive', adsCount: need }, { acct });
               driveGroups = (m.groups || []).slice(0, need);
               driveReason = m.reason || '';
             } catch (e) {
@@ -877,7 +903,7 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
           if (needDrive > 0 && subSpec.offer && subSpec.lang) {
             try {
               const usedNums = new Set(chosen.map(x => Number(x.num) || adNumberFromName(x.adName)).filter(n => n > 0));
-              const m = await resolveAdSetMediaGroups({ ...subSpec, mediaSource: 'drive', driveStartNum: 1, adsCount: adsGoal });
+              const m = await resolveAdSetMediaGroups({ ...subSpec, mediaSource: 'drive', driveStartNum: 1, adsCount: adsGoal }, { acct });
               driveGroups = (m.groups || []).filter(g => !usedNums.has(Number(g.num)));
               driveReason = m.reason || '';
             } catch (e) {
@@ -895,8 +921,8 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
             reason: combined.length ? 'OK' : `No Top Ads (≤ ₹${subSpec.backupCpt}) or Drive creatives for ${subSpec.product} / ${subSpec.offer} / ${subSpec.lang}${driveReason ? ` (${driveReason})` : ''}`
           };
         }
-        const mediaRes = await resolveAdSetMediaGroups(subSpec);
-        return { aIdx, raw: as, subSpec, topAdsList: null, groups: mediaRes.groups || [], reason: mediaRes.reason || 'OK' };
+        const mediaRes = await resolveAdSetMediaGroups(subSpec, { acct });
+        return { aIdx, raw: as, subSpec, topAdsList: null, groups: mediaRes.groups || [], wrapResets: mediaRes.wrapResets || [], reason: mediaRes.reason || 'OK' };
       } catch (e) {
         return { aIdx, raw: as, subSpec, topAdsList: null, groups: [], reason: e.message || 'Drive lookup failed' };
       }
@@ -2342,29 +2368,67 @@ const server = http.createServer(async (req, res) => {
 
     // ── GOOGLE DRIVE API ROUTES ──
     if (req.method === 'GET' && pathname === '/api/drive/offers') {
-      const prod = reqUrl.searchParams.get('product') || 'AT';
-      const offers = await getRootsForProduct(prod, reqUrl.searchParams.get('refresh') === '1');
-      return sendJson(res, 200, { ok: true, product: prod, offers });
+      const rawProd = String(reqUrl.searchParams.get('product') || 'AT').trim().toUpperCase();
+      const refresh = reqUrl.searchParams.get('refresh') === '1';
+      if (rawProd === 'BOTH') {
+        const [at, mt] = await Promise.all([
+          getRootsForProduct('AT', refresh).catch(() => []),
+          getRootsForProduct('MT', refresh).catch(() => [])
+        ]);
+        const offers = Array.from(new Set([...(at || []), ...(mt || [])]));
+        return sendJson(res, 200, { ok: true, product: 'BOTH', offers, offersByProduct: { AT: at, MT: mt } });
+      }
+      const offers = await getRootsForProduct(rawProd, refresh);
+      return sendJson(res, 200, { ok: true, product: rawProd, offers });
     }
 
     if (req.method === 'GET' && pathname === '/api/drive/languages') {
-      const prod = reqUrl.searchParams.get('product') || 'AT';
+      const rawProd = String(reqUrl.searchParams.get('product') || 'AT').trim().toUpperCase();
       const offer = reqUrl.searchParams.get('offer') || '';
       const refresh = reqUrl.searchParams.get('refresh') === '1';
-      const languages = offer ? await getLanguagesForOffer(prod, offer, refresh) : [];
-      return sendJson(res, 200, { ok: true, product: prod, offer, languages });
+      if (!offer) return sendJson(res, 200, { ok: true, product: rawProd, offer, languages: [] });
+      if (rawProd === 'BOTH') {
+        const [atLangs, mtLangs] = await Promise.all([
+          getLanguagesForOffer('AT', offer, refresh).catch(() => []),
+          getLanguagesForOffer('MT', offer, refresh).catch(() => [])
+        ]);
+        const merged = [];
+        const seen = new Set();
+        for (const l of [...(atLangs || []), ...(mtLangs || [])]) {
+          const k = String(l || '').trim().toLowerCase();
+          if (k && !seen.has(k)) { seen.add(k); merged.push(l); }
+        }
+        return sendJson(res, 200, { ok: true, product: 'BOTH', offer, languages: merged });
+      }
+      const languages = await getLanguagesForOffer(rawProd, offer, refresh);
+      return sendJson(res, 200, { ok: true, product: rawProd, offer, languages });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/drive/memory') {
+      return sendJson(res, 200, { ok: true, driveMemory: getDriveMemoryStats() });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/drive/memory/reset') {
+      if (!requireAdmin()) return;
+      const body = await readJsonBody(req);
+      clearAdsetDriveMemory(body.adsetId || '');
+      appendTeamActivity({ user: session.displayName, module: 'Drive Memory', account: 'ALL', summary: body.adsetId ? `Reset Drive memory for adset ${body.adsetId}` : 'Cleared full Drive memory' });
+      return sendJson(res, 200, { ok: true, driveMemory: getDriveMemoryStats() });
     }
 
     if (req.method === 'GET' && pathname === '/api/drive/preview') {
-      const prod = reqUrl.searchParams.get('product') || 'AT';
+      const prod = normalizeProductChoice(reqUrl.searchParams.get('product') || 'AT');
       const offer = reqUrl.searchParams.get('offer') || '';
       const lang = reqUrl.searchParams.get('lang') || '';
       const mediaSource = reqUrl.searchParams.get('mediaSource') || 'drive';
       const state = reqUrl.searchParams.get('state') || 'PAN India';
       const multiLangMode = reqUrl.searchParams.get('multiLangMode') || 'auto';
+      const acctName = String(reqUrl.searchParams.get('account') || '').trim().toUpperCase();
+      const directionParam = String(reqUrl.searchParams.get('direction') || '').trim().toLowerCase();
       const adNumbers = parseAdNumbersList(reqUrl.searchParams.get('adNums') || '');
       const start = adNumbers.length ? adNumbers[0] : (parseInt(reqUrl.searchParams.get('start') || '1', 10) || 1);
       const count = adNumbers.length ? adNumbers.length : (parseInt(reqUrl.searchParams.get('count') || '6', 10) || 6);
+      const previewAcct = acctName ? (loadStore().accounts[acctName] || null) : null;
 
       if (mediaSource === 'multi_lang') {
         if (!offer) {
@@ -2417,8 +2481,17 @@ const server = http.createServer(async (req, res) => {
         });
       }
 
-      const driveRes = await listFilesInDriveFolder(prod, offer, lang, start, { adNumbers });
-      const slice = adNumbers.length ? (driveRes.files || []) : (driveRes.files || []).slice(0, count);
+      const m = await resolveAdSetMediaGroups({
+        product: prod,
+        offer,
+        lang,
+        adsCount: count,
+        driveStartNum: start,
+        driveAdNumbers: adNumbers,
+        mediaSource: 'drive',
+        driveOrder: directionParam || (previewAcct && previewAcct.driveOrder) || 'asc'
+      }, { acct: previewAcct, directionOverride: directionParam });
+      const slice = (m.groups || []).slice(0, count);
       let pairedCount = 0;
       let videoCount = 0;
       let singleCount = 0;
@@ -2426,12 +2499,19 @@ const server = http.createServer(async (req, res) => {
         if (g.isPair) pairedCount++;
         else if (g.type === 'video') videoCount++;
         else singleCount++;
-        return { num: g.num, name: g.name, type: g.isPair ? 'pair' : g.type, isPair: g.isPair };
+        return {
+          product: g._product || (prod === 'BOTH' ? 'AT' : prod),
+          num: g.num,
+          name: g.name,
+          type: g.isPair ? 'pair' : g.type,
+          isPair: g.isPair
+        };
       });
       return sendJson(res, 200, {
         ok: true,
-        reason: driveRes.reason,
-        totalAvailable: (driveRes.files || []).length,
+        reason: m.reason,
+        direction: m.direction || directionParam || (previewAcct && previewAcct.driveOrder) || 'asc',
+        totalAvailable: (m.groups || []).length,
         selectedCount: items.length,
         pairedCount,
         videoCount,
@@ -2533,6 +2613,8 @@ const server = http.createServer(async (req, res) => {
         ig: extractNumericId(body.ig) || existing.ig || '',
         pixel: extractNumericId(body.pixel) || existing.pixel || '',
         destUrl: String(body.destUrl || '').trim() || existing.destUrl || DEFAULT_LINK,
+        mtDestUrl: body.mtDestUrl !== undefined ? String(body.mtDestUrl || '').trim() : (existing.mtDestUrl || ''),
+        driveOrder: body.driveOrder !== undefined ? normalizeDriveOrder(body.driveOrder) : normalizeDriveOrder(existing.driveOrder),
         realConv: String(body.realConv || '').trim() || existing.realConv || 'real purchase',
         partnerSponsor: extractNumericId(body.sponsor || body.partnerSponsor) || existing.partnerSponsor || DEFAULT_SPONSOR_PAGE,
         partner: resolvedPartner
@@ -2568,6 +2650,31 @@ const server = http.createServer(async (req, res) => {
       saveStore(st);
       const acct = getAccountPublicList().find(a => a.name === name);
       appendTeamActivity({ user: session.displayName, module: 'Accounts', account: name, summary: `Set Partnership -> ${st.accounts[name].partner === 'always_on' ? 'ON' : 'OFF'}` });
+      return sendJson(res, 200, { ok: true, account: acct, accounts: getAccountPublicList() });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/accounts/drive-order') {
+      const body = await readJsonBody(req);
+      const st = loadStore();
+      if (Array.isArray(body.ascAccounts) || Array.isArray(body.descAccounts) || (body.orders && typeof body.orders === 'object')) {
+        const ascSet = new Set((body.ascAccounts || []).map(x => String(x || '').trim().toUpperCase()));
+        const descSet = new Set((body.descAccounts || []).map(x => String(x || '').trim().toUpperCase()));
+        for (const [k, a] of Object.entries(st.accounts || {})) {
+          if (!a) continue;
+          if (body.orders && body.orders[k] !== undefined) a.driveOrder = normalizeDriveOrder(body.orders[k]);
+          else if (ascSet.has(k)) a.driveOrder = 'asc';
+          else if (descSet.has(k)) a.driveOrder = 'desc';
+        }
+        saveStore(st);
+        appendTeamActivity({ user: session.displayName, module: 'Drive Order', account: 'ALL', summary: `Updated account Drive order (Asc: ${Array.from(ascSet).join(',') || '—'} · Desc: ${Array.from(descSet).join(',') || '—'})` });
+        return sendJson(res, 200, { ok: true, accounts: getAccountPublicList() });
+      }
+      const name = String(body.name || body.account || '').trim().toUpperCase();
+      if (!name || !st.accounts[name]) return sendJson(res, 404, { ok: false, error: `Account "${name}" not found.` });
+      st.accounts[name].driveOrder = normalizeDriveOrder(body.driveOrder);
+      saveStore(st);
+      const acct = getAccountPublicList().find(a => a.name === name);
+      appendTeamActivity({ user: session.displayName, module: 'Drive Order', account: name, summary: `Set Drive Push Order -> ${st.accounts[name].driveOrder === 'desc' ? 'Bottom -> Top' : 'Top -> Bottom'}` });
       return sendJson(res, 200, { ok: true, account: acct, accounts: getAccountPublicList() });
     }
 
@@ -2848,9 +2955,13 @@ const server = http.createServer(async (req, res) => {
       const st = loadStore();
       if (body.adCopies && typeof body.adCopies === 'object') {
         st.adCopies = body.adCopies;
-        saveStore(st);
       }
-      return sendJson(res, 200, { ok: true, adCopies: st.adCopies });
+      if (body.mtAdCopies && typeof body.mtAdCopies === 'object') {
+        st.mtAdCopies = body.mtAdCopies;
+      }
+      saveStore(st);
+      appendTeamActivity({ user: session.displayName, module: 'Ad Copies', account: 'ALL', summary: 'Updated AT / MT Language Ad Copies' });
+      return sendJson(res, 200, { ok: true, adCopies: st.adCopies, mtAdCopies: st.mtAdCopies || {} });
     }
 
     // ── BASE AD SET GROUPS (SAVED REUSABLE AD SET STACKS BY STATE) ──
@@ -2865,7 +2976,7 @@ const server = http.createServer(async (req, res) => {
       st.baseGroups = Array.isArray(st.baseGroups) ? st.baseGroups : [];
       const name = String(body.name || '').trim();
       if (!name) return sendJson(res, 400, { ok: false, error: 'Base Group name is required.' });
-      const product = String(body.product || 'AT').trim().toUpperCase() === 'MT' ? 'MT' : 'AT';
+      const product = normalizeProductChoice(body.product, 'AT');
       const state = String(body.state || 'PAN India').trim();
       const rawAdsets = Array.isArray(body.adsets) ? body.adsets : [];
       const adsets = rawAdsets.map(a => normalizeBaseGroupAdSet(a, product)).filter(a => a.offer);

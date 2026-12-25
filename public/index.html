@@ -555,6 +555,7 @@
                   <select id="fProduct" onchange="onBuilderProductChange()" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-[#1877F2]">
                     <option value="AT">AT (Arjuna Tea)</option>
                     <option value="MT">MT (Milk Tea)</option>
+                    <option value="BOTH">AT + MT (50/50 Both)</option>
                   </select>
                 </div>
                 <div>
@@ -883,6 +884,7 @@
                   <select id="aslProduct" onchange="onAslProductChange()" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold">
                     <option value="AT">AT (Arjuna Tea)</option>
                     <option value="MT">MT (Milk Tea)</option>
+                    <option value="BOTH">AT + MT (50/50 Both)</option>
                   </select>
                   <button type="button" onclick="addAslAdSet()" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-blue-50 text-[#1877F2] hover:bg-blue-100">+ Row</button>
                 </div>
@@ -1540,6 +1542,21 @@
                 <span class="text-[10px] text-slate-500">At each time, every short ad set is topped up to that row's number of live ads. Click <b>Save Timer</b> after changes.</span>
               </div>
             </div>
+          </div>
+
+          <div id="pusherDriveOrderBar" class="bg-white rounded-2xl border border-indigo-200 p-3 shadow-sm space-y-2 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2 flex-wrap">
+                <span class="font-bold text-slate-900">Account Drive Order &amp; Memory</span>
+                <span class="text-[11px] text-slate-500">Click any account pill to switch ↑ Top→Bottom (1→N) vs ↓ Bottom→Top (N→1), or use Bulk below:</span>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <button type="button" onclick="applyBulkDriveOrder('asc')" class="px-2 py-1 rounded-lg bg-blue-50 text-[#1877F2] border border-blue-200 font-bold hover:bg-blue-100">Checked → Top→Bottom (1→N)</button>
+                <button type="button" onclick="applyBulkDriveOrder('desc')" class="px-2 py-1 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 font-bold hover:bg-indigo-100">Checked → Bottom→Top (N→1)</button>
+                <button type="button" onclick="applyInverseBulkDriveOrder('asc')" class="px-2 py-1 rounded-lg bg-slate-100 text-slate-800 border border-slate-300 font-semibold hover:bg-slate-200" title="Checked accounts go Top→Bottom; all unchecked go Bottom→Top">Checked ↑ · Rest ↓</button>
+              </div>
+            </div>
+            <div id="pusherDriveOrderPills" class="flex flex-wrap items-center gap-1.5"></div>
           </div>
 
           <div id="pusherApplyStatusBanner" class="hidden rounded-2xl border p-4 text-xs shadow-sm space-y-2"></div>
@@ -2758,6 +2775,7 @@
                 <select id="bgProductSelect" onchange="onBgProductChange()" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs">
                   <option value="AT">AT (Arjuna Tea)</option>
                   <option value="MT">MT (Milk Tea)</option>
+                  <option value="BOTH">AT + MT (50/50 Both)</option>
                 </select>
               </div>
               <div>
@@ -2976,6 +2994,22 @@
             </div>
           </div>
           <div id="accountsGrid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3"></div>
+          <div class="rounded-2xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-2.5 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p class="font-bold text-slate-900">Account-Wise Drive Push Order &amp; Memory</p>
+                <p class="text-[11px] text-slate-600">Tick accounts (e.g. MA1, MA3, FA1) and assign ↑ Top→Bottom (1→100→1) or ↓ Bottom→Top (100→1→100). Memory automatically skips already-pushed ads per ad set when new tops like #110 arrive.</p>
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span id="driveMemoryBadge" class="px-2 py-0.5 rounded-full bg-white border border-indigo-200 font-bold text-indigo-800">Memory: 0 sets</span>
+                <button type="button" onclick="applyBulkDriveOrder('asc')" class="px-2.5 py-1 rounded-lg bg-blue-600 text-white font-semibold hover:bg-blue-700">Checked → Top→Bottom</button>
+                <button type="button" onclick="applyBulkDriveOrder('desc')" class="px-2.5 py-1 rounded-lg bg-indigo-700 text-white font-semibold hover:bg-indigo-800">Checked → Bottom→Top</button>
+                <button type="button" onclick="applyInverseBulkDriveOrder('asc')" class="px-2.5 py-1 rounded-lg bg-slate-800 text-white font-semibold hover:bg-slate-900">Checked ↑ · Rest ↓</button>
+                <button type="button" onclick="resetAllDriveMemoryPrompt()" class="px-2.5 py-1 rounded-lg bg-white border border-rose-300 text-rose-700 font-semibold hover:bg-rose-50 admin-lockable">Reset Memory</button>
+              </div>
+            </div>
+            <div id="settingsDriveOrderPills" class="flex flex-wrap items-center gap-1.5"></div>
+          </div>
           <div class="rounded-2xl border border-amber-200 bg-amber-50/50 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
             <div>
               <p class="font-bold text-slate-900">Safe Quota Cleanup (51,000 Ads &amp; 10,000 Ad Sets limit)</p>
@@ -3063,7 +3097,38 @@
             <div id="libraryIgContainer" class="space-y-2 max-h-[380px] overflow-y-auto thin-scroll"></div>
           </div>
           <div class="space-y-3">
-            <h4 class="text-xs font-bold uppercase text-slate-600">Language Ad Copies (<span id="libCopyCount">0</span>)</h4>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <h4 class="text-xs font-bold uppercase text-slate-600">Language Ad Copies (<span id="libCopyCount">0</span>)</h4>
+                <div class="inline-flex rounded-lg bg-slate-100 p-0.5 text-[11px] font-bold">
+                  <button type="button" id="copyTabBtn-AT" onclick="switchAdCopyProductTab('AT')" class="px-2.5 py-1 rounded-md bg-white text-slate-900 shadow-xs">AT Texts</button>
+                  <button type="button" id="copyTabBtn-MT" onclick="switchAdCopyProductTab('MT')" class="px-2.5 py-1 rounded-md text-slate-600 hover:text-slate-900">MT Texts</button>
+                </div>
+              </div>
+              <button type="button" onclick="openAddEditAdCopyForm()" class="px-2.5 py-1 rounded-lg bg-[#1877F2] text-white text-xs font-semibold">+ Add / Edit Text</button>
+            </div>
+            <div id="adCopyEditorForm" class="hidden rounded-xl border border-indigo-200 bg-indigo-50/50 p-3 space-y-2 text-xs">
+              <div class="flex items-center justify-between">
+                <span id="adCopyFormTitle" class="font-bold text-indigo-950">Edit Language Text</span>
+                <button type="button" onclick="closeAdCopyEditorForm()" class="text-slate-500 hover:text-slate-800 font-bold">✕</button>
+              </div>
+              <div class="grid grid-cols-2 gap-2">
+                <input id="acLangInput" type="text" placeholder="Language (e.g. Hindi, English, Marathi)" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold" />
+                <select id="acCtaInput" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold">
+                  <option value="ORDER_NOW">ORDER_NOW</option>
+                  <option value="SHOP_NOW">SHOP_NOW</option>
+                  <option value="LEARN_MORE">LEARN_MORE</option>
+                  <option value="BUY_NOW">BUY_NOW</option>
+                </select>
+              </div>
+              <input id="acHeadlineInput" type="text" placeholder="Headline" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5" />
+              <textarea id="acPrimaryTextInput" rows="3" placeholder="Primary Text (leave blank on MT to inherit AT text)" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"></textarea>
+              <input id="acDescInput" type="text" placeholder="Description (optional)" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5" />
+              <div class="flex justify-end gap-2">
+                <button type="button" onclick="closeAdCopyEditorForm()" class="px-3 py-1 rounded-lg bg-white border border-slate-300 font-semibold">Cancel</button>
+                <button type="button" onclick="saveAdCopyFromForm()" class="px-3 py-1 rounded-lg bg-[#1877F2] text-white font-semibold">Save Text</button>
+              </div>
+            </div>
             <div id="libraryCopiesContainer" class="space-y-2 max-h-[420px] overflow-y-auto thin-scroll"></div>
           </div>
         </div>
@@ -3376,8 +3441,18 @@
           </select>
         </div>
         <div><label class="block font-semibold mb-1">Partner Sponsor Page ID</label><input id="accSponsor" type="text" placeholder="Optional sponsor page ID" class="w-full rounded-xl border border-slate-300 px-3 py-2" /></div>
+        <div>
+          <label class="block font-semibold mb-1">Drive Push Order</label>
+          <select id="accDriveOrder" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-semibold">
+            <option value="asc">Top → Bottom (1, 2, 3... → 1)</option>
+            <option value="desc">Bottom → Top (Max... → 1 → Max)</option>
+          </select>
+        </div>
       </div>
-      <div class="text-xs"><label class="block font-semibold mb-1">Destination URL</label><input id="accDestUrl" type="url" class="w-full rounded-xl border border-slate-300 px-3 py-2" /></div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+        <div><label class="block font-semibold mb-1">AT Destination URL (Default)</label><input id="accDestUrl" type="url" class="w-full rounded-xl border border-slate-300 px-3 py-2" /></div>
+        <div><label class="block font-semibold mb-1">MT Destination URL (for MT ads)</label><input id="accMtDestUrl" type="url" placeholder="Optional MT link (blank = AT URL)" class="w-full rounded-xl border border-slate-300 px-3 py-2" /></div>
+      </div>
       <div class="text-xs"><label class="block font-semibold mb-1">Graph API Token (leave blank to keep existing)</label><textarea id="accToken" rows="2" class="w-full rounded-xl border border-slate-300 px-3 py-2"></textarea></div>
       <div id="accModalStatus" class="hidden rounded-xl p-2.5 text-xs font-medium"></div>
       <div class="flex justify-end gap-2 pt-2">
