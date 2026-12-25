@@ -3964,7 +3964,7 @@
         </div>
         <div>
           <label class="block font-semibold text-emerald-900 mb-1">Top Ads per Ad Set (all)</label>
-          <input id="topAdSetsAdsPerSet" type="number" min="1" max="20" step="1" placeholder="All winners" oninput="renderTopAdSetsPerSet()" class="w-full rounded-lg border border-emerald-300 bg-emerald-50/40 px-2.5 py-1.5 font-bold text-emerald-900" />
+          <input id="topAdSetsAdsPerSet" type="number" value="6" min="1" max="20" step="1" placeholder="6" oninput="renderTopAdSetsPerSet()" class="w-full rounded-lg border border-emerald-300 bg-emerald-50/40 px-2.5 py-1.5 font-bold text-emerald-900" />
         </div>
       </div>
       <div class="flex flex-wrap items-center gap-2 px-2.5 py-1.5 rounded-lg bg-amber-50/70 border border-amber-200 text-[11px]">
@@ -4004,6 +4004,7 @@
           <select id="topAdSetsTgtStateFilter" onchange="renderTopAdSetsDeployCampaigns()" class="shrink-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold"><option value="ALL">All States</option></select>
           <input id="topAdSetsTgtSearch" type="text" oninput="renderTopAdSetsDeployCampaigns()" placeholder="Filter by State, Name, Account..." class="flex-1 min-w-[160px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5" />
           <button type="button" onclick="toggleTopAdSetsDeployAllVisible()" class="shrink-0 px-3 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 font-semibold">Select All</button>
+          <button type="button" onclick="clearTopAdSetsDeploySelection()" class="shrink-0 px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 font-semibold">Clear</button>
         </div>
         <div class="flex flex-wrap sm:flex-nowrap items-center gap-2">
           <input id="topAdSetsCampIdsInput" type="text" oninput="renderTopAdSetsDeployCampaigns()" placeholder="Or paste exact Target Campaign ID(s) — comma or space separated (shows in your exact order)..." class="flex-1 min-w-[200px] rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 font-mono text-[11px]" />
@@ -4012,9 +4013,12 @@
       </div>
       <div id="topAdSetsDeployNotice" class="hidden rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800"></div>
       <div id="topAdSetsDeployCampList" class="space-y-1 max-h-64 overflow-y-auto thin-scroll border border-slate-200 rounded-xl p-2 bg-slate-50"></div>
-      <div class="flex justify-end gap-2 pt-1">
-        <button onclick="closeModal('modalTopAdSetsDeploy')" class="px-4 py-2 rounded-xl font-semibold bg-slate-100">Cancel</button>
-        <button onclick="confirmTopAdSetsDeployExecution()" class="px-4 py-2 rounded-xl font-semibold bg-indigo-600 text-white hover:bg-indigo-700">Push Top Ad Sets Now</button>
+      <div class="flex items-center justify-between gap-2 pt-1">
+        <span id="topAdSetsSelCount" class="text-[11px] font-semibold text-slate-600">0 campaign(s) selected</span>
+        <div class="flex items-center gap-2">
+          <button onclick="closeModal('modalTopAdSetsDeploy')" class="px-4 py-2 rounded-xl font-semibold bg-slate-100">Cancel</button>
+          <button id="btnConfirmTopAdSetsDeploy" onclick="confirmTopAdSetsDeployExecution()" class="px-4 py-2 rounded-xl font-semibold bg-indigo-600 text-white hover:bg-indigo-700">Push Top Ad Sets Now</button>
+        </div>
       </div>
     </div>
   </div>

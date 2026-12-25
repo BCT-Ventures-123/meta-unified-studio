@@ -3849,9 +3849,13 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/api/top-ads/launch') {
       const body = await readJsonBody(req);
       const sourceAds = Array.isArray(body.sourceAds) ? body.sourceAds : [];
-      const targets = Array.isArray(body.targets) ? body.targets : [];
+      const rawTargets = Array.isArray(body.targets) ? body.targets : [];
+      const allowedAccounts = Array.isArray(body.allowedAccounts) ? body.allowedAccounts.map(a => String(a || '').trim().toUpperCase()).filter(Boolean) : ['ALL'];
+      const allowAll = !allowedAccounts.length || allowedAccounts.includes('ALL');
+      const allowSet = new Set(allowedAccounts);
+      const targets = allowAll ? rawTargets : rawTargets.filter(t => allowSet.has(String(t.account || '').trim().toUpperCase()));
       if (!sourceAds.length) return sendJson(res, 400, { ok: false, error: 'Select at least one Top Ad.' });
-      if (!targets.length) return sendJson(res, 400, { ok: false, error: 'Select at least one target ad set or campaign.' });
+      if (!targets.length) return sendJson(res, 400, { ok: false, error: allowAll ? 'Select at least one target ad set or campaign.' : `No selected targets belong to account(s): ${allowedAccounts.join(', ')}.` });
 
       const accts = Array.from(new Set(targets.map(t => String(t.account || '').toUpperCase()).filter(Boolean)));
       const preflight = preFlightCheckAccounts(accts, targets.length * sourceAds.length * 2, { allowBusyQueue: true });
@@ -3865,7 +3869,9 @@ const server = http.createServer(async (req, res) => {
         targetMode: validModes.includes(body.targetMode) ? body.targetMode : 'existing_adset',
         relaunchStyle: body.relaunchStyle === 'fresh_copy' ? 'fresh_copy' : 'unpause',
         targets,
-        maxAds: body.maxAds || 20,
+        allowedAccounts,
+        maxAds: body.maxAds || 6,
+        maxAdsetsPerCamp: body.maxAdsetsPerCamp ? parseInt(body.maxAdsetsPerCamp, 10) : null,
         targetTotalMode: body.targetTotalMode !== false,
         trimToCap: !!body.trimToCap,
         matchSameRootLang: body.matchSameRootLang !== false,
@@ -3887,9 +3893,13 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/api/top-ads/launch-adsets') {
       const body = await readJsonBody(req);
       const sourceAdSets = Array.isArray(body.sourceAdSets) ? body.sourceAdSets : [];
-      const targetCampaigns = Array.isArray(body.targetCampaigns) ? body.targetCampaigns : [];
+      const rawCampaigns = Array.isArray(body.targetCampaigns) ? body.targetCampaigns : [];
+      const allowedAccounts = Array.isArray(body.allowedAccounts) ? body.allowedAccounts.map(a => String(a || '').trim().toUpperCase()).filter(Boolean) : ['ALL'];
+      const allowAll = !allowedAccounts.length || allowedAccounts.includes('ALL');
+      const allowSet = new Set(allowedAccounts);
+      const targetCampaigns = allowAll ? rawCampaigns : rawCampaigns.filter(c => allowSet.has(String(c.account || '').trim().toUpperCase()));
       if (!sourceAdSets.length) return sendJson(res, 400, { ok: false, error: 'Select at least one Top Ad Set.' });
-      if (!targetCampaigns.length) return sendJson(res, 400, { ok: false, error: 'Select at least one Target Campaign.' });
+      if (!targetCampaigns.length) return sendJson(res, 400, { ok: false, error: allowAll ? 'Select at least one Target Campaign.' : `No selected campaigns belong to account(s): ${allowedAccounts.join(', ')}.` });
 
       const accts = Array.from(new Set(targetCampaigns.map(c => String(c.account || '').toUpperCase()).filter(Boolean)));
       const preflight = preFlightCheckAccounts(accts, targetCampaigns.length * sourceAdSets.length * 4, { allowBusyQueue: true });
@@ -3900,6 +3910,7 @@ const server = http.createServer(async (req, res) => {
       launchTopAdSetsIntoCampaigns({
         sourceAdSets,
         targetCampaigns,
+        allowedAccounts,
         maxAdsetsPerCamp: parseInt(body.maxAdsetsPerCamp, 10) || 10,
         budgetRs: body.budgetRs ? parseFloat(body.budgetRs) : null,
         bidRs: body.bidRs ? parseFloat(body.bidRs) : null,

@@ -13860,17 +13860,21 @@ async function deploySelectedCrossStateToAllMatching() {
   if (!sourceAds.length) return showErrorBanner('Tick at least one missing Top Ad first.');
   const tgtAsId = document.getElementById('topAdsTgtAdsetSelect')?.value || '';
   const tgtStates = window.StateMulti ? StateMulti.list('topAdsTgtState') : ((document.getElementById('topAdsTgtState')?.value && document.getElementById('topAdsTgtState').value !== 'ALL_OTHER') ? [document.getElementById('topAdsTgtState').value] : []);
+  const allowedAccts = window.AcctMulti ? AcctMulti.list('topAdsAccountFilter') : ['ALL'];
+  const inMainAcct = a => !window.AcctMulti || AcctMulti.has('topAdsAccountFilter', a);
   const idxMap = data.adsetCreativeIndex || {};
+  const maxAds = Math.max(1, Math.min(50, parseInt(document.getElementById('topDeployMaxAds')?.value || '6', 10) || 6));
 
   let targets = [];
   if (tgtAsId && idxMap[tgtAsId]) {
+    if (!inMainAcct(idxMap[tgtAsId].account)) return showErrorBanner(`Focused target ad set belongs to ${idxMap[tgtAsId].account}, which is excluded by your Account filter.`);
     targets = [{ ...idxMap[tgtAsId] }];
   } else {
     targets = getMatchingExistingAdsetsForAds(sourceAds, { targetStateFilter: tgtStates })
-      .filter(m => sourceAds.some(a => a.product === m.product && uiRootKey(a.offer) === uiRootKey(m.offer) && uiLangOrHindi(a.lang).toLowerCase() === uiLangOrHindi(m.lang).toLowerCase() && m.state !== a.state && !isAdAlreadyInIndexMeta(a, m)))
+      .filter(m => inMainAcct(m.account) && sourceAds.some(a => a.product === m.product && uiRootKey(a.offer) === uiRootKey(m.offer) && uiLangOrHindi(a.lang).toLowerCase() === uiLangOrHindi(m.lang).toLowerCase() && m.state !== a.state && !isAdAlreadyInIndexMeta(a, m)))
       .map(m => ({ ...m }));
   }
-  if (!targets.length) return showErrorBanner('No matching existing ad sets in Target State(s) are missing the selected Top Ad(s).');
+  if (!targets.length) return showErrorBanner('No matching existing ad sets in Target State(s) & selected Account(s) are missing the selected Top Ad(s).');
 
   await withBusyAction('top_ads_push', 'Pushing Top Ads to Existing Ad Sets...', `Pushing ${sourceAds.length} Top Ad(s) into ${targets.length} existing same-Root/Lang ad set(s) (skipping duplicates)...`, null, async () => {
     try {
@@ -13880,12 +13884,14 @@ async function deploySelectedCrossStateToAllMatching() {
           sourceAds,
           targetMode: 'existing_adset',
           targets,
-          maxAds: 50
+          allowedAccounts: allowedAccts,
+          maxAds,
+          targetTotalMode: true
         })
       });
       STATE.activeTopAdsJobId = res.jobId || null;
-      showLiveBanner(15, `Pushing ${sourceAds.length} Top Ad(s) into ${targets.length} existing ad set(s)...`);
-      renderApplyBannerProgress('topAdsStatusBanner', `Pushing ${sourceAds.length} missing Top Ad(s) into ${targets.length} matching existing ad set(s)...`);
+      showLiveBanner(15, `Pushing ${sourceAds.length} Top Ad(s) into ${targets.length} existing ad set(s) (Target Cap ${maxAds})...`);
+      renderApplyBannerProgress('topAdsStatusBanner', `Pushing missing Top Ad(s) up to Target ${maxAds} active across ${targets.length} matching existing ad set(s)...`);
     } catch (e) { showErrorBanner(e.message); }
   });
 }
@@ -14090,11 +14096,16 @@ async function openTopAdSetsDeployModal(leverKind) {
   const roasEl = document.getElementById('topAdSetsRoas');
   if (roasEl) roasEl.value = '';
   const perSetEl = document.getElementById('topAdSetsAdsPerSet');
-  if (perSetEl) perSetEl.value = '';
+  if (perSetEl) perSetEl.value = '6';
   const idInput = document.getElementById('topAdSetsCampIdsInput');
   if (idInput) idInput.value = '';
+  if (window.AcctMulti) {
+    const mainAccts = AcctMulti.list('topAdsAccountFilter');
+    AcctMulti.set('topAdSetsTgtAcctFilter', mainAccts.length ? mainAccts : ['ALL'], true);
+  }
   STATE.topAdSetsDeployCtx.perSet = {};
   renderTopAdSetsPerSet();
+  updateTopAdSetsSelBadge();
   document.getElementById('modalTopAdSetsDeploy').classList.remove('hidden');
   await reloadTopAdSetsDeployCampaigns(leverKind);
 }
@@ -14116,11 +14127,12 @@ function topAdSetCampNeedMeta(c, sourceAdSets, maxCap) {
     if (sa.offer && sa.lang && existingRL.has(key)) alreadyHaveCount++;
   }
   const newNeededCount = Math.max(0, matchingSets.length - alreadyHaveCount);
+  const willPushCount = Math.min(slotsLeft, newNeededCount);
   const langBlocked = matchingSets.length === 0;
   const full = !langBlocked && slotsLeft <= 0;
   const alreadyHasAll = !langBlocked && !full && newNeededCount === 0;
-  const actionable = !langBlocked && !full && !alreadyHasAll;
-  return { activeCnt, slotsLeft, matchingCount: matchingSets.length, alreadyHaveCount, newNeededCount, langBlocked, full, alreadyHasAll, actionable };
+  const actionable = !langBlocked && !full && !alreadyHasAll && willPushCount > 0;
+  return { activeCnt, slotsLeft, matchingCount: matchingSets.length, alreadyHaveCount, newNeededCount, willPushCount, langBlocked, full, alreadyHasAll, actionable };
 }
 
 async function reloadTopAdSetsDeployCampaigns(initialLeverKind = null) {
@@ -14143,20 +14155,10 @@ async function reloadTopAdSetsDeployCampaigns(initialLeverKind = null) {
         stEl.innerHTML = `<option value="ALL">All States (${states.length})</option>` + states.map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join('');
         if (window.StateMulti) StateMulti.refresh('topAdSetsTgtStateFilter');
       }
-      const maxCap = Math.max(1, Math.min(20, parseInt(document.getElementById('topAdSetsMaxPerCamp')?.value || '10', 10) || 10));
+      // Never auto-select campaigns across accounts; only pre-filter target states if explicitly selected
       if (initialLeverKind === 'state') {
-        const srcStates = window.StateMulti ? StateMulti.list('topAdsSrcState') : ((document.getElementById('topAdsSrcState')?.value || '') ? [document.getElementById('topAdsSrcState').value] : []);
         const tgtStates = window.StateMulti ? StateMulti.list('topAdsTgtState') : ((document.getElementById('topAdsTgtState')?.value && document.getElementById('topAdsTgtState').value !== 'ALL_OTHER') ? [document.getElementById('topAdsTgtState').value] : []);
         if (tgtStates.length && window.StateMulti) StateMulti.set('topAdSetsTgtStateFilter', tgtStates, true);
-        STATE.topAdSetsDeployCtx.campaigns.forEach(c => {
-          const m = topAdSetCampNeedMeta(c, STATE.topAdSetsDeployCtx.sourceAdSets, maxCap);
-          if (!m.actionable) return;
-          if (tgtStates.length) {
-            if (tgtStates.includes(c.state)) STATE.topAdSetsDeployCtx.selectedCampIds.add(c.campaignId);
-          } else if (!srcStates.length || !srcStates.includes(c.state)) {
-            STATE.topAdSetsDeployCtx.selectedCampIds.add(c.campaignId);
-          }
-        });
       }
       renderTopAdSetsDeployCampaigns();
     }
@@ -14194,10 +14196,12 @@ function selectTopAdSetsByPastedIds() {
   const idQ = document.getElementById('topAdSetsCampIdsInput')?.value || '';
   const pastedIds = idQ.split(/[\s,;|\n]+/).map(s => s.trim()).filter(Boolean);
   if (!pastedIds.length) return showToast('Paste at least one Campaign ID first.', 'warn');
-  const maxCap = Math.max(1, Math.min(20, parseInt(document.getElementById('topAdSetsMaxPerCamp')?.value || '10', 10) || 10));
+  const maxCap = Math.max(1, Math.min(50, parseInt(document.getElementById('topAdSetsMaxPerCamp')?.value || '10', 10) || 10));
   let matched = 0;
   let blocked = 0;
   (ctx.campaigns || []).forEach(c => {
+    if (!AcctMulti.has('topAdSetsTgtAcctFilter', c.account)) return;
+    if (window.StateMulti && !StateMulti.has('topAdSetsTgtStateFilter', c.state || 'Unmapped')) return;
     if (!pastedIds.some(pid => String(c.campaignId) === pid || String(c.campaignId).includes(pid))) return;
     const m = topAdSetCampNeedMeta(c, ctx.sourceAdSets, maxCap);
     if (m.actionable) {
@@ -14208,7 +14212,23 @@ function selectTopAdSetsByPastedIds() {
     }
   });
   renderTopAdSetsDeployCampaigns();
-  showToast(`Checked ${matched} needing Campaign ID(s)${blocked ? ` (${blocked} skipped — Full / Already Has All / Lang Rule)` : ''}.`, matched ? 'success' : 'warn');
+  showToast(`Checked ${matched} needing Campaign ID(s) in current filter${blocked ? ` (${blocked} skipped — Full / Already Has All / Lang Rule)` : ''}.`, matched ? 'success' : 'warn');
+}
+
+function updateTopAdSetsSelBadge() {
+  const ctx = STATE.topAdSetsDeployCtx;
+  const cnt = ctx ? ctx.selectedCampIds.size : 0;
+  const el = document.getElementById('topAdSetsSelCount');
+  if (el) el.textContent = `${cnt} campaign(s) selected`;
+  const btn = document.getElementById('btnConfirmTopAdSetsDeploy');
+  if (btn) btn.textContent = cnt ? `Push Top Ad Sets Now (${cnt} selected)` : 'Push Top Ad Sets Now';
+}
+
+function clearTopAdSetsDeploySelection() {
+  if (!STATE.topAdSetsDeployCtx) return;
+  STATE.topAdSetsDeployCtx.selectedCampIds.clear();
+  document.querySelectorAll('.top-adsets-camp-chk').forEach(c => { c.checked = false; });
+  updateTopAdSetsSelBadge();
 }
 
 function renderTopAdSetsDeployCampaigns() {
@@ -14227,7 +14247,13 @@ function renderTopAdSetsDeployCampaigns() {
       noticeEl.innerHTML = '';
     }
   }
-  const maxCap = Math.max(1, Math.min(20, parseInt(document.getElementById('topAdSetsMaxPerCamp')?.value || '10', 10) || 10));
+  const maxCap = Math.max(1, Math.min(50, parseInt(document.getElementById('topAdSetsMaxPerCamp')?.value || '10', 10) || 10));
+  // Prune any selection outside active Account/State filters so hidden accounts never push
+  (ctx.campaigns || []).forEach(c => {
+    if (!AcctMulti.has('topAdSetsTgtAcctFilter', c.account) || (window.StateMulti && !StateMulti.has('topAdSetsTgtStateFilter', c.state || 'Unmapped'))) {
+      ctx.selectedCampIds.delete(c.campaignId);
+    }
+  });
   const onlyActionable = !!document.getElementById('topAdSetsOnlyActionable')?.checked;
   const hasPastedIds = !!(document.getElementById('topAdSetsCampIdsInput')?.value || '').trim();
   const baseList = getFilteredTopAdSetsDeployCampaigns();
@@ -14258,7 +14284,7 @@ function renderTopAdSetsDeployCampaigns() {
         ? `${m.activeCnt}/${maxCap} active (Full — won't push)`
         : m.alreadyHasAll
           ? `${m.activeCnt}/${maxCap} · All ${m.matchingCount} Root/Lang already exist (Skip)`
-          : `${m.activeCnt}/${maxCap} · +${m.newNeededCount} new${m.alreadyHaveCount ? ` (${m.alreadyHaveCount} already exist)` : ''}`;
+          : `${m.activeCnt}/${maxCap} · +${m.willPushCount} fits${m.newNeededCount > m.willPushCount ? ` (${m.newNeededCount} selected)` : ''}${m.alreadyHaveCount ? ` (${m.alreadyHaveCount} already exist)` : ''}`;
     const capCls = m.langBlocked ? 'text-amber-700 font-bold' : (m.full ? 'text-rose-600 font-bold' : (m.alreadyHasAll ? 'text-slate-500 font-semibold' : 'text-emerald-700 font-bold'));
     const isChecked = !disabled && ctx.selectedCampIds.has(c.campaignId);
     const campGoalBadge = c.isRoas
@@ -14267,7 +14293,7 @@ function renderTopAdSetsDeployCampaigns() {
     return `
       <label class="flex items-center justify-between gap-2 p-1.5 rounded ${disabled ? 'opacity-55 cursor-not-allowed' : 'hover:bg-white cursor-pointer'}">
         <span class="flex items-center gap-2 min-w-0">
-          <input type="checkbox" ${isChecked ? 'checked' : ''} ${disabled ? 'disabled' : ''} onchange="STATE.topAdSetsDeployCtx.selectedCampIds[this.checked ? 'add' : 'delete']('${esc(c.campaignId)}')" class="top-adsets-camp-chk" data-cid="${esc(c.campaignId)}" />
+          <input type="checkbox" ${isChecked ? 'checked' : ''} ${disabled ? 'disabled' : ''} onchange="STATE.topAdSetsDeployCtx.selectedCampIds[this.checked ? 'add' : 'delete']('${esc(c.campaignId)}');updateTopAdSetsSelBadge();" class="top-adsets-camp-chk" data-cid="${esc(c.campaignId)}" />
           <strong class="shrink-0">${esc(c.account)}</strong>
           <span class="text-indigo-700 font-semibold shrink-0">${esc(c.state)}</span>
           ${campGoalBadge}
@@ -14277,6 +14303,7 @@ function renderTopAdSetsDeployCampaigns() {
         <span class="text-[10px] shrink-0 ${capCls}">${esc(capTxt)}</span>
       </label>`;
   }).join('') || `<p class="p-4 text-center text-slate-400">${baseList.length && onlyActionable ? 'All matching campaigns are already Full or already contain these Root/Lang ad sets (uncheck "Only Needing New Sets" to inspect).' : 'No campaigns match filters or pasted IDs.'}</p>`;
+  updateTopAdSetsSelBadge();
 }
 
 function toggleTopAdSetsDeployAllVisible() {
@@ -14287,6 +14314,7 @@ function toggleTopAdSetsDeployAllVisible() {
     const cid = c.getAttribute('data-cid');
     if (cid && STATE.topAdSetsDeployCtx) STATE.topAdSetsDeployCtx.selectedCampIds[!all ? 'add' : 'delete'](cid);
   });
+  updateTopAdSetsSelBadge();
 }
 
 // Ordered ads for a new Top Ad Set: winners (≤ Max CPT, best CPT first), then other ads from the
@@ -14314,12 +14342,12 @@ function topAdSetsEffective(srcAs) {
   const ctx = STATE.topAdSetsDeployCtx || {};
   const own = (ctx.perSet && ctx.perSet[srcAs.adsetId]) || {};
   const num = v => { const n = parseFloat(v); return (Number.isFinite(n) && n > 0) ? n : null; };
-  const adsCount = num(own.adsCount) || topAdSetsNum('topAdSetsAdsPerSet');
+  const adsCount = num(own.adsCount) || topAdSetsNum('topAdSetsAdsPerSet') || 6;
   return {
     budgetRs: num(own.budgetRs) || topAdSetsNum('topAdSetsBudget'),
     bidRs: num(own.bidRs) || topAdSetsNum('topAdSetsBid'),
     roas: num(own.roas) || topAdSetsNum('topAdSetsRoas'),
-    adsCount: adsCount ? Math.max(1, Math.min(20, Math.round(adsCount))) : null
+    adsCount: Math.max(1, Math.min(20, Math.round(adsCount)))
   };
 }
 
@@ -14338,7 +14366,7 @@ function renderTopAdSetsPerSet() {
   const allBudget = topAdSetsNum('topAdSetsBudget');
   const allBid = topAdSetsNum('topAdSetsBid');
   const allRoas = topAdSetsNum('topAdSetsRoas');
-  const allAds = topAdSetsNum('topAdSetsAdsPerSet');
+  const allAds = topAdSetsNum('topAdSetsAdsPerSet') || 6;
   el.innerHTML = `<table class="w-full text-[11px]">
     <thead class="bg-slate-50 text-slate-500 uppercase text-[10px]"><tr><th class="p-1.5 text-left">Ad set</th><th class="p-1.5 text-left">Ads that will go</th><th class="p-1.5">Budget ₹</th><th class="p-1.5 text-sky-800">Cost Cap ₹</th><th class="p-1.5 text-violet-800">ROAS x</th><th class="p-1.5">Ads</th></tr></thead>
     <tbody class="divide-y divide-slate-100">${ctx.sourceAdSets.map(s => {
@@ -14369,13 +14397,16 @@ function renderTopAdSetsPerSet() {
 async function confirmTopAdSetsDeployExecution() {
   const ctx = STATE.topAdSetsDeployCtx;
   if (!ctx || !ctx.campaigns) return;
-  const maxAdsetsPerCamp = Math.max(1, Math.min(20, parseInt(document.getElementById('topAdSetsMaxPerCamp')?.value || '10', 10) || 10));
+  const maxAdsetsPerCamp = Math.max(1, Math.min(50, parseInt(document.getElementById('topAdSetsMaxPerCamp')?.value || '10', 10) || 10));
   const bgt = parseFloat(document.getElementById('topAdSetsBudget')?.value || '');
   const bid = parseFloat(document.getElementById('topAdSetsBid')?.value || '');
   const roasVal = parseFloat(document.getElementById('topAdSetsRoas')?.value || '');
   const ignoreLangLock = false; // always on
-  const targetCampaigns = ctx.campaigns.filter(c => ctx.selectedCampIds.has(c.campaignId) && topAdSetCampNeedMeta(c, ctx.sourceAdSets, maxAdsetsPerCamp).actionable);
-  if (!targetCampaigns.length) return showErrorBanner('Select at least one target campaign that is not Full and needs new Root/Lang ad sets.');
+  const allowedAccounts = window.AcctMulti ? AcctMulti.list('topAdSetsTgtAcctFilter') : ['ALL'];
+  const inAcct = a => !window.AcctMulti || AcctMulti.has('topAdSetsTgtAcctFilter', a);
+  const inState = stName => !window.StateMulti || StateMulti.has('topAdSetsTgtStateFilter', stName || 'Unmapped');
+  const targetCampaigns = ctx.campaigns.filter(c => ctx.selectedCampIds.has(c.campaignId) && inAcct(c.account) && inState(c.state) && topAdSetCampNeedMeta(c, ctx.sourceAdSets, maxAdsetsPerCamp).actionable);
+  if (!targetCampaigns.length) return showErrorBanner('Select at least one target campaign in the chosen Account/State that is not Full and needs new Root/Lang ad sets.');
 
   closeModal('modalTopAdSetsDeploy');
   try {
@@ -14389,6 +14420,7 @@ async function confirmTopAdSetsDeployExecution() {
           return { ...s, ads: eff.adsCount ? [...winners, ...fillers] : s.ads, adsCount: eff.adsCount, budgetRs: eff.budgetRs, bidRs: eff.bidRs, roas: eff.roas };
         }),
         targetCampaigns,
+        allowedAccounts,
         maxAdsetsPerCamp,
         ignoreLangLock,
         budgetRs: (Number.isFinite(bgt) && bgt > 0) ? bgt : null,
@@ -15092,14 +15124,13 @@ async function openTopAdsDeployModal(sourceAds, defaultMode = 'existing_adset', 
   const limitEl = document.getElementById('topDeployLimitMode');
   if (limitEl) limitEl.value = 'cap_total';
   const maxEl = document.getElementById('topDeployMaxAds');
-  if (maxEl && (!maxEl.value || Number(maxEl.value) === 20)) maxEl.value = String(Math.min(50, Math.max(1, sourceAds.length || 6)));
-  const maxCap = Math.max(1, Math.min(50, parseInt(maxEl?.value || '6', 10) || 6));
+  if (maxEl) maxEl.value = '6';
   const matchedAdsets = defaultMode === 'existing_adset' ? getMatchingExistingAdsetsForAds(sourceAds) : [];
-  const preMatchedIds = preCheckedId
-    ? [preCheckedId]
-    : matchedAdsets
-      .filter(m => Number(m.activeAdsCount || 0) < maxCap && sourceAds.some(a => !isAdAlreadyInIndexMeta(a, m)))
-      .map(m => m.adsetId);
+  const preMatchedIds = preCheckedId ? [preCheckedId] : [];
+  if (window.AcctMulti) {
+    const mainAccts = AcctMulti.list('topAdsAccountFilter');
+    AcctMulti.set('topDeployTgtAcctFilter', mainAccts.length ? mainAccts : ['ALL'], true);
+  }
   const uniqGroups = Array.from(new Set(sourceAds.map(a => `${a.product}/${a.offer}/${a.lang}`)));
   STATE.topDeployCtx = { sourceAds, selectedTargetIds: new Set(preMatchedIds), campaigns: null, lookupById: {}, lookupPending: new Set(), lookupDoneIds: new Set() };
   document.getElementById('topDeployTitle').textContent = `Push ${sourceAds.length} Top Ad(s) into Target Ad Sets`;
@@ -15111,7 +15142,7 @@ async function openTopAdsDeployModal(sourceAds, defaultMode = 'existing_adset', 
   renderTopDeployTargetOptions();
   if (defaultMode === 'existing_adset') {
     const liveCheckIds = (preCheckedId ? [preCheckedId, ...matchedAdsets.map(m => m.adsetId)] : matchedAdsets.map(m => m.adsetId)).slice(0, 40);
-    if (liveCheckIds.length) fetchMissingTopDeployAdsets(Array.from(new Set(liveCheckIds)), true);
+    if (liveCheckIds.length) fetchMissingTopDeployAdsets(Array.from(new Set(liveCheckIds)), false);
   }
   if (!STATE.topDeployCtx.campaigns && defaultMode === 'new_adset') {
     const campRes = await api('/api/campaigns/existing', { method: 'POST', body: JSON.stringify({ accounts: ['ALL'], includePaused: false, includeTargeting: false }) }).catch(() => ({ campaigns: [] }));
@@ -15213,6 +15244,11 @@ async function renderTopDeployTargetOptions() {
   if (mode === 'existing_adset') {
     const idxMap = (STATE.topAdsData && STATE.topAdsData.adsetCreativeIndex) || {};
     const combinedMap = { ...idxMap, ...ctx.lookupById };
+    // Prune any selection whose account is excluded by the Account filter
+    Array.from(ctx.selectedTargetIds).forEach(id => {
+      const m = combinedMap[id];
+      if (m && !inAcct(m.account)) ctx.selectedTargetIds.delete(id);
+    });
     const keyOf = (p, o, l) => `${p}::${uiRootKey(o)}::${uiLangOrHindi(l).toLowerCase()}`;
     const wantKeys = new Set(ctx.sourceAds.map(a => keyOf(uiAdProduct(a), a.offer, a.lang)));
 
@@ -15292,6 +15328,10 @@ async function renderTopDeployTargetOptions() {
       const campRes = await api('/api/campaigns/existing', { method: 'POST', body: JSON.stringify({ accounts: ['ALL'], includePaused: false, includeTargeting: false }) }).catch(() => ({ campaigns: [] }));
       ctx.campaigns = campRes.campaigns || [];
     }
+    // Prune any selection whose account is excluded by the Account filter
+    (ctx.campaigns || []).forEach(c => {
+      if (!inAcct(c.account)) ctx.selectedTargetIds.delete(c.campaignId);
+    });
     const camps = (ctx.campaigns || []).filter(c => c.sampleAdsetId && inAcct(c.account)
       && srcProducts.has(uiCampaignProduct(c.campaignName))
       && ctx.sourceAds.some(a => uiAdProduct(a) === uiCampaignProduct(c.campaignName) && isLangAllowedForStateUi(a.lang, c.state, { campaignName: c.campaignName, allStates: c.allStates, existingLangs: c.existingLangs }))
@@ -15346,18 +15386,21 @@ async function confirmTopAdsDeployExecution() {
   const matchSameRootLang = true; // always on
   const customName = document.getElementById('topDeployNameInput').value.trim();
 
+  const allowedAccounts = window.AcctMulti ? AcctMulti.list('topDeployTgtAcctFilter') : ['ALL'];
+  const inAcct = a => !window.AcctMulti || AcctMulti.has('topDeployTgtAcctFilter', a);
+
   let targets = [];
   if (mode === 'existing_adset') {
     const preIdx = (STATE.topAdsData && STATE.topAdsData.adsetCreativeIndex) || {};
     const idxMap = { ...preIdx, ...(ctx.lookupById || {}) };
     targets = Array.from(ctx.selectedTargetIds).map(id => {
       const m = idxMap[id];
-      if (!m) return null;
+      if (!m || !inAcct(m.account)) return null;
       return { ...m };
     }).filter(Boolean);
   } else {
     targets = (ctx.campaigns || [])
-      .filter(c => ctx.selectedTargetIds.has(c.campaignId))
+      .filter(c => ctx.selectedTargetIds.has(c.campaignId) && inAcct(c.account))
       .map(c => ({
         account: c.account,
         campaignId: c.campaignId,
@@ -15368,12 +15411,12 @@ async function confirmTopAdsDeployExecution() {
         newAdsetName: customName || `${ctx.sourceAds[0].product} ${ctx.sourceAds[0].offer} ${ctx.sourceAds[0].lang} TopAds`
       }));
   }
-  if (!targets.length) return showErrorBanner('Select at least one target first.');
+  if (!targets.length) return showErrorBanner('Select at least one target in the chosen Account(s) first.');
   closeModal('modalTopAdsDeployTarget');
   try {
     const res = await api('/api/top-ads/launch', {
       method: 'POST',
-      body: JSON.stringify({ sourceAds: ctx.sourceAds, targetMode: mode, targets, maxAds, targetTotalMode, trimToCap, matchSameRootLang })
+      body: JSON.stringify({ sourceAds: ctx.sourceAds, targetMode: mode, targets, allowedAccounts, maxAds, targetTotalMode, trimToCap, matchSameRootLang })
     });
     STATE.activeTopAdsJobId = res.jobId || null;
     showLiveBanner(15, `Launching Top Ads to ${targets.length} target(s)...`);
