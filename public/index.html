@@ -2044,6 +2044,22 @@
                 <button onclick="togglePusherAutoSchedule()" id="btnTogglePusherAutoRules" class="px-3 py-1 rounded-lg text-xs font-bold bg-slate-200 text-slate-700 admin-lockable">OFF</button>
               </div>
             </div>
+            <div class="rounded-xl border border-teal-200 bg-teal-50/70 p-3 flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <p class="text-xs font-bold text-slate-900">Shopify Order Scale</p>
+                <p id="shopifyOrderScaleMeta" class="text-[11px] text-slate-600 truncate">≤₹1k +25% · &gt;₹1k +15% · Per Order · 12–24h IST</p>
+                <div class="flex flex-wrap items-center gap-1 mt-1">
+                  <select id="ruleCardAcct-shopifyOrderScale" class="acct-compact px-2 py-0.5 rounded-md text-[10px] font-bold bg-white border border-teal-200 text-teal-900 hover:bg-teal-50 admin-lockable" title="Select which accounts Shopify Order Scale controls"></select>
+                  <button type="button" id="exclBtn-shopifyOrderScale" onclick="openExclPanel('shopifyOrderScale')" class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100" title="Exclude campaigns or ad sets from this automation">Exclude IDs (0)</button>
+                  <button type="button" onclick="toggleAutoPanelSettings('shopifyOrderScale')" class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-teal-100 border border-teal-300 text-teal-900 hover:bg-teal-200">⚙ Settings</button>
+                </div>
+              </div>
+              <div class="flex items-center gap-1 shrink-0">
+                <button onclick="triggerShopifyOrderScaleJob(false)" class="px-2 py-1 rounded-lg text-[11px] font-semibold bg-white border border-teal-300 text-teal-800 hover:bg-teal-50" title="Preview which Shopify orders would raise budgets right now. Nothing changes on Meta.">Dry</button>
+                <button onclick="triggerShopifyOrderScaleJob(true)" class="px-2 py-1 rounded-lg text-[11px] font-bold bg-teal-600 text-white hover:bg-teal-700 admin-lockable" title="Apply unprocessed Shopify order budget increases now">Run</button>
+                <button onclick="toggleRulesSchedule('shopifyOrderScale')" id="btnToggleShopifyOrderScale" class="px-2.5 py-1 rounded-lg text-xs font-bold bg-slate-200 text-slate-700 admin-lockable">OFF</button>
+              </div>
+            </div>
           </div>
 
           <!-- Inline Settings Drawer for Auto-Apply Pause/Unpause -->
@@ -2317,6 +2333,32 @@
                   <span>Only scale when a NEW order arrives since last raise (never re-raise on the same order)</span>
                 </label>
               </div>
+            </div>
+          </div>
+
+          <!-- Inline Settings Drawer for Shopify Order-by-Order Scale -->
+          <div id="ruleSettingsPanel-shopifyOrderScale" class="rule-settings-panel hidden rounded-xl border-2 border-teal-300 bg-teal-50/40 p-3.5 space-y-3 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p class="text-xs font-bold text-teal-950">⚙ Shopify Order Scale — Tiered Per-Order Controls</p>
+                <p class="text-[11px] text-slate-600">Triggers on every attributed Shopify order from Start Hour (e.g. 12:00 PM IST): ≤₹1,000 gets +25% even within the same hour; once over ₹1,000 gets +15%.</p>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <button type="button" onclick="saveShopifyOrderScaleSettings()" class="px-3 py-1.5 rounded-lg text-[11px] font-bold bg-teal-600 text-white hover:bg-teal-700 admin-lockable">Save Settings</button>
+                <button type="button" onclick="toggleAutoPanelSettings('shopifyOrderScale', false)" class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100">Close</button>
+              </div>
+            </div>
+            <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+              <div><label class="block text-[11px] font-bold text-slate-700 mb-1">Check Every (min)</label><input id="soPollIntervalMin" type="number" min="1" max="60" value="2" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable" /></div>
+              <div><label class="block text-[11px] font-bold text-slate-700 mb-1">Start Hour (IST)</label><input id="soStartHour" type="number" min="0" max="23" value="12" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-bold admin-lockable" title="12 = 12:00 PM IST" /></div>
+              <div><label class="block text-[11px] font-bold text-slate-700 mb-1">End Hour (IST)</label><input id="soEndHour" type="number" min="1" max="24" value="24" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable" title="24 = midnight" /></div>
+              <div><label class="block text-[11px] font-bold text-teal-900 mb-1">Split Threshold (₹)</label><input id="soSplitBudgetRs" type="number" min="100" step="100" value="1000" class="w-full rounded-lg border border-teal-300 bg-white px-2 py-1 font-bold admin-lockable" /></div>
+              <div><label class="block text-[11px] font-bold text-emerald-800 mb-1">Boost ≤ ₹1k (%)</label><input id="soLowBoostPct" type="number" min="1" max="200" value="25" class="w-full rounded-lg border border-emerald-300 bg-white px-2 py-1 font-bold text-emerald-800 admin-lockable" /></div>
+              <div><label class="block text-[11px] font-bold text-indigo-800 mb-1">Boost &gt; ₹1k (%)</label><input id="soHighBoostPct" type="number" min="1" max="200" value="15" class="w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 font-bold text-indigo-800 admin-lockable" /></div>
+              <div><label class="block text-[11px] font-bold text-rose-700 mb-1">Max Budget Cap (₹)</label><input id="soMaxBudgetCapRs" type="number" min="300" step="100" value="3500" class="w-full rounded-lg border border-rose-300 bg-white px-2 py-1 font-bold text-rose-800 admin-lockable" /></div>
+              <div><label class="block text-[11px] font-bold text-slate-700 mb-1">Cooldown (min, 0=None)</label><input id="soCooldownMin" type="number" min="0" max="1440" value="0" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable" title="0 = boost on EVERY order even within the same 1 hour" /></div>
+              <div><label class="block text-[11px] font-bold text-slate-700 mb-1">Max CPT &lt; ₹ (0=Off)</label><input id="soMaxCptRs" type="number" min="0" step="10" value="0" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable" title="0 = ignore CPT; or set e.g. 300" /></div>
+              <div><label class="block text-[11px] font-bold text-teal-900 mb-1">Accounts</label><select id="soAccounts" class="w-full rounded-lg border border-teal-200 bg-white px-2 py-1 font-semibold admin-lockable"></select></div>
             </div>
           </div>
 

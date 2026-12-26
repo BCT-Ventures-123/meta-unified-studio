@@ -104,7 +104,9 @@ const {
   applySelectedSuggestions,
   runBudgetJob,
   runHourlyCptScaleJob,
+  runShopifyOrderScaleJob,
   normalizeHourlyCptScaleSettings,
+  normalizeShopifyOrderScaleSettings,
   runNightlyBudgetJob,
   runSalesBudgetCutJob,
   runHighSpendCutJob,
@@ -4561,6 +4563,22 @@ const server = http.createServer(async (req, res) => {
           nextRunAt: merged.enabled ? new Date(now + merged.intervalMin * 60 * 1000).toISOString() : null
         };
       }
+      if (body.shopifyOrderScale) {
+        const prev = rs.schedules.shopifyOrderScale || {};
+        const merged = normalizeShopifyOrderScaleSettings({ ...prev, ...(body.shopifyOrderScale || {}) });
+        let enabledAtIso = merged.enabledAtIso || '';
+        if (merged.enabled && !prev.enabled && !body.shopifyOrderScale.enabledAtIso) {
+          enabledAtIso = new Date(now).toISOString();
+        } else if (!merged.enabled) {
+          enabledAtIso = '';
+        }
+        rs.schedules.shopifyOrderScale = {
+          ...merged,
+          enabledAtIso,
+          lastRunAt: prev.lastRunAt || null,
+          nextRunAt: merged.enabled ? new Date(now + merged.pollIntervalMin * 60 * 1000).toISOString() : null
+        };
+      }
       if (body.nightlyCut) {
         const prev = rs.schedules.nightlyCut || {};
         const inc = body.nightlyCut;
@@ -4724,6 +4742,23 @@ const server = http.createServer(async (req, res) => {
       if (st.isRulesRunning) return sendJson(res, 409, { ok: false, error: `Already running: ${st.currentTaskName}` });
       sendJson(res, 202, { ok: true, started: true });
       runHourlyCptScaleJob({ apply: true, source: `manual:${session.displayName}` }).catch(err => broadcast('rules_done', { ok: false, error: err.message }));
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/rules/shopify-scale/dry-run') {
+      const st = getRulesStatePayload();
+      if (st.isRulesRunning) return sendJson(res, 409, { ok: false, error: `Already running: ${st.currentTaskName}` });
+      sendJson(res, 202, { ok: true, started: true });
+      runShopifyOrderScaleJob({ apply: false, source: `manual:${session.displayName}` }).catch(err => broadcast('rules_done', { ok: false, error: err.message }));
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/rules/shopify-scale/apply') {
+      if (!requireAdmin()) return;
+      const st = getRulesStatePayload();
+      if (st.isRulesRunning) return sendJson(res, 409, { ok: false, error: `Already running: ${st.currentTaskName}` });
+      sendJson(res, 202, { ok: true, started: true });
+      runShopifyOrderScaleJob({ apply: true, source: `manual:${session.displayName}` }).catch(err => broadcast('rules_done', { ok: false, error: err.message }));
       return;
     }
 

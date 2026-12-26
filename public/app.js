@@ -1674,10 +1674,21 @@ async function scanAgeBreakdown(refresh = true) {
         entity: document.getElementById('ageCohortEntity')?.value || 'campaign',
         refresh: refresh ? '1' : '0'
       });
-      const [data, cohortData] = await Promise.all([
-        api(`/api/counters/age-breakdown?${qs.toString()}`),
-        api(`/api/counters/age-cohort?${cohortQs.toString()}`).catch(() => null)
-      ]);
+      const cohortWrap = document.getElementById('ageCohortWrap');
+      if (cohortWrap && !STATE.ageCohort) {
+        cohortWrap.innerHTML = '<div class="p-4 text-center text-xs text-slate-500">Loading same-window multi-day comparison in background...</div>';
+      }
+      const cohortPromise = api(`/api/counters/age-cohort?${cohortQs.toString()}`)
+        .then(cohortData => {
+          if (cohortData && cohortData.ok) {
+            STATE.ageCohort = cohortData;
+            renderAgeCohortCards();
+          }
+          return cohortData;
+        })
+        .catch(() => null);
+
+      const data = await api(`/api/counters/age-breakdown?${qs.toString()}`);
       if (data && data.ok) {
         STATE.ageBreakdown = data;
         if (data.summary && data.summary.activeOnly && data.byAccount) {
@@ -1695,7 +1706,6 @@ async function scanAgeBreakdown(refresh = true) {
           };
           renderActiveDeliverySection();
         }
-        if (cohortData && cohortData.ok) STATE.ageCohort = cohortData;
         if (acctSel) {
           const prevMulti = window.AcctMulti ? AcctMulti.list('ageAcctFilter') : [acctSel.value || accounts];
           const opts = ['<option value="ALL">All Accounts</option>', ...(data.accounts || []).map(a => `<option value="${esc(a)}">${esc(a)}</option>`)].join('');
@@ -1711,11 +1721,12 @@ async function scanAgeBreakdown(refresh = true) {
         }
         renderAgeBreakdownView();
         renderAgeCohortCards();
-        const errs = [...(data.errors || []), ...((cohortData && cohortData.errors) || [])];
+        const errs = [...(data.errors || [])];
         if (errs.length) {
           showToast(`Age scan done with ${errs.length} account note(s): ${errs[0]}`, 'warn');
         }
       }
+      await cohortPromise;
     } catch (e) {
       showErrorBanner(e.message);
     } finally {
@@ -2413,9 +2424,9 @@ function populateDropdowns() {
   preserveSelect('topAdsAutoAcctFilter', allAcctOpts, 'ALL');
   preserveSelect('pusherSchedAccounts', allAcctOpts, 'ALL');
   const ruleAcctIds = [
-    'ruleCardAcct-autoApply', 'ruleCardAcct-budgetAuto', 'ruleCardAcct-hourlyCptScale',
+    'ruleCardAcct-autoApply', 'ruleCardAcct-budgetAuto', 'ruleCardAcct-hourlyCptScale', 'ruleCardAcct-shopifyOrderScale',
     'ruleCardAcct-nightlyCut', 'ruleCardAcct-highSpendCut', 'ruleCardAcct-salesCut', 'ruleCardAcct-pusherAuto',
-    'aaAccounts', 'baAccounts', 'cptScaleAccounts', 'ncAccounts', 'hsAccounts', 'scAccounts', 'paAccounts'
+    'aaAccounts', 'baAccounts', 'cptScaleAccounts', 'soAccounts', 'ncAccounts', 'hsAccounts', 'scAccounts', 'paAccounts'
   ];
   ruleAcctIds.forEach(id => preserveSelect(id, allAcctOpts, 'ALL'));
   if (window.AcctMulti) {
@@ -2443,6 +2454,7 @@ function populateDropdowns() {
       autoApply: 'aaAccounts',
       budgetAuto: 'baAccounts',
       hourlyCptScale: 'cptScaleAccounts',
+      shopifyOrderScale: 'soAccounts',
       nightlyCut: 'ncAccounts',
       highSpendCut: 'hsAccounts',
       salesCut: 'scAccounts',
@@ -9549,6 +9561,7 @@ const EXCL_RULE_NAMES = {
   autoApply: 'Auto-Apply Pause/Unpause',
   budgetAuto: 'Budget Auto-Raise',
   hourlyCptScale: 'Hourly CPT Scale (+10-15%)',
+  shopifyOrderScale: 'Shopify Order Scale (+25% / +15%)',
   nightlyCut: 'Nightly Spend Cut',
   highSpendCut: '2:00 AM High-Spend -40%',
   salesCut: 'Sales Budget Cut',
@@ -9635,12 +9648,13 @@ function renderRulesAll() {
   const autoOn = !!(sched.autoApply && sched.autoApply.enabled);
   const bgtOn = !!(sched.budgetAuto && sched.budgetAuto.enabled);
   const cptScaleOn = !!(sched.hourlyCptScale && sched.hourlyCptScale.enabled);
+  const shopScaleOn = !!(sched.shopifyOrderScale && sched.shopifyOrderScale.enabled);
   const nightOn = !!(sched.nightlyCut && sched.nightlyCut.enabled);
   const salesCutOn = !!(sched.salesCut && sched.salesCut.enabled);
   const highSpendOn = !!(sched.highSpendCut && sched.highSpendCut.enabled);
   const pusherOn = !!(sched.pusherAuto && sched.pusherAuto.enabled);
 
-  document.getElementById('navRulesAutoDot').classList.toggle('hidden', !(autoOn || bgtOn || cptScaleOn || nightOn || salesCutOn || highSpendOn || pusherOn));
+  document.getElementById('navRulesAutoDot').classList.toggle('hidden', !(autoOn || bgtOn || cptScaleOn || shopScaleOn || nightOn || salesCutOn || highSpendOn || pusherOn));
   const setToggleBtn = (id, on) => {
     const el = document.getElementById(id);
     if (!el) return;
@@ -9650,6 +9664,7 @@ function renderRulesAll() {
   setToggleBtn('btnToggleAutoApply', autoOn);
   setToggleBtn('btnToggleBudgetAuto', bgtOn);
   setToggleBtn('btnToggleHourlyCptScale', cptScaleOn);
+  setToggleBtn('btnToggleShopifyOrderScale', shopScaleOn);
   setToggleBtn('btnToggleNightlyCut', nightOn);
   setToggleBtn('btnToggleSalesCut', salesCutOn);
   setToggleBtn('btnToggleHighSpendCut', highSpendOn);
@@ -9669,6 +9684,7 @@ function renderRulesAll() {
   const aaAccts = (sched.autoApply && sched.autoApply.accounts) || 'ALL';
   const baAccts = (sched.budgetAuto && sched.budgetAuto.accounts) || 'ALL';
   const cscAccts = (sched.hourlyCptScale && sched.hourlyCptScale.accounts) || 'ALL';
+  const soAccts = (sched.shopifyOrderScale && sched.shopifyOrderScale.accounts) || 'ALL';
   const ncAccts = (sched.nightlyCut && sched.nightlyCut.accounts) || 'ALL';
   const hsAccts = (sched.highSpendCut && sched.highSpendCut.accounts) || 'ALL';
   const scAccts = (sched.salesCut && sched.salesCut.accounts) || 'ALL';
@@ -9676,6 +9692,7 @@ function renderRulesAll() {
   setRuleAcctMulti('ruleCardAcct-autoApply', aaAccts);
   setRuleAcctMulti('ruleCardAcct-budgetAuto', baAccts);
   setRuleAcctMulti('ruleCardAcct-hourlyCptScale', cscAccts);
+  setRuleAcctMulti('ruleCardAcct-shopifyOrderScale', soAccts);
   setRuleAcctMulti('ruleCardAcct-nightlyCut', ncAccts);
   setRuleAcctMulti('ruleCardAcct-highSpendCut', hsAccts);
   setRuleAcctMulti('ruleCardAcct-salesCut', scAccts);
@@ -9695,6 +9712,10 @@ function renderRulesAll() {
   const csc = sched.hourlyCptScale || {};
   if (document.getElementById('cptScaleMeta')) {
     document.getElementById('cptScaleMeta').textContent = `${acctLabel(cscAccts)} · CPT < ₹${csc.maxCptRs ?? 300} · +${csc.dayBoostPct ?? 10}–${csc.morningBoostPct ?? 15}% · Cap ₹${csc.maxBudgetRs ?? 3500} · ${csc.startHour ?? 4}–${csc.endHour ?? 21}h IST · ${csc.requireNewSale !== false ? 'New Order Only' : 'Any Order'} · ${csc.intervalMin ?? 60}m`;
+  }
+  const so = sched.shopifyOrderScale || {};
+  if (document.getElementById('shopifyOrderScaleMeta')) {
+    document.getElementById('shopifyOrderScaleMeta').textContent = `${acctLabel(soAccts)} · ≤₹${so.splitBudgetRs ?? 1000} +${so.lowBoostPct ?? 25}% · >₹${so.splitBudgetRs ?? 1000} +${so.highBoostPct ?? 15}% · Cap ₹${so.maxBudgetCapRs ?? 3500} · ${so.startHour ?? 12}–${so.endHour ?? 24}h · Every ${so.pollIntervalMin ?? 2}m`;
   }
   const setVal = (id, val) => { const el = document.getElementById(id); if (el && val !== undefined && val !== null) el.value = val; };
   // Populate inline Auto-Apply settings panel
@@ -9742,6 +9763,17 @@ function renderRulesAll() {
   setRuleAcctMulti('cptScaleAccounts', cscAccts);
   const reqNewEl = document.getElementById('cptScaleRequireNewSale');
   if (reqNewEl) reqNewEl.checked = csc.requireNewSale !== false;
+  // Populate inline Shopify Order Scale panel
+  setVal('soPollIntervalMin', so.pollIntervalMin ?? 2);
+  setVal('soStartHour', so.startHour ?? 12);
+  setVal('soEndHour', so.endHour ?? 24);
+  setVal('soSplitBudgetRs', so.splitBudgetRs ?? 1000);
+  setVal('soLowBoostPct', so.lowBoostPct ?? 25);
+  setVal('soHighBoostPct', so.highBoostPct ?? 15);
+  setVal('soMaxBudgetCapRs', so.maxBudgetCapRs ?? 3500);
+  setVal('soCooldownMin', so.cooldownMin ?? 0);
+  setVal('soMaxCptRs', so.maxCptRs ?? 0);
+  setRuleAcctMulti('soAccounts', soAccts);
   // Populate inline Nightly, High-Spend & Sales Cut panels
   const nCut = sched.nightlyCut || {};
   setVal('ncTime', fmtHm(nCut, 23, 30));
@@ -10359,6 +10391,7 @@ const RULE_DRAWER_ACCT_IDS = {
   autoApply: 'aaAccounts',
   budgetAuto: 'baAccounts',
   hourlyCptScale: 'cptScaleAccounts',
+  shopifyOrderScale: 'soAccounts',
   nightlyCut: 'ncAccounts',
   highSpendCut: 'hsAccounts',
   salesCut: 'scAccounts',
@@ -10368,6 +10401,7 @@ const RULE_LABELS = {
   autoApply: 'Auto-Apply Pause/Unpause',
   budgetAuto: 'Budget Auto-Raise',
   hourlyCptScale: 'Hourly CPT Scale',
+  shopifyOrderScale: 'Shopify Order Scale',
   nightlyCut: 'Nightly Spend Cut',
   highSpendCut: 'High-Spend Cut',
   salesCut: 'Sales Budget Cut',
@@ -10620,6 +10654,42 @@ async function saveHourlyCptScaleSettings() {
     showToast('Hourly CPT Scale settings saved!', 'success');
   } catch (e) { showErrorBanner(e.message); }
 }
+async function saveShopifyOrderScaleSettings() {
+  try {
+    const sched = (STATE.rulesState && STATE.rulesState.schedules) || {};
+    const curEnabled = !!(sched.shopifyOrderScale && sched.shopifyOrderScale.enabled);
+    const accounts = ruleAcctStr('soAccounts');
+    setRuleAcctMulti('ruleCardAcct-shopifyOrderScale', accounts);
+    await api('/api/rules/schedules', {
+      method: 'PUT',
+      body: JSON.stringify({
+        shopifyOrderScale: {
+          enabled: curEnabled,
+          pollIntervalMin: Math.max(1, Math.min(60, Number(document.getElementById('soPollIntervalMin')?.value) || 2)),
+          startHour: Number(document.getElementById('soStartHour')?.value ?? 12),
+          endHour: Number(document.getElementById('soEndHour')?.value ?? 24),
+          splitBudgetRs: Math.max(100, Number(document.getElementById('soSplitBudgetRs')?.value) || 1000),
+          lowBoostPct: Math.max(1, Number(document.getElementById('soLowBoostPct')?.value) || 25),
+          highBoostPct: Math.max(1, Number(document.getElementById('soHighBoostPct')?.value) || 15),
+          maxBudgetCapRs: Math.max(300, Number(document.getElementById('soMaxBudgetCapRs')?.value) || 3500),
+          cooldownMin: Math.max(0, Number(document.getElementById('soCooldownMin')?.value) || 0),
+          maxCptRs: Math.max(0, Number(document.getElementById('soMaxCptRs')?.value) || 0),
+          accounts
+        }
+      })
+    });
+    await loadRulesState();
+    showToast('Shopify Order Scale settings saved!', 'success');
+  } catch (e) { showErrorBanner(e.message); }
+}
+async function triggerShopifyOrderScaleJob(apply) {
+  await withBusyAction('rules_shopify_scale', apply ? 'Running Shopify Order Scale...' : 'Shopify Order Scale Dry Run...', 'Checking Shopify orders (≤₹1k +25%, >₹1k +15%).', null, async () => {
+    try {
+      await api(apply ? '/api/rules/shopify-scale/apply' : '/api/rules/shopify-scale/dry-run', { method: 'POST', body: '{}' });
+      showLiveBanner(10, 'Shopify Order Scale scan running...');
+    } catch (e) { showErrorBanner(e.message); }
+  });
+}
 async function triggerHourlyCptScaleJob(apply) {
   await withBusyAction('rules_cpt_scale', apply ? 'Running Hourly CPT Scale...' : 'Hourly CPT Scale Dry Run...', 'Checking CPT < target, time window & high-budget cap.', null, async () => {
     try {
@@ -10695,6 +10765,7 @@ async function toggleRulesSchedule(which) {
     if (which === 'autoApply') payload.autoApply = { enabled: !cur, intervalMin: Number(document.getElementById('schedIntervalMin').value) || 30, accounts: ruleAcctStr('ruleCardAcct-autoApply') };
     if (which === 'budgetAuto') payload.budgetAuto = { enabled: !cur, intervalMin: Number(document.getElementById('baGapMin')?.value) || (sched.budgetAuto && sched.budgetAuto.intervalMin) || 30, accounts: ruleAcctStr('ruleCardAcct-budgetAuto') };
     if (which === 'hourlyCptScale') payload.hourlyCptScale = { enabled: !cur, accounts: ruleAcctStr('ruleCardAcct-hourlyCptScale') };
+    if (which === 'shopifyOrderScale') payload.shopifyOrderScale = { enabled: !cur, accounts: ruleAcctStr('ruleCardAcct-shopifyOrderScale') };
     if (which === 'nightlyCut') payload.nightlyCut = { enabled: !cur, ...parseHm('schedNightlyTime', 23, 30), accounts: ruleAcctStr('ruleCardAcct-nightlyCut') };
     if (which === 'salesCut') payload.salesCut = { enabled: !cur, ...parseHm('schedSalesCutTime', 3, 0), accounts: ruleAcctStr('ruleCardAcct-salesCut') };
     if (which === 'highSpendCut') payload.highSpendCut = { enabled: !cur, ...parseHm('schedHighSpendTime', 2, 0), accounts: ruleAcctStr('ruleCardAcct-highSpendCut') };
