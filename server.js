@@ -4575,6 +4575,12 @@ const server = http.createServer(async (req, res) => {
         if (inc.floorRs != null) nextNightly.floorRs = Math.max(100, Number(inc.floorRs) || 300);
         if (inc.targetSpendPct != null) nextNightly.targetSpendPct = Math.max(5, Math.min(200, Number(inc.targetSpendPct) || 80));
         if (inc.minAgeDays != null) nextNightly.minAgeDays = Math.max(0, parseInt(inc.minAgeDays, 10) || 0);
+        if (inc.skipAboveSpendRs != null) nextNightly.skipAboveSpendRs = Math.max(0, Number(inc.skipAboveSpendRs) || 0);
+        if (inc.skipCptMode != null) {
+          const m = String(inc.skipCptMode).toLowerCase();
+          nextNightly.skipCptMode = ['none', 'lt', 'gt'].includes(m) ? m : 'none';
+        }
+        if (inc.skipCptRs != null) nextNightly.skipCptRs = Math.max(0, Number(inc.skipCptRs) || 0);
         if (inc.datePreset === 'today' || inc.datePreset === 'yesterday') nextNightly.datePreset = inc.datePreset;
         rs.schedules.nightlyCut = nextNightly;
       }

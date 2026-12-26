@@ -9749,9 +9749,19 @@ function renderRulesAll() {
   setVal('ncMinAgeDays', nCut.minAgeDays ?? 3);
   setVal('ncFloorRs', nCut.floorRs ?? 300);
   setVal('ncDatePreset', nCut.datePreset || ((nCut.hour ?? 23) < 12 ? 'yesterday' : 'today'));
+  setVal('ncSkipAboveSpendRs', nCut.skipAboveSpendRs ?? 0);
+  setVal('ncSkipCptMode', nCut.skipCptMode || 'none');
+  setVal('ncSkipCptRs', nCut.skipCptRs ?? 0);
   setRuleAcctMulti('ncAccounts', ncAccts);
   if (document.getElementById('nightlyCutMeta')) {
-    document.getElementById('nightlyCutMeta').textContent = `${acctLabel(ncAccts)} · Floor ₹${nCut.floorRs ?? 300} · <${nCut.targetSpendPct ?? 80}% spend · ≥${nCut.minAgeDays ?? 3}d (${nCut.datePreset === 'yesterday' ? 'Yest' : 'Today'})`;
+    const skSp = Number(nCut.skipAboveSpendRs) || 0;
+    const skMode = nCut.skipCptMode || 'none';
+    const skCpt = Number(nCut.skipCptRs) || 0;
+    const skParts = [];
+    if (skSp > 0) skParts.push(`Spend≥₹${skSp}`);
+    if (skMode !== 'none' && skCpt > 0) skParts.push(`CPT${skMode === 'lt' ? '<' : '>'}₹${skCpt}`);
+    const skTxt = skParts.length ? ` · Skip ${skParts.join(' & ')}` : '';
+    document.getElementById('nightlyCutMeta').textContent = `${acctLabel(ncAccts)} · Floor ₹${nCut.floorRs ?? 300} · <${nCut.targetSpendPct ?? 80}% spend · ≥${nCut.minAgeDays ?? 3}d (${nCut.datePreset === 'yesterday' ? 'Yest' : 'Today'})${skTxt}`;
   }
   const hCut = sched.highSpendCut || {};
   const hThresh = hCut.thresholdRs ?? cfgObj.highSpendCutThreshold ?? 5000;
@@ -10469,7 +10479,10 @@ async function saveNightlyCutPanelSettings() {
           targetSpendPct: Math.max(5, Math.min(200, Number(document.getElementById('ncTargetSpendPct')?.value) || 80)),
           minAgeDays: Math.max(0, parseInt(document.getElementById('ncMinAgeDays')?.value || '3', 10) || 0),
           floorRs: Math.max(100, Number(document.getElementById('ncFloorRs')?.value) || 300),
-          datePreset: document.getElementById('ncDatePreset')?.value || 'today'
+          datePreset: document.getElementById('ncDatePreset')?.value || 'today',
+          skipAboveSpendRs: Math.max(0, Number(document.getElementById('ncSkipAboveSpendRs')?.value) || 0),
+          skipCptMode: document.getElementById('ncSkipCptMode')?.value || 'none',
+          skipCptRs: Math.max(0, Number(document.getElementById('ncSkipCptRs')?.value) || 0)
         }
       })
     });
