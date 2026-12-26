@@ -2122,25 +2122,32 @@
               <div><label class="block text-[11px] font-bold text-slate-700 mb-1">Data Window</label><select id="ncDatePreset" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable"><option value="today">Today</option><option value="yesterday">Yesterday</option></select></div>
               <div><label class="block text-[11px] font-bold text-slate-700 mb-1">Accounts</label><select id="ncAccounts" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable"></select></div>
             </div>
-            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-slate-200/80">
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-2 border-t border-slate-200/80">
               <div>
-                <label class="block text-[11px] font-bold text-emerald-800 mb-1">Protect: Skip Cut if Spend ≥ (₹)</label>
-                <input id="ncSkipAboveSpendRs" type="number" min="0" step="100" value="0" placeholder="0 = Off (e.g. 2000)" class="w-full rounded-lg border border-emerald-300 bg-white px-2 py-1 font-bold text-emerald-900 admin-lockable" title="0 = off. If spend >= this amount (and CPT matches below rule if set), do NOT cut budget." />
+                <label class="block text-[11px] font-bold text-emerald-800 mb-1">Exclude if Spend ≥ (₹)</label>
+                <input id="ncSkipAboveSpendRs" type="number" min="0" step="100" value="0" placeholder="0 = Off (e.g. 600 or 2000)" class="w-full rounded-lg border border-emerald-300 bg-white px-2 py-1 font-bold text-emerald-900 admin-lockable" title="0 = off. Ad sets spending at or above this amount will be excluded from the 80% budget cut." />
               </div>
               <div>
-                <label class="block text-[11px] font-bold text-emerald-800 mb-1">Protect: CPT Condition</label>
+                <label class="block text-[11px] font-bold text-emerald-800 mb-1">Exclude CPT Rule</label>
                 <select id="ncSkipCptMode" class="w-full rounded-lg border border-emerald-300 bg-white px-2 py-1 font-semibold text-slate-900 admin-lockable">
-                  <option value="none">Ignore CPT (Protect by Spend alone)</option>
-                  <option value="lt">AND CPT &lt; ₹ (Below target)</option>
-                  <option value="gt">AND CPT &gt; ₹ (Above target / 0-sale)</option>
+                  <option value="none">Off (Ignore CPT)</option>
+                  <option value="lt">CPT &lt; ₹ (Below target)</option>
+                  <option value="gt">CPT &gt; ₹ (Above target / 0-sale)</option>
                 </select>
               </div>
               <div>
-                <label class="block text-[11px] font-bold text-emerald-800 mb-1">Protect: CPT Target (₹)</label>
-                <input id="ncSkipCptRs" type="number" min="0" step="10" value="0" placeholder="e.g. 300" class="w-full rounded-lg border border-emerald-300 bg-white px-2 py-1 font-bold text-emerald-900 admin-lockable" title="Used when CPT condition is Below (&lt;) or Above (&gt;)." />
+                <label class="block text-[11px] font-bold text-emerald-800 mb-1">Exclude CPT Value (₹)</label>
+                <input id="ncSkipCptRs" type="number" min="0" step="10" value="0" placeholder="0 = Off (e.g. 300)" class="w-full rounded-lg border border-emerald-300 bg-white px-2 py-1 font-bold text-emerald-900 admin-lockable" title="Used when Exclude CPT Rule is &lt; or &gt;." />
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold text-emerald-800 mb-1">Match Logic (Spend vs CPT)</label>
+                <select id="ncSkipCombineMode" class="w-full rounded-lg border border-emerald-300 bg-white px-2 py-1 font-semibold text-slate-900 admin-lockable">
+                  <option value="or">OR — Exclude if EITHER matches</option>
+                  <option value="and">AND — Exclude only if BOTH match</option>
+                </select>
               </div>
             </div>
-            <p class="text-[11px] text-slate-500">Protection example: set <b>Spend ≥ ₹2000</b> + <b>Ignore CPT</b> to never cut any ad set above ₹2000, OR combine with <b>AND CPT &lt; ₹300</b> / <b>AND CPT &gt; ₹300</b>.</p>
+            <p class="text-[11px] text-slate-500">Example: set <b>Spend ≥ ₹600</b> + <b>CPT &lt; ₹300</b> + <b>OR</b> to skip cutting any ad set that spent ₹600+ <b>OR</b> has CPT under ₹300.</p>
           </div>
 
           <!-- Inline Settings Drawer for 2:00 AM High-Spend Cut -->

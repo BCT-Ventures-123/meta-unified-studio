@@ -4581,6 +4581,9 @@ const server = http.createServer(async (req, res) => {
           nextNightly.skipCptMode = ['none', 'lt', 'gt'].includes(m) ? m : 'none';
         }
         if (inc.skipCptRs != null) nextNightly.skipCptRs = Math.max(0, Number(inc.skipCptRs) || 0);
+        if (inc.skipCombineMode != null) {
+          nextNightly.skipCombineMode = String(inc.skipCombineMode).toLowerCase() === 'and' ? 'and' : 'or';
+        }
         if (inc.datePreset === 'today' || inc.datePreset === 'yesterday') nextNightly.datePreset = inc.datePreset;
         rs.schedules.nightlyCut = nextNightly;
       }

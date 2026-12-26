@@ -9752,15 +9752,17 @@ function renderRulesAll() {
   setVal('ncSkipAboveSpendRs', nCut.skipAboveSpendRs ?? 0);
   setVal('ncSkipCptMode', nCut.skipCptMode || 'none');
   setVal('ncSkipCptRs', nCut.skipCptRs ?? 0);
+  setVal('ncSkipCombineMode', nCut.skipCombineMode || 'or');
   setRuleAcctMulti('ncAccounts', ncAccts);
   if (document.getElementById('nightlyCutMeta')) {
     const skSp = Number(nCut.skipAboveSpendRs) || 0;
     const skMode = nCut.skipCptMode || 'none';
     const skCpt = Number(nCut.skipCptRs) || 0;
+    const skJoin = (nCut.skipCombineMode || 'or') === 'and' ? ' & ' : ' OR ';
     const skParts = [];
     if (skSp > 0) skParts.push(`Spend≥₹${skSp}`);
     if (skMode !== 'none' && skCpt > 0) skParts.push(`CPT${skMode === 'lt' ? '<' : '>'}₹${skCpt}`);
-    const skTxt = skParts.length ? ` · Skip ${skParts.join(' & ')}` : '';
+    const skTxt = skParts.length ? ` · Excl ${skParts.join(skJoin)}` : '';
     document.getElementById('nightlyCutMeta').textContent = `${acctLabel(ncAccts)} · Floor ₹${nCut.floorRs ?? 300} · <${nCut.targetSpendPct ?? 80}% spend · ≥${nCut.minAgeDays ?? 3}d (${nCut.datePreset === 'yesterday' ? 'Yest' : 'Today'})${skTxt}`;
   }
   const hCut = sched.highSpendCut || {};
@@ -10482,7 +10484,8 @@ async function saveNightlyCutPanelSettings() {
           datePreset: document.getElementById('ncDatePreset')?.value || 'today',
           skipAboveSpendRs: Math.max(0, Number(document.getElementById('ncSkipAboveSpendRs')?.value) || 0),
           skipCptMode: document.getElementById('ncSkipCptMode')?.value || 'none',
-          skipCptRs: Math.max(0, Number(document.getElementById('ncSkipCptRs')?.value) || 0)
+          skipCptRs: Math.max(0, Number(document.getElementById('ncSkipCptRs')?.value) || 0),
+          skipCombineMode: document.getElementById('ncSkipCombineMode')?.value || 'or'
         }
       })
     });
