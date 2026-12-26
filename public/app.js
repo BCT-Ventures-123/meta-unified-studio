@@ -9631,14 +9631,48 @@ function renderRulesAll() {
   if (document.getElementById('schedHighSpendTime')) document.getElementById('schedHighSpendTime').value = fmtHm(sched.highSpendCut, 2, 0);
   if (document.getElementById('schedSalesCutTime')) document.getElementById('schedSalesCutTime').value = fmtHm(sched.salesCut, 3, 0);
   const cfgObj = st.config || {};
+  const autoInterval = (sched.autoApply && sched.autoApply.intervalMin) || 30;
+  if (document.getElementById('autoApplyMeta')) {
+    document.getElementById('autoApplyMeta').textContent = `Every ${autoInterval}m · 0-Sale ₹${cfgObj.noSaleSpend ?? 150}/${cfgObj.noSaleImpressions ?? 1500} · CPT<₹${cfgObj.cptMax ?? 300}`;
+  }
+  const bAuto = sched.budgetAuto || {};
+  const bStep = bAuto.stepPerSaleRs ?? 300;
+  const bCap = bAuto.maxBudgetCapRs ?? 0;
+  const bMinSales = bAuto.minSales ?? 1;
   if (document.getElementById('budgetAutoMeta')) {
-    document.getElementById('budgetAutoMeta').textContent = `1 sale→max ₹600 · +300/sale · ${cfgObj.budgetGapMinutes || 30}m`;
+    document.getElementById('budgetAutoMeta').textContent = `${bMinSales} sale→max ₹${bStep * 2} · +${bStep}/sale${bCap > 0 ? ` · Cap ₹${bCap}` : ''} · ${bAuto.intervalMin || cfgObj.budgetGapMinutes || 30}m`;
   }
   const csc = sched.hourlyCptScale || {};
   if (document.getElementById('cptScaleMeta')) {
     document.getElementById('cptScaleMeta').textContent = `CPT < ₹${csc.maxCptRs ?? 300} · +${csc.dayBoostPct ?? 10}–${csc.morningBoostPct ?? 15}% · Cap ₹${csc.maxBudgetRs ?? 3500} · ${csc.startHour ?? 4}–${csc.endHour ?? 21}h IST · ${csc.requireNewSale !== false ? 'New Order Only' : 'Any Order'} · ${csc.intervalMin ?? 60}m`;
   }
-  const setCptVal = (id, val) => { const el = document.getElementById(id); if (el && val !== undefined && val !== null) el.value = val; };
+  const setVal = (id, val) => { const el = document.getElementById(id); if (el && val !== undefined && val !== null) el.value = val; };
+  // Populate inline Auto-Apply settings panel
+  setVal('aaIntervalMin', autoInterval);
+  setVal('aaAccounts', cfgObj.accounts || 'all');
+  setVal('aaStates', cfgObj.states || 'all');
+  setVal('aaNoClickSpend', cfgObj.noClickSpend ?? 25);
+  setVal('aaNoClickImpr', cfgObj.noClickImpressions ?? 150);
+  setVal('aaNoSaleSpend', cfgObj.noSaleSpend ?? 150);
+  setVal('aaNoSaleImpr', cfgObj.noSaleImpressions ?? 1000);
+  setVal('aaCpcKill', cfgObj.cpcKill ?? 25);
+  setVal('aaCpcMax', cfgObj.cpcMax ?? 22);
+  setVal('aaCtrMin', cfgObj.ctrMin ?? 1);
+  setVal('aaMinImprRates', cfgObj.minImprRates ?? 150);
+  setVal('aaCptMax', cfgObj.cptMax ?? 250);
+  setVal('aaBlockSize', cfgObj.blockSize ?? 1000);
+  setVal('aaSalesGrace', cfgObj.salesGrace ?? 500);
+  setVal('aaUnpauseCptMax', cfgObj.unpauseCptMax ?? 260);
+  setVal('aaUnpauseCpcMax', cfgObj.unpauseCpcMax ?? 45);
+  // Populate inline Budget Auto-Raise settings panel
+  setVal('baGapMin', bAuto.intervalMin || cfgObj.budgetGapMinutes || 30);
+  setVal('baStepPerSaleRs', bStep);
+  setVal('baMaxBudgetCapRs', bCap);
+  setVal('baMinSales', bMinSales);
+  setVal('baTrigPct', cfgObj.budgetTriggerPct ?? 80);
+  setVal('baIncPct', cfgObj.budgetIncreasePct ?? 10);
+  // Populate inline Hourly CPT Scale settings panel
+  const setCptVal = setVal;
   setCptVal('cptScaleIntervalMin', csc.intervalMin ?? 60);
   setCptVal('cptScaleStartHour', csc.startHour ?? 4);
   setCptVal('cptScaleEndHour', csc.endHour ?? 21);
@@ -9657,11 +9691,37 @@ function renderRulesAll() {
   setCptVal('cptScaleAccounts', csc.accounts || 'ALL');
   const reqNewEl = document.getElementById('cptScaleRequireNewSale');
   if (reqNewEl) reqNewEl.checked = csc.requireNewSale !== false;
-  if (document.getElementById('highSpendCutMeta')) {
-    document.getElementById('highSpendCutMeta').textContent = `Yest > ₹${cfgObj.highSpendCutThreshold || 5000} → -${cfgObj.highSpendCutPct || 40}% (${fmtHm(sched.highSpendCut, 2, 0)} Auto)`;
+  // Populate inline Nightly, High-Spend & Sales Cut panels
+  const nCut = sched.nightlyCut || {};
+  setVal('ncTime', fmtHm(nCut, 23, 30));
+  setVal('ncTargetSpendPct', nCut.targetSpendPct ?? 80);
+  setVal('ncMinAgeDays', nCut.minAgeDays ?? 3);
+  setVal('ncFloorRs', nCut.floorRs ?? 300);
+  setVal('ncDatePreset', nCut.datePreset || ((nCut.hour ?? 23) < 12 ? 'yesterday' : 'today'));
+  if (document.getElementById('nightlyCutMeta')) {
+    document.getElementById('nightlyCutMeta').textContent = `Floor ₹${nCut.floorRs ?? 300} · <${nCut.targetSpendPct ?? 80}% spend · ≥${nCut.minAgeDays ?? 3}d (${nCut.datePreset === 'yesterday' ? 'Yest' : 'Today'})`;
   }
+  const hCut = sched.highSpendCut || {};
+  const hThresh = hCut.thresholdRs ?? cfgObj.highSpendCutThreshold ?? 5000;
+  const hPct = hCut.cutPct ?? cfgObj.highSpendCutPct ?? 40;
+  const hFloor = hCut.floorRs ?? 300;
+  setVal('hsTime', fmtHm(hCut, 2, 0));
+  setVal('hsThresholdRs', hThresh);
+  setVal('hsCutPct', hPct);
+  setVal('hsFloorRs', hFloor);
+  setVal('hsDatePreset', hCut.datePreset || 'yesterday');
+  if (document.getElementById('highSpendCutMeta')) {
+    document.getElementById('highSpendCutMeta').textContent = `${hCut.datePreset === 'today' ? 'Today' : 'Yest'} > ₹${hThresh} → -${hPct}% (${fmtHm(hCut, 2, 0)} Auto)`;
+  }
+  const sCut = sched.salesCut || {};
+  const sPer = sCut.perOrderRs ?? 300;
+  const sFloor = sCut.floorRs ?? 300;
+  setVal('scTime', fmtHm(sCut, 3, 0));
+  setVal('scPerOrderRs', sPer);
+  setVal('scFloorRs', sFloor);
+  setVal('scDatePreset', sCut.datePreset || 'yesterday');
   if (document.getElementById('salesCutMeta')) {
-    document.getElementById('salesCutMeta').textContent = `0/1→₹300 · 2→₹600 · Yest ${fmtHm(sched.salesCut, 3, 0)} Auto`;
+    document.getElementById('salesCutMeta').textContent = `0/1→₹${sFloor} · 2→₹${sPer * 2} · ${sCut.datePreset === 'today' ? 'Today' : 'Yest'} ${fmtHm(sCut, 3, 0)} Auto`;
   }
 
   // Populate Auto Ad Pusher timer UI
@@ -9687,6 +9747,12 @@ function renderRulesAll() {
         ? `Every ${pSched.intervalMin || 180}m · ${pLbl}`
         : `${(Array.isArray(pSched.hours) ? pSched.hours : [0, 9, 14]).map(h => `${h}:00→${(pSched.slotAds || {})[String(h)] || pSched.targetLiveAds || 6} ads`).join(', ')} IST · ${pLbl}`) + (pSched.mode === 'interval' ? ` · ${pSched.targetLiveAds || 6} ads per ad set` : '');
     }
+    setVal('paMode', pSched.mode || 'hours');
+    setVal('paHours', Array.isArray(pSched.hours) ? pSched.hours.join(', ') : '0, 9, 14');
+    setVal('paIntervalMin', pSched.intervalMin || 180);
+    setVal('paAccounts', pSched.accounts || 'ALL');
+    setVal('paTargetAds', pSched.targetLiveAds || 6);
+    setVal('paPartnership', pSched.partnershipMode || 'config');
   }
 
   const sugs = st.lastSuggestions || [];
@@ -10209,11 +10275,183 @@ async function triggerBudgetJob(apply) {
     } catch (e) { showErrorBanner(e.message); }
   });
 }
+function toggleAutoPanelSettings(which, force) {
+  const targetId = which === 'hourlyCptScale' ? 'cptScaleSettingsPanel' : `ruleSettingsPanel-${which}`;
+  const targetEl = document.getElementById(targetId);
+  if (!targetEl) return;
+  const wantOpen = typeof force === 'boolean' ? force : targetEl.classList.contains('hidden');
+  document.querySelectorAll('.rule-settings-panel').forEach(p => p.classList.add('hidden'));
+  if (wantOpen) targetEl.classList.remove('hidden');
+}
 function toggleCptScaleSettingsPanel(force) {
-  const el = document.getElementById('cptScaleSettingsPanel');
-  if (!el) return;
-  if (typeof force === 'boolean') el.classList.toggle('hidden', !force);
-  else el.classList.toggle('hidden');
+  toggleAutoPanelSettings('hourlyCptScale', force);
+}
+async function saveAutoApplyPanelSettings() {
+  try {
+    const sched = (STATE.rulesState && STATE.rulesState.schedules) || {};
+    const curEnabled = !!(sched.autoApply && sched.autoApply.enabled);
+    const intervalMin = Math.max(5, Math.min(180, Number(document.getElementById('aaIntervalMin')?.value) || 30));
+    const curCfg = (STATE.rulesState && STATE.rulesState.config) || {};
+    const config = {
+      ...curCfg,
+      accounts: document.getElementById('aaAccounts')?.value.trim() || 'all',
+      states: document.getElementById('aaStates')?.value.trim() || 'all',
+      noClickSpend: Number(document.getElementById('aaNoClickSpend')?.value ?? 25),
+      noClickImpressions: Number(document.getElementById('aaNoClickImpr')?.value ?? 150),
+      noSaleSpend: Number(document.getElementById('aaNoSaleSpend')?.value ?? 150),
+      noSaleImpressions: Number(document.getElementById('aaNoSaleImpr')?.value ?? 1000),
+      cpcKill: Number(document.getElementById('aaCpcKill')?.value ?? 25),
+      cpcMax: Number(document.getElementById('aaCpcMax')?.value ?? 22),
+      ctrMin: Number(document.getElementById('aaCtrMin')?.value ?? 1),
+      minImprRates: Number(document.getElementById('aaMinImprRates')?.value ?? 150),
+      cptMax: Number(document.getElementById('aaCptMax')?.value ?? 250),
+      blockSize: Number(document.getElementById('aaBlockSize')?.value ?? 1000),
+      salesGrace: Number(document.getElementById('aaSalesGrace')?.value ?? 500),
+      unpauseCptMax: Number(document.getElementById('aaUnpauseCptMax')?.value ?? 260),
+      unpauseCpcMax: Number(document.getElementById('aaUnpauseCpcMax')?.value ?? 45)
+    };
+    await Promise.all([
+      api('/api/rules/schedules', { method: 'PUT', body: JSON.stringify({ autoApply: { enabled: curEnabled, intervalMin } }) }),
+      api('/api/rules/config', { method: 'PUT', body: JSON.stringify({ config }) })
+    ]);
+    await loadRulesState();
+    showToast('Auto-Apply Pause/Unpause settings saved!', 'success');
+  } catch (e) { showErrorBanner(e.message); }
+}
+async function saveBudgetAutoPanelSettings() {
+  try {
+    const sched = (STATE.rulesState && STATE.rulesState.schedules) || {};
+    const curEnabled = !!(sched.budgetAuto && sched.budgetAuto.enabled);
+    const intervalMin = Math.max(5, Math.min(1440, Number(document.getElementById('baGapMin')?.value) || 30));
+    const curCfg = (STATE.rulesState && STATE.rulesState.config) || {};
+    const config = {
+      ...curCfg,
+      budgetGapMinutes: intervalMin,
+      budgetTriggerPct: Number(document.getElementById('baTrigPct')?.value ?? 80),
+      budgetIncreasePct: Number(document.getElementById('baIncPct')?.value ?? 10)
+    };
+    const budgetAuto = {
+      enabled: curEnabled,
+      intervalMin,
+      stepPerSaleRs: Math.max(50, Number(document.getElementById('baStepPerSaleRs')?.value) || 300),
+      maxBudgetCapRs: Math.max(0, Number(document.getElementById('baMaxBudgetCapRs')?.value) || 0),
+      minSales: Math.max(1, parseInt(document.getElementById('baMinSales')?.value || '1', 10) || 1)
+    };
+    await Promise.all([
+      api('/api/rules/schedules', { method: 'PUT', body: JSON.stringify({ budgetAuto }) }),
+      api('/api/rules/config', { method: 'PUT', body: JSON.stringify({ config }) })
+    ]);
+    await loadRulesState();
+    showToast('Budget Auto-Raise settings saved!', 'success');
+  } catch (e) { showErrorBanner(e.message); }
+}
+async function saveNightlyCutPanelSettings() {
+  try {
+    const sched = (STATE.rulesState && STATE.rulesState.schedules) || {};
+    const curEnabled = !!(sched.nightlyCut && sched.nightlyCut.enabled);
+    const tVal = document.getElementById('ncTime')?.value || '23:30';
+    const m = tVal.match(/^(\d{1,2}):(\d{2})$/);
+    const hour = m ? parseInt(m[1], 10) : 23;
+    const minute = m ? parseInt(m[2], 10) : 30;
+    await api('/api/rules/schedules', {
+      method: 'PUT',
+      body: JSON.stringify({
+        nightlyCut: {
+          enabled: curEnabled,
+          hour,
+          minute,
+          targetSpendPct: Math.max(5, Math.min(200, Number(document.getElementById('ncTargetSpendPct')?.value) || 80)),
+          minAgeDays: Math.max(0, parseInt(document.getElementById('ncMinAgeDays')?.value || '3', 10) || 0),
+          floorRs: Math.max(100, Number(document.getElementById('ncFloorRs')?.value) || 300),
+          datePreset: document.getElementById('ncDatePreset')?.value || 'today'
+        }
+      })
+    });
+    await loadRulesState();
+    showToast('Nightly Spend Cut settings saved!', 'success');
+  } catch (e) { showErrorBanner(e.message); }
+}
+async function saveHighSpendCutPanelSettings() {
+  try {
+    const sched = (STATE.rulesState && STATE.rulesState.schedules) || {};
+    const curEnabled = !!(sched.highSpendCut && sched.highSpendCut.enabled);
+    const tVal = document.getElementById('hsTime')?.value || '02:00';
+    const m = tVal.match(/^(\d{1,2}):(\d{2})$/);
+    const hour = m ? parseInt(m[1], 10) : 2;
+    const minute = m ? parseInt(m[2], 10) : 0;
+    const thresholdRs = Math.max(100, Number(document.getElementById('hsThresholdRs')?.value) || 5000);
+    const cutPct = Math.max(5, Math.min(95, Number(document.getElementById('hsCutPct')?.value) || 40));
+    const curCfg = (STATE.rulesState && STATE.rulesState.config) || {};
+    await Promise.all([
+      api('/api/rules/schedules', {
+        method: 'PUT',
+        body: JSON.stringify({
+          highSpendCut: {
+            enabled: curEnabled,
+            hour,
+            minute,
+            thresholdRs,
+            cutPct,
+            floorRs: Math.max(100, Number(document.getElementById('hsFloorRs')?.value) || 300),
+            datePreset: document.getElementById('hsDatePreset')?.value || 'yesterday'
+          }
+        })
+      }),
+      api('/api/rules/config', {
+        method: 'PUT',
+        body: JSON.stringify({ config: { ...curCfg, highSpendCutThreshold: thresholdRs, highSpendCutPct: cutPct } })
+      })
+    ]);
+    await loadRulesState();
+    showToast('High-Spend Cut settings saved!', 'success');
+  } catch (e) { showErrorBanner(e.message); }
+}
+async function saveSalesCutPanelSettings() {
+  try {
+    const sched = (STATE.rulesState && STATE.rulesState.schedules) || {};
+    const curEnabled = !!(sched.salesCut && sched.salesCut.enabled);
+    const tVal = document.getElementById('scTime')?.value || '03:00';
+    const m = tVal.match(/^(\d{1,2}):(\d{2})$/);
+    const hour = m ? parseInt(m[1], 10) : 3;
+    const minute = m ? parseInt(m[2], 10) : 0;
+    await api('/api/rules/schedules', {
+      method: 'PUT',
+      body: JSON.stringify({
+        salesCut: {
+          enabled: curEnabled,
+          hour,
+          minute,
+          perOrderRs: Math.max(50, Number(document.getElementById('scPerOrderRs')?.value) || 300),
+          floorRs: Math.max(100, Number(document.getElementById('scFloorRs')?.value) || 300),
+          datePreset: document.getElementById('scDatePreset')?.value || 'yesterday'
+        }
+      })
+    });
+    await loadRulesState();
+    showToast('Sales Budget Cut settings saved!', 'success');
+  } catch (e) { showErrorBanner(e.message); }
+}
+async function savePusherAutoPanelSettings() {
+  try {
+    const sched = (STATE.rulesState && STATE.rulesState.schedules) || {};
+    const curEnabled = !!(sched.pusherAuto && sched.pusherAuto.enabled);
+    await api('/api/rules/schedules', {
+      method: 'PUT',
+      body: JSON.stringify({
+        pusherAuto: {
+          enabled: curEnabled,
+          mode: document.getElementById('paMode')?.value || 'hours',
+          hours: document.getElementById('paHours')?.value || '0, 9, 14',
+          intervalMin: Math.max(15, Number(document.getElementById('paIntervalMin')?.value) || 180),
+          accounts: document.getElementById('paAccounts')?.value.trim() || 'ALL',
+          targetLiveAds: Math.max(1, Math.min(20, parseInt(document.getElementById('paTargetAds')?.value || '6', 10) || 6)),
+          partnershipMode: document.getElementById('paPartnership')?.value || 'config'
+        }
+      })
+    });
+    await loadRulesState();
+    showToast('Auto Ad Pusher settings saved!', 'success');
+  } catch (e) { showErrorBanner(e.message); }
 }
 function readHourlyCptScaleFormPayload(enabled) {
   return {

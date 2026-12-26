@@ -4526,15 +4526,20 @@ const server = http.createServer(async (req, res) => {
         };
       }
       if (body.budgetAuto) {
-        const prev = rs.schedules.budgetAuto;
-        const enabled = !!body.budgetAuto.enabled;
-        const intervalMin = Math.max(5, parseInt(body.budgetAuto.intervalMin || prev.intervalMin || (rs.config && rs.config.budgetGapMinutes) || 30, 10));
-        rs.schedules.budgetAuto = {
+        const prev = rs.schedules.budgetAuto || {};
+        const inc = body.budgetAuto;
+        const enabled = inc.enabled !== undefined ? !!inc.enabled : !!prev.enabled;
+        const intervalMin = Math.max(5, parseInt(inc.intervalMin || prev.intervalMin || (rs.config && rs.config.budgetGapMinutes) || 30, 10));
+        const nextBudgetAuto = {
           ...prev,
           enabled,
           intervalMin,
           nextRunAt: enabled ? new Date(now + intervalMin * 60 * 1000).toISOString() : null
         };
+        if (inc.stepPerSaleRs != null) nextBudgetAuto.stepPerSaleRs = Math.max(50, Number(inc.stepPerSaleRs) || 300);
+        if (inc.maxBudgetCapRs != null) nextBudgetAuto.maxBudgetCapRs = Math.max(0, Number(inc.maxBudgetCapRs) || 0);
+        if (inc.minSales != null) nextBudgetAuto.minSales = Math.max(1, parseInt(inc.minSales, 10) || 1);
+        rs.schedules.budgetAuto = nextBudgetAuto;
       }
       if (body.hourlyCptScale) {
         const prev = rs.schedules.hourlyCptScale || {};
@@ -4547,34 +4552,51 @@ const server = http.createServer(async (req, res) => {
         };
       }
       if (body.nightlyCut) {
-        const prev = rs.schedules.nightlyCut;
-        const enabled = !!body.nightlyCut.enabled;
-        rs.schedules.nightlyCut = {
+        const prev = rs.schedules.nightlyCut || {};
+        const inc = body.nightlyCut;
+        const enabled = inc.enabled !== undefined ? !!inc.enabled : !!prev.enabled;
+        const nextNightly = {
           ...prev,
           enabled,
-          hour: body.nightlyCut.hour != null ? parseInt(body.nightlyCut.hour, 10) : (prev.hour ?? 23),
-          minute: body.nightlyCut.minute != null ? parseInt(body.nightlyCut.minute, 10) : (prev.minute ?? 30)
+          hour: inc.hour != null ? parseInt(inc.hour, 10) : (prev.hour ?? 23),
+          minute: inc.minute != null ? parseInt(inc.minute, 10) : (prev.minute ?? 30)
         };
+        if (inc.floorRs != null) nextNightly.floorRs = Math.max(100, Number(inc.floorRs) || 300);
+        if (inc.targetSpendPct != null) nextNightly.targetSpendPct = Math.max(5, Math.min(200, Number(inc.targetSpendPct) || 80));
+        if (inc.minAgeDays != null) nextNightly.minAgeDays = Math.max(0, parseInt(inc.minAgeDays, 10) || 0);
+        if (inc.datePreset === 'today' || inc.datePreset === 'yesterday') nextNightly.datePreset = inc.datePreset;
+        rs.schedules.nightlyCut = nextNightly;
       }
       if (body.salesCut) {
         const prev = rs.schedules.salesCut || {};
-        const enabled = !!body.salesCut.enabled;
-        rs.schedules.salesCut = {
+        const inc = body.salesCut;
+        const enabled = inc.enabled !== undefined ? !!inc.enabled : !!prev.enabled;
+        const nextSales = {
           ...prev,
           enabled,
-          hour: body.salesCut.hour != null ? parseInt(body.salesCut.hour, 10) : (prev.hour ?? 3),
-          minute: body.salesCut.minute != null ? parseInt(body.salesCut.minute, 10) : (prev.minute ?? 0)
+          hour: inc.hour != null ? parseInt(inc.hour, 10) : (prev.hour ?? 3),
+          minute: inc.minute != null ? parseInt(inc.minute, 10) : (prev.minute ?? 0)
         };
+        if (inc.perOrderRs != null) nextSales.perOrderRs = Math.max(50, Number(inc.perOrderRs) || 300);
+        if (inc.floorRs != null) nextSales.floorRs = Math.max(100, Number(inc.floorRs) || 300);
+        if (inc.datePreset === 'today' || inc.datePreset === 'yesterday') nextSales.datePreset = inc.datePreset;
+        rs.schedules.salesCut = nextSales;
       }
       if (body.highSpendCut) {
         const prev = rs.schedules.highSpendCut || {};
-        const enabled = !!body.highSpendCut.enabled;
-        rs.schedules.highSpendCut = {
+        const inc = body.highSpendCut;
+        const enabled = inc.enabled !== undefined ? !!inc.enabled : !!prev.enabled;
+        const nextHigh = {
           ...prev,
           enabled,
-          hour: body.highSpendCut.hour != null ? parseInt(body.highSpendCut.hour, 10) : (prev.hour ?? 2),
-          minute: body.highSpendCut.minute != null ? parseInt(body.highSpendCut.minute, 10) : (prev.minute ?? 0)
+          hour: inc.hour != null ? parseInt(inc.hour, 10) : (prev.hour ?? 2),
+          minute: inc.minute != null ? parseInt(inc.minute, 10) : (prev.minute ?? 0)
         };
+        if (inc.thresholdRs != null) nextHigh.thresholdRs = Math.max(100, Number(inc.thresholdRs) || 5000);
+        if (inc.cutPct != null) nextHigh.cutPct = Math.max(5, Math.min(95, Number(inc.cutPct) || 40));
+        if (inc.floorRs != null) nextHigh.floorRs = Math.max(100, Number(inc.floorRs) || 300);
+        if (inc.datePreset === 'today' || inc.datePreset === 'yesterday') nextHigh.datePreset = inc.datePreset;
+        rs.schedules.highSpendCut = nextHigh;
       }
       if (body.pusherAuto) {
         const prev = rs.schedules.pusherAuto || {};
