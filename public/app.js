@@ -9705,7 +9705,7 @@ function renderRulesAll() {
   }
   const so = sched.shopifyOrderScale || {};
   if (document.getElementById('shopifyOrderScaleMeta')) {
-    document.getElementById('shopifyOrderScaleMeta').textContent = `${acctLabel(soAccts)} · ≤₹${so.splitBudgetRs ?? 1000} +${so.lowBoostPct ?? 25}% · >₹${so.splitBudgetRs ?? 1000} +${so.highBoostPct ?? 15}% · Cap ₹${so.maxBudgetCapRs ?? 3500} · ${so.startHour ?? 12}–${so.endHour ?? 24}h · Every ${so.pollIntervalMin ?? 2}m`;
+    document.getElementById('shopifyOrderScaleMeta').textContent = `${acctLabel(soAccts)} · ≤₹${so.splitBudgetRs ?? 1000} +${so.lowBoostPct ?? 25}% · >₹${so.splitBudgetRs ?? 1000} +${so.highBoostPct ?? 15}% · Cap ₹${so.maxBudgetCapRs ?? 3500} · ${so.startHour ?? 12}–${so.endHour ?? 24}h${so.includeEarlierToday !== false ? ' (+0h catch-up)' : ''} · Every ${so.pollIntervalMin ?? 2}m`;
   }
   const setVal = (id, val) => { const el = document.getElementById(id); if (el && val !== undefined && val !== null) el.value = val; };
   // Populate inline Auto-Apply settings panel
@@ -9743,6 +9743,7 @@ function renderRulesAll() {
   setVal('soMaxBudgetCapRs', so.maxBudgetCapRs ?? 3500);
   setVal('soCooldownMin', so.cooldownMin ?? 0);
   setVal('soMaxCptRs', so.maxCptRs ?? 0);
+  if (document.getElementById('soIncludeEarlierToday')) document.getElementById('soIncludeEarlierToday').checked = so.includeEarlierToday !== false;
   setRuleAcctMulti('soAccounts', soAccts);
   // Populate inline Nightly, High-Spend & Sales Cut panels
   const nCut = sched.nightlyCut || {};
@@ -10642,6 +10643,7 @@ async function saveShopifyOrderScaleSettings() {
           maxBudgetCapRs: Math.max(300, Number(document.getElementById('soMaxBudgetCapRs')?.value) || 3500),
           cooldownMin: Math.max(0, Number(document.getElementById('soCooldownMin')?.value) || 0),
           maxCptRs: Math.max(0, Number(document.getElementById('soMaxCptRs')?.value) || 0),
+          includeEarlierToday: document.getElementById('soIncludeEarlierToday') ? !!document.getElementById('soIncludeEarlierToday').checked : true,
           accounts
         }
       })
