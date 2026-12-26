@@ -73,7 +73,8 @@
       const wrap = document.createElement('div');
       wrap.className = ['relative', spanCls.length ? spanCls.join(' ') : 'inline-block shrink-0'].join(' ');
       const btnCls = origCls.replace(/\bhidden\b/g, '').replace(/\b(?:(?:sm|md|lg|xl):)?col-span-\d+\b/g, '').trim();
-      wrap.innerHTML = `<button type="button" data-am-btn class="${btnCls} ${spanCls.some(c => /col-span|w-full/.test(c)) ? 'w-full' : ''} inline-flex items-center gap-1.5 min-w-[9rem] justify-between"><span data-am-label class="truncate"></span><span class="text-slate-400 shrink-0">▾</span></button>
+      const minWCls = spanCls.some(c => /col-span|w-full/.test(c)) ? 'w-full' : (/\bacct-compact\b/.test(origCls) ? 'min-w-[6.25rem]' : 'min-w-[9rem]');
+      wrap.innerHTML = `<button type="button" data-am-btn class="${btnCls} ${minWCls} inline-flex items-center gap-1.5 justify-between"><span data-am-label class="truncate"></span><span class="text-slate-400 shrink-0">▾</span></button>
         <div data-am-panel class="hidden absolute z-50 mt-1 left-0 w-56 rounded-xl border border-slate-200 bg-white shadow-lg p-1.5 text-xs text-slate-700"></div>`;
       el.insertAdjacentElement('afterend', wrap);
       el.style.display = 'none';

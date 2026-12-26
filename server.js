@@ -4514,14 +4514,23 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const rs = loadRulesStore();
       const now = Date.now();
+      const normRuleAccts = (val, fallback = 'ALL') => {
+        if (val === undefined) return fallback;
+        const arr = Array.isArray(val) ? val : String(val || 'ALL').split(/[,;\s+]+/);
+        const list = Array.from(new Set(arr.map(x => String(x || '').trim().toUpperCase()).filter(Boolean)));
+        if (!list.length || list.includes('ALL')) return 'ALL';
+        return list.join(',');
+      };
       if (body.autoApply) {
         const prev = rs.schedules.autoApply;
-        const enabled = !!body.autoApply.enabled;
-        const intervalMin = Math.max(5, parseInt(body.autoApply.intervalMin || prev.intervalMin || 30, 10));
+        const inc = body.autoApply;
+        const enabled = inc.enabled !== undefined ? !!inc.enabled : !!prev.enabled;
+        const intervalMin = Math.max(5, parseInt(inc.intervalMin || prev.intervalMin || 30, 10));
         rs.schedules.autoApply = {
           ...prev,
           enabled,
           intervalMin,
+          accounts: normRuleAccts(inc.accounts, prev.accounts || 'ALL'),
           nextRunAt: enabled ? new Date(now + intervalMin * 60 * 1000).toISOString() : null
         };
       }
@@ -4534,6 +4543,7 @@ const server = http.createServer(async (req, res) => {
           ...prev,
           enabled,
           intervalMin,
+          accounts: normRuleAccts(inc.accounts, prev.accounts || 'ALL'),
           nextRunAt: enabled ? new Date(now + intervalMin * 60 * 1000).toISOString() : null
         };
         if (inc.stepPerSaleRs != null) nextBudgetAuto.stepPerSaleRs = Math.max(50, Number(inc.stepPerSaleRs) || 300);
@@ -4558,6 +4568,7 @@ const server = http.createServer(async (req, res) => {
         const nextNightly = {
           ...prev,
           enabled,
+          accounts: normRuleAccts(inc.accounts, prev.accounts || 'ALL'),
           hour: inc.hour != null ? parseInt(inc.hour, 10) : (prev.hour ?? 23),
           minute: inc.minute != null ? parseInt(inc.minute, 10) : (prev.minute ?? 30)
         };
@@ -4574,6 +4585,7 @@ const server = http.createServer(async (req, res) => {
         const nextSales = {
           ...prev,
           enabled,
+          accounts: normRuleAccts(inc.accounts, prev.accounts || 'ALL'),
           hour: inc.hour != null ? parseInt(inc.hour, 10) : (prev.hour ?? 3),
           minute: inc.minute != null ? parseInt(inc.minute, 10) : (prev.minute ?? 0)
         };
@@ -4589,6 +4601,7 @@ const server = http.createServer(async (req, res) => {
         const nextHigh = {
           ...prev,
           enabled,
+          accounts: normRuleAccts(inc.accounts, prev.accounts || 'ALL'),
           hour: inc.hour != null ? parseInt(inc.hour, 10) : (prev.hour ?? 2),
           minute: inc.minute != null ? parseInt(inc.minute, 10) : (prev.minute ?? 0)
         };

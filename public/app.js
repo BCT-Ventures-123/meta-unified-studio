@@ -2410,6 +2410,14 @@ function populateDropdowns() {
   preserveSelect('cleanupQuotaAccount', allAcctOpts, 'ALL');
   preserveSelect('topAdSetsTgtAcctFilter', allAcctOpts, 'ALL');
   preserveSelect('topDeployTgtAcctFilter', allAcctOpts, 'ALL');
+  preserveSelect('topAdsAutoAcctFilter', allAcctOpts, 'ALL');
+  preserveSelect('pusherSchedAccounts', allAcctOpts, 'ALL');
+  const ruleAcctIds = [
+    'ruleCardAcct-autoApply', 'ruleCardAcct-budgetAuto', 'ruleCardAcct-hourlyCptScale',
+    'ruleCardAcct-nightlyCut', 'ruleCardAcct-highSpendCut', 'ruleCardAcct-salesCut', 'ruleCardAcct-pusherAuto',
+    'aaAccounts', 'baAccounts', 'cptScaleAccounts', 'ncAccounts', 'hsAccounts', 'scAccounts', 'paAccounts'
+  ];
+  ruleAcctIds.forEach(id => preserveSelect(id, allAcctOpts, 'ALL'));
   if (window.AcctMulti) {
     AcctMulti.enhance('topDeployTgtAcctFilter', { onChange: () => renderTopDeployTargetOptions() });
     AcctMulti.enhance('panelAccountFilter');
@@ -2423,6 +2431,27 @@ function populateDropdowns() {
     AcctMulti.enhance('trimAdsetsAccountFilter');
     AcctMulti.enhance('cleanupQuotaAccount');
     AcctMulti.enhance('toolQuotaAccount');
+    AcctMulti.enhance('topAdsAutoAcctFilter', { onChange: () => saveTopAdsAutoScanConfig() });
+    AcctMulti.enhance('pusherSchedAccounts', {
+      onChange: () => {
+        const accts = AcctMulti.list('pusherSchedAccounts').filter(x => x !== 'ALL');
+        AcctMulti.set('ruleCardAcct-pusherAuto', accts, true);
+        AcctMulti.set('paAccounts', accts, true);
+      }
+    });
+    const ruleDrawerMap = {
+      autoApply: 'aaAccounts',
+      budgetAuto: 'baAccounts',
+      hourlyCptScale: 'cptScaleAccounts',
+      nightlyCut: 'ncAccounts',
+      highSpendCut: 'hsAccounts',
+      salesCut: 'scAccounts',
+      pusherAuto: 'paAccounts'
+    };
+    Object.entries(ruleDrawerMap).forEach(([which, drawerId]) => {
+      AcctMulti.enhance(`ruleCardAcct-${which}`, { onChange: () => saveAutoRuleAccounts(which, `ruleCardAcct-${which}`) });
+      AcctMulti.enhance(drawerId);
+    });
     AcctMulti.enhance('ageAcctFilter', { onChange: () => { saveUserPrefs({ ageAcctFilter: AcctMulti.list('ageAcctFilter') }); onAgeFilterChange(); } });
     AcctMulti.enhance('dailyCounterAcctSelect', { onChange: () => fetchDailyCounters({}) });
     AcctMulti.enhance('panelCounterAcctSelect', { onChange: () => { const sel = AcctMulti.list('panelCounterAcctSelect'); if (window.AcctMulti) AcctMulti.set('dailyCounterAcctSelect', sel, true); fetchDailyCounters({ account: sel.includes('ALL') ? 'ALL' : sel.join(',') }); } });
@@ -2434,7 +2463,8 @@ function populateDropdowns() {
       'topAdSetsTgtAcctFilter', 'topDeployTgtAcctFilter', 'geoCleanupAccountFilter', 'dupAdsetAccountFilter',
       'trimAdsAccountFilter', 'trimAdsetsAccountFilter', 'cleanupQuotaAccount', 'toolQuotaAccount',
       'ageAcctFilter', 'dailyCounterAcctSelect', 'panelCounterAcctSelect',
-      'autoLogAccountFilter', 'anaLogAccountFilter', 'panelLogAccountFilter'
+      'autoLogAccountFilter', 'anaLogAccountFilter', 'panelLogAccountFilter',
+      'topAdsAutoAcctFilter', 'pusherSchedAccounts', ...ruleAcctIds
     ].forEach(id => AcctMulti.refresh(id));
   }
   if (window.CampMulti) {
@@ -9631,25 +9661,45 @@ function renderRulesAll() {
   if (document.getElementById('schedHighSpendTime')) document.getElementById('schedHighSpendTime').value = fmtHm(sched.highSpendCut, 2, 0);
   if (document.getElementById('schedSalesCutTime')) document.getElementById('schedSalesCutTime').value = fmtHm(sched.salesCut, 3, 0);
   const cfgObj = st.config || {};
+  const acctLabel = raw => {
+    const arr = Array.isArray(raw) ? raw : String(raw || 'ALL').split(/[,;\s+]+/);
+    const clean = arr.map(x => String(x || '').trim().toUpperCase()).filter(x => x && x !== 'ALL');
+    return clean.length ? clean.join(',') : 'ALL';
+  };
+  const aaAccts = (sched.autoApply && sched.autoApply.accounts) || 'ALL';
+  const baAccts = (sched.budgetAuto && sched.budgetAuto.accounts) || 'ALL';
+  const cscAccts = (sched.hourlyCptScale && sched.hourlyCptScale.accounts) || 'ALL';
+  const ncAccts = (sched.nightlyCut && sched.nightlyCut.accounts) || 'ALL';
+  const hsAccts = (sched.highSpendCut && sched.highSpendCut.accounts) || 'ALL';
+  const scAccts = (sched.salesCut && sched.salesCut.accounts) || 'ALL';
+  const paAccts = (sched.pusherAuto && sched.pusherAuto.accounts) || 'ALL';
+  setRuleAcctMulti('ruleCardAcct-autoApply', aaAccts);
+  setRuleAcctMulti('ruleCardAcct-budgetAuto', baAccts);
+  setRuleAcctMulti('ruleCardAcct-hourlyCptScale', cscAccts);
+  setRuleAcctMulti('ruleCardAcct-nightlyCut', ncAccts);
+  setRuleAcctMulti('ruleCardAcct-highSpendCut', hsAccts);
+  setRuleAcctMulti('ruleCardAcct-salesCut', scAccts);
+  setRuleAcctMulti('ruleCardAcct-pusherAuto', paAccts);
+
   const autoInterval = (sched.autoApply && sched.autoApply.intervalMin) || 30;
   if (document.getElementById('autoApplyMeta')) {
-    document.getElementById('autoApplyMeta').textContent = `Every ${autoInterval}m · 0-Sale ₹${cfgObj.noSaleSpend ?? 150}/${cfgObj.noSaleImpressions ?? 1500} · CPT<₹${cfgObj.cptMax ?? 300}`;
+    document.getElementById('autoApplyMeta').textContent = `Every ${autoInterval}m · ${acctLabel(aaAccts)} · 0-Sale ₹${cfgObj.noSaleSpend ?? 150}/${cfgObj.noSaleImpressions ?? 1500} · CPT<₹${cfgObj.cptMax ?? 300}`;
   }
   const bAuto = sched.budgetAuto || {};
   const bStep = bAuto.stepPerSaleRs ?? 300;
   const bCap = bAuto.maxBudgetCapRs ?? 0;
   const bMinSales = bAuto.minSales ?? 1;
   if (document.getElementById('budgetAutoMeta')) {
-    document.getElementById('budgetAutoMeta').textContent = `${bMinSales} sale→max ₹${bStep * 2} · +${bStep}/sale${bCap > 0 ? ` · Cap ₹${bCap}` : ''} · ${bAuto.intervalMin || cfgObj.budgetGapMinutes || 30}m`;
+    document.getElementById('budgetAutoMeta').textContent = `${acctLabel(baAccts)} · ${bMinSales} sale→max ₹${bStep * 2} · +${bStep}/sale${bCap > 0 ? ` · Cap ₹${bCap}` : ''} · ${bAuto.intervalMin || cfgObj.budgetGapMinutes || 30}m`;
   }
   const csc = sched.hourlyCptScale || {};
   if (document.getElementById('cptScaleMeta')) {
-    document.getElementById('cptScaleMeta').textContent = `CPT < ₹${csc.maxCptRs ?? 300} · +${csc.dayBoostPct ?? 10}–${csc.morningBoostPct ?? 15}% · Cap ₹${csc.maxBudgetRs ?? 3500} · ${csc.startHour ?? 4}–${csc.endHour ?? 21}h IST · ${csc.requireNewSale !== false ? 'New Order Only' : 'Any Order'} · ${csc.intervalMin ?? 60}m`;
+    document.getElementById('cptScaleMeta').textContent = `${acctLabel(cscAccts)} · CPT < ₹${csc.maxCptRs ?? 300} · +${csc.dayBoostPct ?? 10}–${csc.morningBoostPct ?? 15}% · Cap ₹${csc.maxBudgetRs ?? 3500} · ${csc.startHour ?? 4}–${csc.endHour ?? 21}h IST · ${csc.requireNewSale !== false ? 'New Order Only' : 'Any Order'} · ${csc.intervalMin ?? 60}m`;
   }
   const setVal = (id, val) => { const el = document.getElementById(id); if (el && val !== undefined && val !== null) el.value = val; };
   // Populate inline Auto-Apply settings panel
   setVal('aaIntervalMin', autoInterval);
-  setVal('aaAccounts', cfgObj.accounts || 'all');
+  setRuleAcctMulti('aaAccounts', aaAccts);
   setVal('aaStates', cfgObj.states || 'all');
   setVal('aaNoClickSpend', cfgObj.noClickSpend ?? 25);
   setVal('aaNoClickImpr', cfgObj.noClickImpressions ?? 150);
@@ -9671,6 +9721,7 @@ function renderRulesAll() {
   setVal('baMinSales', bMinSales);
   setVal('baTrigPct', cfgObj.budgetTriggerPct ?? 80);
   setVal('baIncPct', cfgObj.budgetIncreasePct ?? 10);
+  setRuleAcctMulti('baAccounts', baAccts);
   // Populate inline Hourly CPT Scale settings panel
   const setCptVal = setVal;
   setCptVal('cptScaleIntervalMin', csc.intervalMin ?? 60);
@@ -9688,7 +9739,7 @@ function renderRulesAll() {
   setCptVal('cptScaleBoostMode', csc.boostMode || 'both');
   setCptVal('cptScaleMorningMinSpendPct', csc.morningMinSpendPct ?? 20);
   setCptVal('cptScaleDayMinSpendPct', csc.dayMinSpendPct ?? 60);
-  setCptVal('cptScaleAccounts', csc.accounts || 'ALL');
+  setRuleAcctMulti('cptScaleAccounts', cscAccts);
   const reqNewEl = document.getElementById('cptScaleRequireNewSale');
   if (reqNewEl) reqNewEl.checked = csc.requireNewSale !== false;
   // Populate inline Nightly, High-Spend & Sales Cut panels
@@ -9698,8 +9749,9 @@ function renderRulesAll() {
   setVal('ncMinAgeDays', nCut.minAgeDays ?? 3);
   setVal('ncFloorRs', nCut.floorRs ?? 300);
   setVal('ncDatePreset', nCut.datePreset || ((nCut.hour ?? 23) < 12 ? 'yesterday' : 'today'));
+  setRuleAcctMulti('ncAccounts', ncAccts);
   if (document.getElementById('nightlyCutMeta')) {
-    document.getElementById('nightlyCutMeta').textContent = `Floor ₹${nCut.floorRs ?? 300} · <${nCut.targetSpendPct ?? 80}% spend · ≥${nCut.minAgeDays ?? 3}d (${nCut.datePreset === 'yesterday' ? 'Yest' : 'Today'})`;
+    document.getElementById('nightlyCutMeta').textContent = `${acctLabel(ncAccts)} · Floor ₹${nCut.floorRs ?? 300} · <${nCut.targetSpendPct ?? 80}% spend · ≥${nCut.minAgeDays ?? 3}d (${nCut.datePreset === 'yesterday' ? 'Yest' : 'Today'})`;
   }
   const hCut = sched.highSpendCut || {};
   const hThresh = hCut.thresholdRs ?? cfgObj.highSpendCutThreshold ?? 5000;
@@ -9710,8 +9762,9 @@ function renderRulesAll() {
   setVal('hsCutPct', hPct);
   setVal('hsFloorRs', hFloor);
   setVal('hsDatePreset', hCut.datePreset || 'yesterday');
+  setRuleAcctMulti('hsAccounts', hsAccts);
   if (document.getElementById('highSpendCutMeta')) {
-    document.getElementById('highSpendCutMeta').textContent = `${hCut.datePreset === 'today' ? 'Today' : 'Yest'} > ₹${hThresh} → -${hPct}% (${fmtHm(hCut, 2, 0)} Auto)`;
+    document.getElementById('highSpendCutMeta').textContent = `${acctLabel(hsAccts)} · ${hCut.datePreset === 'today' ? 'Today' : 'Yest'} > ₹${hThresh} → -${hPct}% (${fmtHm(hCut, 2, 0)} Auto)`;
   }
   const sCut = sched.salesCut || {};
   const sPer = sCut.perOrderRs ?? 300;
@@ -9720,8 +9773,9 @@ function renderRulesAll() {
   setVal('scPerOrderRs', sPer);
   setVal('scFloorRs', sFloor);
   setVal('scDatePreset', sCut.datePreset || 'yesterday');
+  setRuleAcctMulti('scAccounts', scAccts);
   if (document.getElementById('salesCutMeta')) {
-    document.getElementById('salesCutMeta').textContent = `0/1→₹${sFloor} · 2→₹${sPer * 2} · ${sCut.datePreset === 'today' ? 'Today' : 'Yest'} ${fmtHm(sCut, 3, 0)} Auto`;
+    document.getElementById('salesCutMeta').textContent = `${acctLabel(scAccts)} · 0/1→₹${sFloor} · 2→₹${sPer * 2} · ${sCut.datePreset === 'today' ? 'Today' : 'Yest'} ${fmtHm(sCut, 3, 0)} Auto`;
   }
 
   // Populate Auto Ad Pusher timer UI
@@ -9730,7 +9784,7 @@ function renderRulesAll() {
     document.getElementById('pusherSchedMode').value = pSched.mode || 'hours';
     document.getElementById('pusherSchedHours').value = Array.isArray(pSched.hours) ? pSched.hours.join(', ') : '0, 9, 14';
     document.getElementById('pusherSchedIntervalMin').value = pSched.intervalMin || 180;
-    document.getElementById('pusherSchedAccounts').value = pSched.accounts || 'ALL';
+    setRuleAcctMulti('pusherSchedAccounts', paAccts);
     document.getElementById('pusherSchedTargetAds').value = pSched.targetLiveAds || 6;
     renderPusherSlotsTable(pSched);
     const pmEl = document.getElementById('pusherPartnershipMode');
@@ -9743,14 +9797,14 @@ function renderRulesAll() {
     const metaEl = document.getElementById('pusherAutoRulesMeta');
     if (metaEl) {
       const pLbl = (pSched.partnershipMode || 'config') === 'config' ? 'Account Config' : (pSched.partnershipMode === 'block' ? 'Own Page' : 'Template');
-      metaEl.textContent = (pSched.mode === 'interval'
+      metaEl.textContent = `${acctLabel(paAccts)} · ` + (pSched.mode === 'interval'
         ? `Every ${pSched.intervalMin || 180}m · ${pLbl}`
         : `${(Array.isArray(pSched.hours) ? pSched.hours : [0, 9, 14]).map(h => `${h}:00→${(pSched.slotAds || {})[String(h)] || pSched.targetLiveAds || 6} ads`).join(', ')} IST · ${pLbl}`) + (pSched.mode === 'interval' ? ` · ${pSched.targetLiveAds || 6} ads per ad set` : '');
     }
     setVal('paMode', pSched.mode || 'hours');
     setVal('paHours', Array.isArray(pSched.hours) ? pSched.hours.join(', ') : '0, 9, 14');
     setVal('paIntervalMin', pSched.intervalMin || 180);
-    setVal('paAccounts', pSched.accounts || 'ALL');
+    setRuleAcctMulti('paAccounts', paAccts);
     setVal('paTargetAds', pSched.targetLiveAds || 6);
     setVal('paPartnership', pSched.partnershipMode || 'config');
   }
@@ -10275,6 +10329,50 @@ async function triggerBudgetJob(apply) {
     } catch (e) { showErrorBanner(e.message); }
   });
 }
+function ruleAcctStr(id) {
+  const l = window.AcctMulti ? AcctMulti.list(id) : [document.getElementById(id)?.value || 'ALL'];
+  if (!l.length || l.includes('ALL')) return 'ALL';
+  return l.join(',');
+}
+function setRuleAcctMulti(id, val) {
+  const arr = Array.isArray(val) ? val : String(val || 'ALL').split(/[,;\s+]+/);
+  const list = arr.map(x => String(x || '').trim().toUpperCase()).filter(x => x && x !== 'ALL');
+  if (window.AcctMulti) AcctMulti.set(id, list, true);
+  else {
+    const el = document.getElementById(id);
+    if (el) el.value = list[0] || 'ALL';
+  }
+}
+const RULE_DRAWER_ACCT_IDS = {
+  autoApply: 'aaAccounts',
+  budgetAuto: 'baAccounts',
+  hourlyCptScale: 'cptScaleAccounts',
+  nightlyCut: 'ncAccounts',
+  highSpendCut: 'hsAccounts',
+  salesCut: 'scAccounts',
+  pusherAuto: 'paAccounts'
+};
+const RULE_LABELS = {
+  autoApply: 'Auto-Apply Pause/Unpause',
+  budgetAuto: 'Budget Auto-Raise',
+  hourlyCptScale: 'Hourly CPT Scale',
+  nightlyCut: 'Nightly Spend Cut',
+  highSpendCut: 'High-Spend Cut',
+  salesCut: 'Sales Budget Cut',
+  pusherAuto: 'Auto Ad Pusher'
+};
+async function saveAutoRuleAccounts(which, sourceId) {
+  try {
+    const accts = ruleAcctStr(sourceId || `ruleCardAcct-${which}`);
+    setRuleAcctMulti(`ruleCardAcct-${which}`, accts);
+    if (RULE_DRAWER_ACCT_IDS[which]) setRuleAcctMulti(RULE_DRAWER_ACCT_IDS[which], accts);
+    if (which === 'pusherAuto') setRuleAcctMulti('pusherSchedAccounts', accts);
+    await api('/api/rules/schedules', { method: 'PUT', body: JSON.stringify({ [which]: { accounts: accts } }) });
+    await loadRulesState();
+    showToast(`${RULE_LABELS[which] || which} accounts: ${accts}`, 'success');
+  } catch (e) { showErrorBanner(e.message); }
+}
+
 function toggleAutoPanelSettings(which, force) {
   const targetId = which === 'hourlyCptScale' ? 'cptScaleSettingsPanel' : `ruleSettingsPanel-${which}`;
   const targetEl = document.getElementById(targetId);
@@ -10291,10 +10389,12 @@ async function saveAutoApplyPanelSettings() {
     const sched = (STATE.rulesState && STATE.rulesState.schedules) || {};
     const curEnabled = !!(sched.autoApply && sched.autoApply.enabled);
     const intervalMin = Math.max(5, Math.min(180, Number(document.getElementById('aaIntervalMin')?.value) || 30));
+    const accounts = ruleAcctStr('aaAccounts');
+    setRuleAcctMulti('ruleCardAcct-autoApply', accounts);
     const curCfg = (STATE.rulesState && STATE.rulesState.config) || {};
     const config = {
       ...curCfg,
-      accounts: document.getElementById('aaAccounts')?.value.trim() || 'all',
+      accounts: 'all',
       states: document.getElementById('aaStates')?.value.trim() || 'all',
       noClickSpend: Number(document.getElementById('aaNoClickSpend')?.value ?? 25),
       noClickImpressions: Number(document.getElementById('aaNoClickImpr')?.value ?? 150),
@@ -10311,7 +10411,7 @@ async function saveAutoApplyPanelSettings() {
       unpauseCpcMax: Number(document.getElementById('aaUnpauseCpcMax')?.value ?? 45)
     };
     await Promise.all([
-      api('/api/rules/schedules', { method: 'PUT', body: JSON.stringify({ autoApply: { enabled: curEnabled, intervalMin } }) }),
+      api('/api/rules/schedules', { method: 'PUT', body: JSON.stringify({ autoApply: { enabled: curEnabled, intervalMin, accounts } }) }),
       api('/api/rules/config', { method: 'PUT', body: JSON.stringify({ config }) })
     ]);
     await loadRulesState();
@@ -10323,6 +10423,8 @@ async function saveBudgetAutoPanelSettings() {
     const sched = (STATE.rulesState && STATE.rulesState.schedules) || {};
     const curEnabled = !!(sched.budgetAuto && sched.budgetAuto.enabled);
     const intervalMin = Math.max(5, Math.min(1440, Number(document.getElementById('baGapMin')?.value) || 30));
+    const accounts = ruleAcctStr('baAccounts');
+    setRuleAcctMulti('ruleCardAcct-budgetAuto', accounts);
     const curCfg = (STATE.rulesState && STATE.rulesState.config) || {};
     const config = {
       ...curCfg,
@@ -10333,6 +10435,7 @@ async function saveBudgetAutoPanelSettings() {
     const budgetAuto = {
       enabled: curEnabled,
       intervalMin,
+      accounts,
       stepPerSaleRs: Math.max(50, Number(document.getElementById('baStepPerSaleRs')?.value) || 300),
       maxBudgetCapRs: Math.max(0, Number(document.getElementById('baMaxBudgetCapRs')?.value) || 0),
       minSales: Math.max(1, parseInt(document.getElementById('baMinSales')?.value || '1', 10) || 1)
@@ -10353,6 +10456,8 @@ async function saveNightlyCutPanelSettings() {
     const m = tVal.match(/^(\d{1,2}):(\d{2})$/);
     const hour = m ? parseInt(m[1], 10) : 23;
     const minute = m ? parseInt(m[2], 10) : 30;
+    const accounts = ruleAcctStr('ncAccounts');
+    setRuleAcctMulti('ruleCardAcct-nightlyCut', accounts);
     await api('/api/rules/schedules', {
       method: 'PUT',
       body: JSON.stringify({
@@ -10360,6 +10465,7 @@ async function saveNightlyCutPanelSettings() {
           enabled: curEnabled,
           hour,
           minute,
+          accounts,
           targetSpendPct: Math.max(5, Math.min(200, Number(document.getElementById('ncTargetSpendPct')?.value) || 80)),
           minAgeDays: Math.max(0, parseInt(document.getElementById('ncMinAgeDays')?.value || '3', 10) || 0),
           floorRs: Math.max(100, Number(document.getElementById('ncFloorRs')?.value) || 300),
@@ -10381,6 +10487,8 @@ async function saveHighSpendCutPanelSettings() {
     const minute = m ? parseInt(m[2], 10) : 0;
     const thresholdRs = Math.max(100, Number(document.getElementById('hsThresholdRs')?.value) || 5000);
     const cutPct = Math.max(5, Math.min(95, Number(document.getElementById('hsCutPct')?.value) || 40));
+    const accounts = ruleAcctStr('hsAccounts');
+    setRuleAcctMulti('ruleCardAcct-highSpendCut', accounts);
     const curCfg = (STATE.rulesState && STATE.rulesState.config) || {};
     await Promise.all([
       api('/api/rules/schedules', {
@@ -10390,6 +10498,7 @@ async function saveHighSpendCutPanelSettings() {
             enabled: curEnabled,
             hour,
             minute,
+            accounts,
             thresholdRs,
             cutPct,
             floorRs: Math.max(100, Number(document.getElementById('hsFloorRs')?.value) || 300),
@@ -10414,6 +10523,8 @@ async function saveSalesCutPanelSettings() {
     const m = tVal.match(/^(\d{1,2}):(\d{2})$/);
     const hour = m ? parseInt(m[1], 10) : 3;
     const minute = m ? parseInt(m[2], 10) : 0;
+    const accounts = ruleAcctStr('scAccounts');
+    setRuleAcctMulti('ruleCardAcct-salesCut', accounts);
     await api('/api/rules/schedules', {
       method: 'PUT',
       body: JSON.stringify({
@@ -10421,6 +10532,7 @@ async function saveSalesCutPanelSettings() {
           enabled: curEnabled,
           hour,
           minute,
+          accounts,
           perOrderRs: Math.max(50, Number(document.getElementById('scPerOrderRs')?.value) || 300),
           floorRs: Math.max(100, Number(document.getElementById('scFloorRs')?.value) || 300),
           datePreset: document.getElementById('scDatePreset')?.value || 'yesterday'
@@ -10435,6 +10547,9 @@ async function savePusherAutoPanelSettings() {
   try {
     const sched = (STATE.rulesState && STATE.rulesState.schedules) || {};
     const curEnabled = !!(sched.pusherAuto && sched.pusherAuto.enabled);
+    const accounts = ruleAcctStr('paAccounts');
+    setRuleAcctMulti('ruleCardAcct-pusherAuto', accounts);
+    setRuleAcctMulti('pusherSchedAccounts', accounts);
     await api('/api/rules/schedules', {
       method: 'PUT',
       body: JSON.stringify({
@@ -10443,7 +10558,7 @@ async function savePusherAutoPanelSettings() {
           mode: document.getElementById('paMode')?.value || 'hours',
           hours: document.getElementById('paHours')?.value || '0, 9, 14',
           intervalMin: Math.max(15, Number(document.getElementById('paIntervalMin')?.value) || 180),
-          accounts: document.getElementById('paAccounts')?.value.trim() || 'ALL',
+          accounts,
           targetLiveAds: Math.max(1, Math.min(20, parseInt(document.getElementById('paTargetAds')?.value || '6', 10) || 6)),
           partnershipMode: document.getElementById('paPartnership')?.value || 'config'
         }
@@ -10454,6 +10569,8 @@ async function savePusherAutoPanelSettings() {
   } catch (e) { showErrorBanner(e.message); }
 }
 function readHourlyCptScaleFormPayload(enabled) {
+  const accounts = ruleAcctStr('cptScaleAccounts');
+  setRuleAcctMulti('ruleCardAcct-hourlyCptScale', accounts);
   return {
     enabled: !!enabled,
     intervalMin: Number(document.getElementById('cptScaleIntervalMin')?.value) || 60,
@@ -10472,7 +10589,7 @@ function readHourlyCptScaleFormPayload(enabled) {
     boostMode: document.getElementById('cptScaleBoostMode')?.value || 'both',
     morningMinSpendPct: Number(document.getElementById('cptScaleMorningMinSpendPct')?.value ?? 20),
     dayMinSpendPct: Number(document.getElementById('cptScaleDayMinSpendPct')?.value ?? 60),
-    accounts: document.getElementById('cptScaleAccounts')?.value.trim() || 'ALL'
+    accounts
   };
 }
 async function saveHourlyCptScaleSettings() {
@@ -10559,12 +10676,12 @@ async function toggleRulesSchedule(which) {
       const m = val.match(/^(\d{1,2}):(\d{2})$/);
       return m ? { hour: parseInt(m[1], 10), minute: parseInt(m[2], 10) } : { hour: dh, minute: dm };
     };
-    if (which === 'autoApply') payload.autoApply = { enabled: !cur, intervalMin: Number(document.getElementById('schedIntervalMin').value) || 30 };
-    if (which === 'budgetAuto') payload.budgetAuto = { enabled: !cur, intervalMin: Number(document.getElementById('cfgBudgetGapMin')?.value) || 30 };
-    if (which === 'hourlyCptScale') payload.hourlyCptScale = readHourlyCptScaleFormPayload(!cur);
-    if (which === 'nightlyCut') payload.nightlyCut = { enabled: !cur, ...parseHm('schedNightlyTime', 23, 30) };
-    if (which === 'salesCut') payload.salesCut = { enabled: !cur, ...parseHm('schedSalesCutTime', 3, 0) };
-    if (which === 'highSpendCut') payload.highSpendCut = { enabled: !cur, ...parseHm('schedHighSpendTime', 2, 0) };
+    if (which === 'autoApply') payload.autoApply = { enabled: !cur, intervalMin: Number(document.getElementById('schedIntervalMin').value) || 30, accounts: ruleAcctStr('ruleCardAcct-autoApply') };
+    if (which === 'budgetAuto') payload.budgetAuto = { enabled: !cur, intervalMin: Number(document.getElementById('baGapMin')?.value) || (sched.budgetAuto && sched.budgetAuto.intervalMin) || 30, accounts: ruleAcctStr('ruleCardAcct-budgetAuto') };
+    if (which === 'hourlyCptScale') payload.hourlyCptScale = { enabled: !cur, accounts: ruleAcctStr('ruleCardAcct-hourlyCptScale') };
+    if (which === 'nightlyCut') payload.nightlyCut = { enabled: !cur, ...parseHm('schedNightlyTime', 23, 30), accounts: ruleAcctStr('ruleCardAcct-nightlyCut') };
+    if (which === 'salesCut') payload.salesCut = { enabled: !cur, ...parseHm('schedSalesCutTime', 3, 0), accounts: ruleAcctStr('ruleCardAcct-salesCut') };
+    if (which === 'highSpendCut') payload.highSpendCut = { enabled: !cur, ...parseHm('schedHighSpendTime', 2, 0), accounts: ruleAcctStr('ruleCardAcct-highSpendCut') };
     await api('/api/rules/schedules', { method: 'PUT', body: JSON.stringify(payload) });
     await loadRulesState();
   } catch (e) { showErrorBanner(e.message); }
@@ -10643,7 +10760,7 @@ function buildPusherSchedulePayload(enabledOverride = null) {
     hours: slots.length ? slots.map(s => s.hour).join(', ') : (document.getElementById('pusherSchedHours')?.value || '0, 9, 14'),
     slots,
     intervalMin: Number(document.getElementById('pusherSchedIntervalMin')?.value) || 180,
-    accounts: document.getElementById('pusherSchedAccounts')?.value || 'ALL',
+    accounts: ruleAcctStr('pusherSchedAccounts'),
     targetLiveAds: Math.max(1, Math.min(20, parseInt(document.getElementById('pusherSchedTargetAds')?.value, 10) || 6)),
     partnershipMode: document.getElementById('pusherPartnershipMode')?.value || 'config'
   };
@@ -13583,12 +13700,14 @@ function syncTopAdsAutoScanUi(cfg) {
     }
     tm.value = val;
   }
+  setRuleAcctMulti('topAdsAutoAcctFilter', cfg.accounts || ['ALL']);
 }
 
 async function saveTopAdsAutoScanConfig() {
   const enabled = !!document.getElementById('topAdsAutoEnabled')?.checked;
   const tm = document.getElementById('topAdsAutoTime')?.value || '06:30';
   const [hStr, mStr] = tm.split(':');
+  const accounts = window.AcctMulti ? AcctMulti.list('topAdsAutoAcctFilter') : ['ALL'];
   try {
     const res = await api('/api/top-ads/auto-scan', {
       method: 'PUT',
@@ -13596,11 +13715,13 @@ async function saveTopAdsAutoScanConfig() {
         enabled,
         hour: parseInt(hStr, 10) || 6,
         minute: parseInt(mStr, 10) || 0,
-        maxCpt: parseFloat(document.getElementById('topAdsMaxCpt')?.value) || 250
+        maxCpt: parseFloat(document.getElementById('topAdsMaxCpt')?.value) || 250,
+        accounts
       })
     });
     if (res && res.autoScanConfig) syncTopAdsAutoScanUi(res.autoScanConfig);
-    showToast(enabled ? `Daily Top Ads Auto-Fetch scheduled at ${tm} IST` : 'Daily Top Ads Auto-Fetch turned OFF (manual cache stays saved)', 'info');
+    const acctDesc = accounts.includes('ALL') ? 'ALL accounts' : accounts.join(', ');
+    showToast(enabled ? `Daily Top Ads Auto-Fetch scheduled at ${tm} IST (${acctDesc})` : 'Daily Top Ads Auto-Fetch turned OFF (manual cache stays saved)', 'info');
   } catch (e) { showErrorBanner(e.message); }
 }
 

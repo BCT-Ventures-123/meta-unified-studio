@@ -1523,7 +1523,7 @@
               <input id="pusherSchedHours" type="hidden" value="0, 9, 14" />
               <input id="pusherSchedIntervalMin" type="number" min="15" value="180" title="Interval minutes" class="hidden w-16 rounded-lg border border-slate-300 px-2 py-1 font-semibold text-center admin-lockable" />
               <label class="inline-flex items-center gap-1 font-semibold text-slate-600">Accounts
-                <input id="pusherSchedAccounts" type="text" value="ALL" placeholder="ALL" title="ALL, or a list like MA1, MA2" class="w-24 rounded-lg border border-slate-300 px-2 py-1 font-semibold text-center admin-lockable" />
+                <select id="pusherSchedAccounts" class="acct-compact rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable"></select>
               </label>
               <label class="inline-flex items-center gap-1 font-semibold text-violet-800 bg-violet-50 border border-violet-200 rounded-lg px-1.5 py-0.5" title="Used for 'Every N Min' mode, 'Run Auto-Push Now' and as the starting number for a new time row (1-20).">Default ads
                 <input id="pusherSchedTargetAds" type="number" min="1" max="20" value="6" class="w-14 rounded-lg border border-violet-300 px-1.5 py-1 font-bold text-center admin-lockable" />
@@ -1700,6 +1700,7 @@
                   <option value="07:00">7:00 AM</option>
                   <option value="07:30">7:30 AM</option>
                 </select>
+                <select id="topAdsAutoAcctFilter" class="acct-compact rounded-lg border border-emerald-200 bg-white px-1.5 py-0.5 text-[11px] font-semibold text-emerald-900"></select>
               </div>
               <button type="button" onclick="runTopAdsScan()" id="btnTopAdsScan" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-rose-600 text-white hover:bg-rose-700 shadow-sm" title="Fetch fresh live Top Ads from Meta and keep saved permanently until next refresh">
                 <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
@@ -1935,6 +1936,7 @@
                 <p class="text-xs font-bold text-slate-900">Auto-Apply Pause/Unpause</p>
                 <p id="autoApplyMeta" class="text-[11px] text-slate-500">Every 30 min</p>
                 <div class="flex flex-wrap items-center gap-1 mt-1">
+                  <select id="ruleCardAcct-autoApply" class="acct-compact px-2 py-0.5 rounded-md text-[10px] font-bold bg-white border border-slate-300 text-slate-800 hover:bg-slate-100 admin-lockable" title="Select which accounts Auto-Apply Pause/Unpause controls"></select>
                   <button type="button" id="exclBtn-autoApply" onclick="openExclPanel('autoApply')" class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100" title="Exclude campaigns or ad sets from this automation">Exclude IDs (0)</button>
                   <button type="button" onclick="toggleAutoPanelSettings('autoApply')" class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-200 border border-slate-300 text-slate-900 hover:bg-slate-300">⚙ Settings</button>
                 </div>
@@ -1950,6 +1952,7 @@
                 <p class="text-xs font-bold text-slate-900">Budget Auto-Raise</p>
                 <p id="budgetAutoMeta" class="text-[11px] text-slate-500">1 sale→max ₹600 · +300/sale · 30m</p>
                 <div class="flex flex-wrap items-center gap-1 mt-1">
+                  <select id="ruleCardAcct-budgetAuto" class="acct-compact px-2 py-0.5 rounded-md text-[10px] font-bold bg-white border border-blue-200 text-blue-900 hover:bg-blue-50 admin-lockable" title="Select which accounts Budget Auto-Raise controls"></select>
                   <button type="button" id="exclBtn-budgetAuto" onclick="openExclPanel('budgetAuto')" class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100" title="Exclude campaigns or ad sets from this automation">Exclude IDs (0)</button>
                   <button type="button" onclick="toggleAutoPanelSettings('budgetAuto')" class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-blue-100 border border-blue-300 text-blue-900 hover:bg-blue-200">⚙ Settings</button>
                 </div>
@@ -1964,6 +1967,7 @@
                 <p class="text-xs font-bold text-slate-900">Hourly CPT Scale</p>
                 <p id="cptScaleMeta" class="text-[11px] text-slate-600 truncate">CPT &lt; ₹300 · +10–15% · Cap ₹3,500 · 06–21 IST</p>
                 <div class="flex flex-wrap items-center gap-1 mt-1">
+                  <select id="ruleCardAcct-hourlyCptScale" class="acct-compact px-2 py-0.5 rounded-md text-[10px] font-bold bg-white border border-emerald-200 text-emerald-900 hover:bg-emerald-50 admin-lockable" title="Select which accounts Hourly CPT Scale controls"></select>
                   <button type="button" id="exclBtn-hourlyCptScale" onclick="openExclPanel('hourlyCptScale')" class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100" title="Exclude campaigns or ad sets from this automation">Exclude IDs (0)</button>
                   <button type="button" onclick="toggleAutoPanelSettings('hourlyCptScale')" class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-100 border border-emerald-300 text-emerald-900 hover:bg-emerald-200">⚙ Settings</button>
                 </div>
@@ -1979,6 +1983,7 @@
                 <p class="text-xs font-bold text-slate-900">Nightly Spend Cut</p>
                 <p id="nightlyCutMeta" class="text-[11px] text-slate-500">Floor ₹300 · &lt;80% spend (Today)</p>
                 <div class="flex flex-wrap items-center gap-1 mt-1">
+                  <select id="ruleCardAcct-nightlyCut" class="acct-compact px-2 py-0.5 rounded-md text-[10px] font-bold bg-white border border-slate-300 text-slate-800 hover:bg-slate-100 admin-lockable" title="Select which accounts Nightly Spend Cut controls"></select>
                   <button type="button" id="exclBtn-nightlyCut" onclick="openExclPanel('nightlyCut')" class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100" title="Exclude campaigns or ad sets from this automation">Exclude IDs (0)</button>
                   <button type="button" onclick="toggleAutoPanelSettings('nightlyCut')" class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-200 border border-slate-300 text-slate-900 hover:bg-slate-300">⚙ Settings</button>
                 </div>
@@ -1994,6 +1999,7 @@
                 <p class="text-xs font-bold text-slate-900">2:00 AM High-Spend -40%</p>
                 <p id="highSpendCutMeta" class="text-[11px] text-slate-600">Yest &gt; ₹5,000 → -40% budget</p>
                 <div class="flex flex-wrap items-center gap-1 mt-1">
+                  <select id="ruleCardAcct-highSpendCut" class="acct-compact px-2 py-0.5 rounded-md text-[10px] font-bold bg-white border border-rose-200 text-rose-900 hover:bg-rose-50 admin-lockable" title="Select which accounts High-Spend Cut controls"></select>
                   <button type="button" id="exclBtn-highSpendCut" onclick="openExclPanel('highSpendCut')" class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100" title="Exclude campaigns or ad sets from this automation">Exclude IDs (0)</button>
                   <button type="button" onclick="toggleAutoPanelSettings('highSpendCut')" class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-100 border border-rose-300 text-rose-900 hover:bg-rose-200">⚙ Settings</button>
                 </div>
@@ -2010,6 +2016,7 @@
                 <p id="salesCutMeta" class="text-[11px] text-slate-600">0/1→₹300 · 2→₹600 · Yest 03:00 Auto</p>
                 <p id="salesCutDataRange" class="text-[10px] font-semibold text-amber-800"></p>
                 <div class="flex flex-wrap items-center gap-1 mt-1">
+                  <select id="ruleCardAcct-salesCut" class="acct-compact px-2 py-0.5 rounded-md text-[10px] font-bold bg-white border border-amber-200 text-amber-900 hover:bg-amber-50 admin-lockable" title="Select which accounts Sales Budget Cut controls"></select>
                   <button type="button" id="exclBtn-salesCut" onclick="openExclPanel('salesCut')" class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100" title="Exclude campaigns or ad sets from this automation">Exclude IDs (0)</button>
                   <button type="button" onclick="toggleAutoPanelSettings('salesCut')" class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 border border-amber-300 text-amber-900 hover:bg-amber-200">⚙ Settings</button>
                 </div>
@@ -2026,6 +2033,7 @@
                 <p class="text-xs font-bold text-slate-900">Auto Ad Pusher</p>
                 <p id="pusherAutoRulesMeta" class="text-[11px] text-slate-500">0, 9, 14 IST · Own Page</p>
                 <div class="flex flex-wrap items-center gap-1 mt-1">
+                  <select id="ruleCardAcct-pusherAuto" class="acct-compact px-2 py-0.5 rounded-md text-[10px] font-bold bg-white border border-violet-200 text-violet-900 hover:bg-violet-50 admin-lockable" title="Select which accounts Auto Ad Pusher controls"></select>
                   <button type="button" id="exclBtn-pusherAuto" onclick="openExclPanel('pusherAuto')" class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100" title="Exclude campaigns or ad sets from this automation">Exclude IDs (0)</button>
                   <button type="button" onclick="toggleAutoPanelSettings('pusherAuto')" class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-violet-100 border border-violet-300 text-violet-900 hover:bg-violet-200">⚙ Settings</button>
                 </div>
@@ -2052,7 +2060,7 @@
             </div>
             <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2.5">
               <div><label class="block text-[11px] font-bold text-slate-700 mb-1">Run Every (min)</label><input id="aaIntervalMin" type="number" min="5" max="180" value="30" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable" /></div>
-              <div><label class="block text-[11px] font-bold text-slate-700 mb-1">Accounts</label><input id="aaAccounts" type="text" value="all" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable" /></div>
+              <div><label class="block text-[11px] font-bold text-slate-700 mb-1">Accounts</label><select id="aaAccounts" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable"></select></div>
               <div><label class="block text-[11px] font-bold text-slate-700 mb-1">States</label><input id="aaStates" type="text" value="all" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable" /></div>
               <div><label class="block text-[11px] font-bold text-slate-700 mb-1">0-Click Spend ₹</label><input id="aaNoClickSpend" type="number" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable" /></div>
               <div><label class="block text-[11px] font-bold text-slate-700 mb-1">0-Click Impr</label><input id="aaNoClickImpr" type="number" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable" /></div>
@@ -2090,6 +2098,7 @@
               <div><label class="block text-[11px] font-bold text-slate-700 mb-1">Min Sales (orders)</label><input id="baMinSales" type="number" min="1" max="50" value="1" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable" /></div>
               <div><label class="block text-[11px] font-bold text-slate-700 mb-1">Default Spend Trig %</label><input id="baTrigPct" type="number" min="1" max="500" value="80" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable" /></div>
               <div><label class="block text-[11px] font-bold text-slate-700 mb-1">Default Raise + %</label><input id="baIncPct" type="number" min="1" max="500" value="10" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable" /></div>
+              <div class="col-span-2"><label class="block text-[11px] font-bold text-blue-900 mb-1">Accounts</label><select id="baAccounts" class="w-full rounded-lg border border-blue-200 bg-white px-2 py-1 font-semibold admin-lockable"></select></div>
             </div>
           </div>
 
@@ -2105,12 +2114,13 @@
                 <button type="button" onclick="toggleAutoPanelSettings('nightlyCut', false)" class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100">Close</button>
               </div>
             </div>
-            <div class="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+            <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
               <div><label class="block text-[11px] font-bold text-slate-700 mb-1">Run Time (IST)</label><input id="ncTime" type="time" value="23:30" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable" /></div>
               <div><label class="block text-[11px] font-bold text-slate-700 mb-1">Min Spend Target %</label><input id="ncTargetSpendPct" type="number" min="5" max="200" value="80" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-bold admin-lockable" /></div>
               <div><label class="block text-[11px] font-bold text-slate-700 mb-1">Min Age (days)</label><input id="ncMinAgeDays" type="number" min="0" max="60" value="3" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable" /></div>
               <div><label class="block text-[11px] font-bold text-slate-700 mb-1">Floor Budget (₹)</label><input id="ncFloorRs" type="number" min="100" step="50" value="300" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-bold admin-lockable" /></div>
               <div><label class="block text-[11px] font-bold text-slate-700 mb-1">Data Window</label><select id="ncDatePreset" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable"><option value="today">Today</option><option value="yesterday">Yesterday</option></select></div>
+              <div><label class="block text-[11px] font-bold text-slate-700 mb-1">Accounts</label><select id="ncAccounts" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable"></select></div>
             </div>
           </div>
 
@@ -2126,12 +2136,13 @@
                 <button type="button" onclick="toggleAutoPanelSettings('highSpendCut', false)" class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100">Close</button>
               </div>
             </div>
-            <div class="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+            <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
               <div><label class="block text-[11px] font-bold text-slate-700 mb-1">Run Time (IST)</label><input id="hsTime" type="time" value="02:00" class="w-full rounded-lg border border-rose-200 bg-white px-2 py-1 font-semibold admin-lockable" /></div>
               <div><label class="block text-[11px] font-bold text-rose-800 mb-1">Spend Over (₹)</label><input id="hsThresholdRs" type="number" min="100" step="100" value="5000" class="w-full rounded-lg border border-rose-300 bg-white px-2 py-1 font-bold admin-lockable" /></div>
               <div><label class="block text-[11px] font-bold text-rose-800 mb-1">Cut Budget By (%)</label><input id="hsCutPct" type="number" min="5" max="95" value="40" class="w-full rounded-lg border border-rose-300 bg-white px-2 py-1 font-bold admin-lockable" /></div>
               <div><label class="block text-[11px] font-bold text-slate-700 mb-1">Floor Budget (₹)</label><input id="hsFloorRs" type="number" min="100" step="50" value="300" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-bold admin-lockable" /></div>
               <div><label class="block text-[11px] font-bold text-slate-700 mb-1">Data Window</label><select id="hsDatePreset" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable"><option value="yesterday">Yesterday</option><option value="today">Today</option></select></div>
+              <div><label class="block text-[11px] font-bold text-rose-800 mb-1">Accounts</label><select id="hsAccounts" class="w-full rounded-lg border border-rose-200 bg-white px-2 py-1 font-semibold admin-lockable"></select></div>
             </div>
           </div>
 
@@ -2147,11 +2158,12 @@
                 <button type="button" onclick="toggleAutoPanelSettings('salesCut', false)" class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100">Close</button>
               </div>
             </div>
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <div class="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
               <div><label class="block text-[11px] font-bold text-slate-700 mb-1">Run Time (IST)</label><input id="scTime" type="time" value="03:00" class="w-full rounded-lg border border-amber-200 bg-white px-2 py-1 font-semibold admin-lockable" /></div>
               <div><label class="block text-[11px] font-bold text-amber-900 mb-1">Budget Per Order (₹)</label><input id="scPerOrderRs" type="number" min="50" step="50" value="300" class="w-full rounded-lg border border-amber-300 bg-white px-2 py-1 font-bold admin-lockable" /></div>
               <div><label class="block text-[11px] font-bold text-slate-700 mb-1">Floor Budget (₹)</label><input id="scFloorRs" type="number" min="100" step="50" value="300" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-bold admin-lockable" /></div>
               <div><label class="block text-[11px] font-bold text-slate-700 mb-1">Data Window</label><select id="scDatePreset" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable"><option value="yesterday">Yesterday</option><option value="today">Today</option></select></div>
+              <div><label class="block text-[11px] font-bold text-amber-900 mb-1">Accounts</label><select id="scAccounts" class="w-full rounded-lg border border-amber-200 bg-white px-2 py-1 font-semibold admin-lockable"></select></div>
             </div>
           </div>
 
@@ -2177,7 +2189,7 @@
               </div>
               <div><label class="block text-[11px] font-bold text-violet-900 mb-1">Hours (0–23 comma)</label><input id="paHours" type="text" value="0, 9, 14" placeholder="0, 9, 14" class="w-full rounded-lg border border-violet-200 bg-white px-2 py-1 font-semibold admin-lockable" /></div>
               <div><label class="block text-[11px] font-bold text-slate-700 mb-1">Interval (min)</label><input id="paIntervalMin" type="number" min="15" max="1440" value="180" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable" /></div>
-              <div><label class="block text-[11px] font-bold text-slate-700 mb-1">Accounts</label><input id="paAccounts" type="text" value="ALL" placeholder="ALL or MA1,MA2" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable" /></div>
+              <div><label class="block text-[11px] font-bold text-slate-700 mb-1">Accounts</label><select id="paAccounts" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable"></select></div>
               <div><label class="block text-[11px] font-bold text-violet-900 mb-1">Target Live Ads</label><input id="paTargetAds" type="number" min="1" max="20" value="6" class="w-full rounded-lg border border-violet-300 bg-white px-2 py-1 font-bold admin-lockable" /></div>
               <div>
                 <label class="block text-[11px] font-bold text-slate-700 mb-1">Partnership Mode</label>
@@ -2270,8 +2282,8 @@
                 <input id="cptScaleDayMinSpendPct" type="number" min="0" max="500" value="60" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable" />
               </div>
               <div class="col-span-2">
-                <label class="block text-[11px] font-bold text-slate-700 mb-1">Accounts (ALL or e.g. MA1,MA2)</label>
-                <input id="cptScaleAccounts" type="text" value="ALL" placeholder="ALL or MA1,MA2,FA1" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable" />
+                <label class="block text-[11px] font-bold text-slate-700 mb-1">Accounts</label>
+                <select id="cptScaleAccounts" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold admin-lockable"></select>
               </div>
               <div class="col-span-2 sm:col-span-4 flex items-center pt-1">
                 <label class="inline-flex items-center gap-2 text-[11px] font-bold text-emerald-900 cursor-pointer">
