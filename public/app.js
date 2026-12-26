@@ -1410,11 +1410,108 @@ function renderDailyCounterStrip() {
 function initCountersPanelView() {
   renderDailyCounterStrip();
   renderCountersPanelSection();
+  if (!STATE.activeDelivery && !STATE.activeDeliveryLoading) {
+    fetchActiveDeliveryCounts(false);
+  } else {
+    renderActiveDeliverySection();
+  }
   if (!STATE.ageBreakdown && !STATE.ageLoading) {
     scanAgeBreakdown(false);
   } else {
     renderAgeBreakdownView();
   }
+}
+
+async function fetchActiveDeliveryCounts(refresh = false) {
+  STATE.activeDeliveryLoading = true;
+  const btn = document.getElementById('btnRefreshActiveDelivery');
+  if (btn) { btn.disabled = true; btn.textContent = 'Loading...'; }
+  try {
+    const res = await api(`/api/counters/active-totals?accounts=ALL&refresh=${refresh ? '1' : '0'}`);
+    if (res && res.ok) {
+      STATE.activeDelivery = res;
+      renderActiveDeliverySection();
+      if ((res.errors || []).length) showToast(`Active counts loaded with note: ${res.errors[0]}`, 'warn');
+    }
+  } catch (e) {
+    showErrorBanner(e.message);
+  } finally {
+    STATE.activeDeliveryLoading = false;
+    if (btn) { btn.disabled = false; btn.textContent = '↻ Refresh Active Counts'; }
+  }
+}
+
+function renderActiveDeliverySection() {
+  const data = STATE.activeDelivery;
+  const kpiEl = document.getElementById('activeDeliveryKpis');
+  const tblEl = document.getElementById('activeDeliveryTableWrap');
+  const tsEl = document.getElementById('activeDeliveryUpdatedAt');
+  if (!tblEl) return;
+  if (!data || !data.byAccount) {
+    tblEl.innerHTML = '<div class="p-4 text-center text-xs text-slate-400">Click <strong>↻ Refresh Active Counts</strong> to load live delivery-ACTIVE counts across all 8 accounts.</div>';
+    return;
+  }
+  if (tsEl && data.fetchedAt) {
+    tsEl.textContent = `Updated ${new Date(data.fetchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
+  }
+  const selAccts = getSelectedAgeAccounts(data);
+  const shownNames = (data.accounts || Object.keys(data.byAccount || {})).filter(n => selAccts.isAll || selAccts.list.includes(n));
+  const scopeTot = shownNames.reduce((acc, n) => {
+    const v = data.byAccount[n] || {};
+    acc.campaigns += Number(v.campaigns || 0);
+    acc.adsets += Number(v.adsets || 0);
+    acc.ads += Number(v.ads || 0);
+    return acc;
+  }, { campaigns: 0, adsets: 0, ads: 0 });
+  if (kpiEl) {
+    kpiEl.innerHTML = `
+      <div class="rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-950 p-3">
+        <div class="text-[10px] font-semibold opacity-80">Total Active Campaigns (${esc(selAccts.label)})</div>
+        <div class="text-xl font-extrabold mt-0.5">${scopeTot.campaigns.toLocaleString('en-IN')}</div>
+      </div>
+      <div class="rounded-xl border border-blue-200 bg-blue-50 text-blue-950 p-3">
+        <div class="text-[10px] font-semibold opacity-80">Total Active Ad Sets (${esc(selAccts.label)})</div>
+        <div class="text-xl font-extrabold mt-0.5">${scopeTot.adsets.toLocaleString('en-IN')}</div>
+      </div>
+      <div class="rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-950 p-3">
+        <div class="text-[10px] font-semibold opacity-80">Total Active Ads (${esc(selAccts.label)})</div>
+        <div class="text-xl font-extrabold mt-0.5">${scopeTot.ads.toLocaleString('en-IN')}</div>
+      </div>`;
+  }
+  tblEl.innerHTML = `
+    <table class="w-full text-left text-xs">
+      <thead class="bg-slate-50 text-slate-600 border-b border-slate-200">
+        <tr>
+          <th class="p-2.5 font-bold">Account</th>
+          <th class="p-2.5 font-bold text-emerald-700 text-right">Active Campaigns</th>
+          <th class="p-2.5 font-bold text-blue-700 text-right">Active Ad Sets</th>
+          <th class="p-2.5 font-bold text-indigo-700 text-right">Active Ads</th>
+          <th class="p-2.5 font-bold text-slate-500 text-right">Status</th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-slate-100">
+        ${shownNames.map(name => {
+    const v = data.byAccount[name] || { campaigns: 0, adsets: 0, ads: 0, error: '' };
+    return `
+            <tr class="hover:bg-slate-50">
+              <td class="p-2.5 font-bold text-slate-900">${esc(name)}</td>
+              <td class="p-2.5 text-right font-extrabold text-emerald-700">${Number(v.campaigns || 0).toLocaleString('en-IN')}</td>
+              <td class="p-2.5 text-right font-extrabold text-blue-700">${Number(v.adsets || 0).toLocaleString('en-IN')}</td>
+              <td class="p-2.5 text-right font-extrabold text-indigo-700">${Number(v.ads || 0).toLocaleString('en-IN')}</td>
+              <td class="p-2.5 text-right text-[11px] ${v.error ? 'text-rose-600 font-semibold' : 'text-emerald-700 font-semibold'}">${v.error ? esc(v.error) : 'Delivery: ACTIVE'}</td>
+            </tr>`;
+  }).join('')}
+      </tbody>
+      <tfoot class="bg-slate-100/80 border-t border-slate-200 font-extrabold">
+        <tr>
+          <td class="p-2.5 text-slate-900">TOTAL (${shownNames.length} accounts)</td>
+          <td class="p-2.5 text-right text-emerald-900">${scopeTot.campaigns.toLocaleString('en-IN')}</td>
+          <td class="p-2.5 text-right text-blue-900">${scopeTot.adsets.toLocaleString('en-IN')}</td>
+          <td class="p-2.5 text-right text-indigo-900">${scopeTot.ads.toLocaleString('en-IN')}</td>
+          <td class="p-2.5 text-right text-[10px] text-slate-500">effective_status = ACTIVE</td>
+        </tr>
+      </tfoot>
+    </table>`;
 }
 
 function renderCountersPanelSection() {
@@ -1583,12 +1680,34 @@ async function scanAgeBreakdown(refresh = true) {
       ]);
       if (data && data.ok) {
         STATE.ageBreakdown = data;
+        if (data.summary && data.summary.activeOnly && data.byAccount) {
+          const syncedByAcct = {};
+          for (const n of (data.accounts || [])) {
+            const ao = data.byAccount[n]?.activeOnly;
+            syncedByAcct[n] = { campaigns: Number(ao?.campaigns || 0), adsets: Number(ao?.adsets || 0), ads: Number(ao?.ads || 0), error: '' };
+          }
+          STATE.activeDelivery = {
+            ok: true,
+            fetchedAt: data.fetchedAt,
+            accounts: data.accounts,
+            totals: data.summary.activeOnly,
+            byAccount: syncedByAcct
+          };
+          renderActiveDeliverySection();
+        }
         if (cohortData && cohortData.ok) STATE.ageCohort = cohortData;
         if (acctSel) {
-          const cur = acctSel.value || accounts;
+          const prevMulti = window.AcctMulti ? AcctMulti.list('ageAcctFilter') : [acctSel.value || accounts];
           const opts = ['<option value="ALL">All Accounts</option>', ...(data.accounts || []).map(a => `<option value="${esc(a)}">${esc(a)}</option>`)].join('');
           if (acctSel.innerHTML !== opts) acctSel.innerHTML = opts;
-          acctSel.value = (data.accounts || []).includes(cur) || cur === 'ALL' ? cur : 'ALL';
+          if (window.AcctMulti) {
+            const validPrev = prevMulti.filter(a => a === 'ALL' || (data.accounts || []).includes(a));
+            AcctMulti.set('ageAcctFilter', validPrev.length ? validPrev : ['ALL'], true);
+            AcctMulti.refresh('ageAcctFilter');
+          } else {
+            const cur = acctSel.value || accounts;
+            acctSel.value = (data.accounts || []).includes(cur) || cur === 'ALL' ? cur : 'ALL';
+          }
         }
         renderAgeBreakdownView();
         renderAgeCohortCards();
@@ -1647,6 +1766,7 @@ function agePresetLabelText(preset) {
 }
 
 function onAgeFilterChange() {
+  renderActiveDeliverySection();
   renderAgeBreakdownView();
   renderAgeCohortCards();
 }
@@ -2110,9 +2230,16 @@ function setDailyCounterQuickDate(modeOrDate) {
 }
 
 function selectDailyCounterAccount(acctName) {
+  const next = acctName || 'ALL';
   const sel = document.getElementById('dailyCounterAcctSelect');
-  if (sel) sel.value = acctName || 'ALL';
-  fetchDailyCounters({ account: acctName || 'ALL' });
+  if (sel) sel.value = next;
+  const pSel = document.getElementById('panelCounterAcctSelect');
+  if (pSel) pSel.value = next;
+  if (window.AcctMulti) {
+    AcctMulti.set('dailyCounterAcctSelect', [next], true);
+    AcctMulti.set('panelCounterAcctSelect', [next], true);
+  }
+  fetchDailyCounters({ account: next });
 }
 
 function onDailyCounterFilterChange() {

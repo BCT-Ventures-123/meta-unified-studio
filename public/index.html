@@ -2960,12 +2960,30 @@
           </div>
         </div>
 
+        <!-- PART 1B: LIVE ACTIVE DELIVERY COUNTS (ALL 8 ACCOUNTS — EFFECTIVE STATUS = ACTIVE) -->
+        <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+            <div>
+              <h2 class="text-base font-bold text-slate-900">🟢 Total Live Active Campaigns, Ad Sets &amp; Ads (Delivery Status = ACTIVE)</h2>
+              <p class="text-xs text-slate-500">Account-wise live Meta count where delivery status (<code>effective_status</code>) is strictly <strong>ACTIVE</strong> (excludes Paused, Campaign Paused, AdSet Paused, Archived).</p>
+            </div>
+            <div class="flex items-center gap-2 text-xs">
+              <span id="activeDeliveryUpdatedAt" class="text-[11px] text-slate-500">Not loaded yet</span>
+              <button type="button" onclick="fetchActiveDeliveryCounts(true)" id="btnRefreshActiveDelivery" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold shadow-sm">↻ Refresh Active Counts</button>
+            </div>
+          </div>
+          <div id="activeDeliveryKpis" class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs"></div>
+          <div id="activeDeliveryTableWrap" class="overflow-x-auto border border-slate-200 rounded-xl">
+            <div class="p-4 text-center text-xs text-slate-400">Loading active delivery status counts across all 8 accounts...</div>
+          </div>
+        </div>
+
         <!-- PART 2: CAMPAIGN, AD SET & ADS AGE BREAKDOWN (TODAY / 1D / 2D / 3D / 4D / 5D+ OLD) -->
         <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
             <div>
               <h2 class="text-base font-bold text-slate-900">🕒 Campaign, Ad Set &amp; Ads Age Breakdown (Spend · Sales · CPT)</h2>
-              <p class="text-xs text-slate-500">Live Meta scan grouped by exact IST age (<strong>Today 0d</strong>, <strong>1d</strong>, <strong>2d</strong>, <strong>3d</strong>, <strong>4d</strong>, <strong>5+d</strong>) with <strong>Amount Spent</strong>, <strong>Real Sales</strong>, and <strong>CPT</strong>.</p>
+              <p class="text-xs text-slate-500">Live Meta scan grouped by exact IST age (<strong>Today 0d</strong>, <strong>1d</strong>, <strong>2d</strong>, <strong>3d</strong>, <strong>4d</strong>, <strong>5+d</strong>) with <strong>Amount Spent</strong>, <strong>Real Sales</strong>, and <strong>CPT</strong>. <span class="text-slate-400">(Note: Campaign Spend/Sales cover the whole active campaign including any paused ad sets today; Ad Set &amp; Ad rows show active-only unless Include Paused is ticked.)</span></p>
             </div>
             <div class="flex flex-wrap items-center gap-2 text-xs">
               <select id="ageDatePreset" onchange="scanAgeBreakdown(true)" class="rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 font-bold" title="Insights window for Spend, Sales &amp; CPT">

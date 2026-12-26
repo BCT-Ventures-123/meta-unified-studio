@@ -164,7 +164,8 @@ const {
   setDailyCountersBroadcaster,
   getDailyCounters,
   fetchLiveAgeBreakdown,
-  fetchAgeCohortMatrix
+  fetchAgeCohortMatrix,
+  fetchActiveDeliveryCounts
 } = require('./lib/daily_counters');
 const {
   authenticateLogin,
@@ -2366,6 +2367,12 @@ const server = http.createServer(async (req, res) => {
       const entity = reqUrl.searchParams.get('entity') || 'campaign';
       const refresh = reqUrl.searchParams.get('refresh') === '1';
       return sendJson(res, 200, await fetchAgeCohortMatrix({ accounts, days, windowMode, entity, refresh }));
+    }
+
+    if (req.method === 'GET' && pathname === '/api/counters/active-totals') {
+      const accounts = reqUrl.searchParams.get('accounts') || 'ALL';
+      const refresh = reqUrl.searchParams.get('refresh') === '1';
+      return sendJson(res, 200, await fetchActiveDeliveryCounts({ accounts, refresh }));
     }
 
     // ── GOOGLE DRIVE API ROUTES ──
