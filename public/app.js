@@ -966,11 +966,45 @@ function connectSSE() {
 
   es.addEventListener('queue_changed', e => {
     const d = JSON.parse(e.data || '{}');
+    if (applyQueueDeltaToState(d)) scheduleRenderQueue();
+  });
+
+  function applyQueueDeltaToState(d) {
+    if (!d || typeof d !== 'object') return false;
     if (Array.isArray(d.stagedQueue)) {
       STATE.queue = d.stagedQueue;
-      renderQueue();
+      return true;
     }
-  });
+    STATE.queue = Array.isArray(STATE.queue) ? STATE.queue : [];
+    if (d.op === 'upsert' && d.item && d.item.uid) {
+      const idx = STATE.queue.findIndex(q => q.uid === d.item.uid);
+      if (idx >= 0) STATE.queue[idx] = { ...STATE.queue[idx], ...d.item };
+      else STATE.queue.unshift(d.item);
+      return true;
+    }
+    if (d.op === 'upsert_many' && Array.isArray(d.items)) {
+      for (let i = d.items.length - 1; i >= 0; i--) {
+        const it = d.items[i];
+        if (!it || !it.uid) continue;
+        const idx = STATE.queue.findIndex(q => q.uid === it.uid);
+        if (idx >= 0) STATE.queue[idx] = { ...STATE.queue[idx], ...it };
+        else STATE.queue.unshift(it);
+      }
+      return true;
+    }
+    if (d.op === 'select_many' && Array.isArray(d.uids)) {
+      const set = new Set(d.uids.map(String));
+      const flag = !!d.selected;
+      STATE.queue.forEach(q => { if (q && set.has(String(q.uid))) q.selected = flag; });
+      return true;
+    }
+    if (d.op === 'delete' && d.uid) {
+      STATE.queue = STATE.queue.filter(q => q.uid !== d.uid);
+      return true;
+    }
+    return false;
+  }
+  window.applyQueueDeltaToState = applyQueueDeltaToState;
 
   let queueRenderTimer = null;
   const scheduleRenderQueue = () => {
@@ -3118,7 +3152,7 @@ function renderBuilderMultiStateUi() {
         <div class="flex flex-wrap gap-1.5">
           ${items.map(l => {
       const on = selectedSet.has(l.name);
-      const pinCnt = (l.geoItems || []).filter(g => g && g.type === 'zip').length;
+      const pinCnt = l.zipCount != null ? l.zipCount : (l.geoItems || []).filter(g => g && g.type === 'zip').length;
       const sub = pinCnt ? `${pinCnt}p` : '';
       return `<button type="button" onclick="toggleBuilderMultiStatePill('${esc(l.name)}')" title="${esc(l.placesText || l.name)}" class="px-2 py-1 rounded-lg text-[11px] font-semibold border transition ${on ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs' : 'bg-white text-slate-700 border-slate-300 hover:border-emerald-400'}">${esc(l.name)}${!l.builtIn ? ' ★' : ''}${sub ? ` <span class="opacity-75 text-[9px]">(${sub})</span>` : ''}</button>`;
     }).join('')}
@@ -3389,7 +3423,7 @@ function onBuilderStateChange() {
   if (typeof renderBuilderAdSets === 'function') renderBuilderAdSets(); // auto ad set names follow the location
   const parts = String(v || '').split('||').map(x => x.trim()).filter(Boolean);
   const loc = STATE.locMap[v];
-  const pinsOf = l => (l && l.geoItems ? l.geoItems.filter(g => g.type === 'zip').length : 0);
+  const pinsOf = l => l ? (l.zipCount != null ? l.zipCount : (l.geoItems ? l.geoItems.filter(g => g.type === 'zip').length : 0)) : 0;
   document.getElementById('fStateDetailsHint').textContent = parts.length > 1
     ? `${parts.length} locations combined${(() => { const n = parts.reduce((a, p) => a + pinsOf(STATE.locMap[p]), 0); return n ? ` · ${n} pin codes` : ''; })()} — use "Verify with Meta" below to check they don't overlap`
     : (loc ? `${pinsOf(loc) ? pinsOf(loc) + ' pin codes · ' : ''}${loc.placesText} (${loc.radiusKm || 40}km)` : '');
@@ -4251,12 +4285,11 @@ async function saveBuilderToQueue({ keepForDuplicate = false } = {}) {
   }
 
   try {
-    // Stage backwards so unshift puts Camp 1 at the very top of Staging Queue, followed by Camp 2, 3...
-    let lastRes = null;
-    for (let idx = itemsToStage.length - 1; idx >= 0; idx--) {
-      lastRes = await api('/api/queue/item', { method: 'POST', body: JSON.stringify({ item: itemsToStage[idx] }) });
-    }
-    STATE.queue = (lastRes && lastRes.stagedQueue) || STATE.queue;
+    // Stage backwards in a single batch so unshift puts Camp 1 at the very top of Staging Queue, followed by Camp 2, 3...
+    const orderedItems = itemsToStage.slice().reverse();
+    const res = await api('/api/queue/batch', { method: 'POST', body: JSON.stringify({ items: orderedItems }) });
+    if (typeof window.applyQueueDeltaToState === 'function') window.applyQueueDeltaToState(res);
+    else if (res && res.stagedQueue) STATE.queue = res.stagedQueue;
     renderQueue();
     const firstItem = itemsToStage[0];
     if (keepForDuplicate) {
@@ -4450,7 +4483,7 @@ async function confirmMultiClone() {
   const strat = baseItem.bidStrategy;
   closeModal('modalMultiClone');
 
-  let added = 0;
+  const clonesToStage = [];
   for (const acctName of accts) {
     const acct = STATE.accountMap[acctName];
     const ov = getOrInitAccountOverride(STATE.multiCloneAccountOverrides, acctName, {
@@ -4473,7 +4506,7 @@ async function confirmMultiClone() {
       const igClean = igName.replace(/\s+/g, '');
       const campPrefix = baseItem.product === 'MT' ? 'MT ' : (baseItem.product === 'BOTH' ? 'AT+MT ' : '');
       const campName = `${campPrefix}${locNameLabel(baseItem.state)} ${igClean} ${nextNum} ${baseItem.budgetMode}`.replace(/\s+/g, ' ').trim();
-      const cloneItem = {
+      clonesToStage.push({
         ...baseItem,
         uid: `q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
         accountName: acctName,
@@ -4486,13 +4519,17 @@ async function confirmMultiClone() {
         valueRule: chosenVr,
         destUrl: chosenUrl,
         adsets: JSON.parse(JSON.stringify(baseItem.adsets || []))
-      };
-      try {
-        const res = await api('/api/queue/item', { method: 'POST', body: JSON.stringify({ item: cloneItem }) });
-        STATE.queue = res.stagedQueue || STATE.queue;
-        added++;
-      } catch (e) { showErrorBanner(e.message); break; }
+      });
     }
+  }
+  let added = 0;
+  if (clonesToStage.length) {
+    try {
+      const res = await api('/api/queue/batch', { method: 'POST', body: JSON.stringify({ items: clonesToStage }) });
+      if (typeof window.applyQueueDeltaToState === 'function') window.applyQueueDeltaToState(res);
+      else if (res && res.stagedQueue) STATE.queue = res.stagedQueue;
+      added = (res && Array.isArray(res.items)) ? res.items.length : clonesToStage.length;
+    } catch (e) { showErrorBanner(e.message); }
   }
   renderQueue();
   showToast(`Staged ${added} cloned campaign(s) keeping all ${baseItem.adsets.length} Ad Sets!`, 'success');
@@ -4589,21 +4626,22 @@ async function toggleQueueItemSelect(uid, checked) {
   const item = STATE.queue.find(q => q.uid === uid);
   if (!item) return;
   item.selected = checked;
-  await api('/api/queue/item', { method: 'POST', body: JSON.stringify({ item }) }).catch(() => { });
+  await api('/api/queue/batch', { method: 'POST', body: JSON.stringify({ selectUids: [uid], selected: checked }) }).catch(() => { });
 }
 
 async function toggleSelectAllQueue(val) {
   const visible = getVisibleQueue();
-  for (const item of visible) {
-    item.selected = val;
-    await api('/api/queue/item', { method: 'POST', body: JSON.stringify({ item }) }).catch(() => { });
-  }
+  const uids = visible.map(item => { item.selected = val; return item.uid; });
   renderQueue();
+  if (uids.length) {
+    await api('/api/queue/batch', { method: 'POST', body: JSON.stringify({ selectUids: uids, selected: val }) }).catch(() => { });
+  }
 }
 
 async function removeQueueItem(uid) {
   const res = await api('/api/queue/item', { method: 'DELETE', body: JSON.stringify({ uid }) });
-  STATE.queue = res.stagedQueue || [];
+  if (typeof window.applyQueueDeltaToState === 'function') window.applyQueueDeltaToState(res);
+  else if (res && res.stagedQueue) STATE.queue = res.stagedQueue;
   renderQueue();
 }
 
@@ -4624,7 +4662,8 @@ async function promptQueueItemTimer(uid) {
       method: 'POST',
       body: JSON.stringify({ uid, scheduledTime: val.trim(), clear: !val.trim() })
     });
-    STATE.queue = res.stagedQueue || STATE.queue;
+    if (typeof window.applyQueueDeltaToState === 'function') window.applyQueueDeltaToState(res);
+    else if (res && res.stagedQueue) STATE.queue = res.stagedQueue;
     renderQueue();
     showToast(val.trim() ? `Scheduled "${q.campName}" for ${res.scheduled?.scheduledDisplay || val.trim()}!` : `Cleared timer on "${q.campName}".`, 'success');
   } catch (e) { showErrorBanner(e.message); }
@@ -11460,7 +11499,7 @@ function renderLocationsView() {
     <div class="rounded-xl border border-slate-200 p-3 text-xs flex items-start justify-between gap-2">
       <div class="min-w-0 space-y-1">
         <p class="font-bold text-slate-900">${esc(l.name)}${l.verified ? ' <span class="text-[10px] font-bold text-emerald-700">✓ Verified</span>' : ''}${l.builtIn ? ' <span class="text-[10px] font-semibold text-slate-400">Built-in</span>' : ''}</p>
-        <p class="text-[11px] text-slate-500 truncate">${(() => { const z = (l.geoItems || []).filter(g => g.type === 'zip').length; return z ? `<span class="font-bold text-emerald-700">${z} pin code${z === 1 ? '' : 's'}</span> · ` : ''; })()}${(l.excludeGeoItems || []).length ? `<span class="font-bold text-rose-700">−${l.excludeGeoItems.length} excluded</span> · ` : ''}${esc(l.placesText)} (${l.radiusKm || 40}km)</p>
+        <p class="text-[11px] text-slate-500 truncate">${(() => { const z = l.zipCount != null ? l.zipCount : (l.geoItems || []).filter(g => g.type === 'zip').length; return z ? `<span class="font-bold text-emerald-700">${z} pin code${z === 1 ? '' : 's'}</span> · ` : ''; })()}${(l.excludeCount != null ? l.excludeCount : (l.excludeGeoItems || []).length) ? `<span class="font-bold text-rose-700">−${l.excludeCount != null ? l.excludeCount : l.excludeGeoItems.length} excluded</span> · ` : ''}${esc(l.placesText)} (${l.radiusKm || 40}km)</p>
         <div class="flex flex-wrap items-center gap-1">${langBadges}</div>
       </div>
       <div class="flex items-center gap-1 shrink-0">
@@ -11520,9 +11559,19 @@ function removePickedGeoItem(idx) {
   renderPickedGeoItems();
 }
 
-function editCustomLocation(id) {
-  const loc = STATE.locations.find(l => l.id === id);
+async function editCustomLocation(id) {
+  let loc = STATE.locations.find(l => l.id === id);
   if (!loc) return;
+  if (!Array.isArray(loc.geoItems) && (loc.geoCount || loc.zipCount || loc.excludeCount)) {
+    try {
+      const fullRes = await api(`/api/locations?id=${encodeURIComponent(id)}`);
+      if (fullRes && fullRes.location) {
+        loc = fullRes.location;
+        const idx = STATE.locations.findIndex(l => l.id === id);
+        if (idx >= 0) STATE.locations[idx] = loc;
+      }
+    } catch {}
+  }
   STATE.editingLocationId = loc.id;
   STATE.locPickedGeoItems = Array.isArray(loc.geoItems) ? loc.geoItems.slice() : [];
   STATE.locExcludeItems = Array.isArray(loc.excludeGeoItems) ? loc.excludeGeoItems.slice() : [];
@@ -17599,11 +17648,10 @@ async function commitSheetLaunch(mode = 'queue') {
         showToast(`Started ${existingOnly ? 'Existing-Campaign Ad Set Launch' : 'Sheet Sync / Fix'} for ${itemsToStage.length} campaign(s)! Check Live Logs for progress.`, 'success');
         return;
       }
-      let lastRes = null;
-      for (let i = itemsToStage.length - 1; i >= 0; i--) {
-        lastRes = await api('/api/queue/item', { method: 'POST', body: JSON.stringify({ item: itemsToStage[i] }) });
-      }
-      STATE.queue = (lastRes && lastRes.stagedQueue) || STATE.queue;
+      const orderedItems = itemsToStage.slice().reverse();
+      const batchRes = await api('/api/queue/batch', { method: 'POST', body: JSON.stringify({ items: orderedItems }) });
+      if (typeof window.applyQueueDeltaToState === 'function') window.applyQueueDeltaToState(batchRes);
+      else if (batchRes && batchRes.stagedQueue) STATE.queue = batchRes.stagedQueue;
       closeModal('modalSheetLaunch');
 
       if (mode === 'launch') {

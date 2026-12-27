@@ -31,9 +31,12 @@ const {
   loadStore,
   saveStore,
   upsertQueueItem,
+  upsertQueueItemsBatch,
+  setQueueSelectionBatch,
   updateQueueItemPatch,
   deleteQueueItem,
   clearCompletedQueueItems,
+  summarizeLocationForBootstrap,
   loadLaunchLogs,
   appendLaunchLog,
   clearLaunchLogs,
@@ -298,7 +301,19 @@ const sseClients = new Set();
 function sseSend(eventName, payload) {
   const frame = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
   for (const res of sseClients) {
-    try { res.write(frame); } catch { sseClients.delete(res); }
+    try {
+      if (!res.writable || res.destroyed || res.writableEnded) {
+        sseClients.delete(res);
+        continue;
+      }
+      // Drop stuck/disconnected SSE clients if kernel/socket send buffer backs up > 512 KB
+      if (res.writableNeedDrain && res.writableLength > 512 * 1024) {
+        try { res.destroy(); } catch {}
+        sseClients.delete(res);
+        continue;
+      }
+      res.write(frame);
+    } catch { sseClients.delete(res); }
   }
 }
 
@@ -565,7 +580,7 @@ async function buildBootstrapPayload(session) {
     products: ['AT', 'MT', 'BOTH'],
     offersByProduct: { AT: atOffers, MT: mtOffers },
     states: (st.locations && st.locations.length ? st.locations.map(l => l.name) : LOCATION_PRESETS),
-    locations: st.locations || [],
+    locations: (st.locations || []).map(summarizeLocationForBootstrap),
     languages: [],
     igPresets: st.igPresets,
     adCopies: st.adCopies,
@@ -1573,7 +1588,8 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
               launchedBy: session.displayName,
               launchedAt: new Date().toISOString()
             });
-            saveStore(histSt);
+            if (histSt.launchHistory.length > 120) histSt.launchHistory = histSt.launchHistory.slice(-120);
+            saveStore(histSt, { defer: true });
             appendLaunchLog({
               account: acctName,
               campaignName: campSpec.campName,
@@ -2707,16 +2723,31 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       if (!body.item || !body.item.uid) return sendJson(res, 400, { ok: false, error: 'Queue item with uid is required.' });
       const saved = upsertQueueItem(body.item, session.displayName);
-      const st = loadStore();
-      broadcast('queue_changed', { stagedQueue: st.stagedQueue, by: session.displayName });
-      return sendJson(res, 200, { ok: true, item: saved, stagedQueue: st.stagedQueue });
+      broadcast('queue_changed', { op: 'upsert', item: saved, by: session.displayName });
+      return sendJson(res, 200, { ok: true, op: 'upsert', item: saved });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/queue/batch') {
+      const body = await readJsonBody(req);
+      if (Array.isArray(body.items)) {
+        const saved = upsertQueueItemsBatch(body.items, session.displayName);
+        if (saved.length) broadcast('queue_changed', { op: 'upsert_many', items: saved, by: session.displayName });
+        return sendJson(res, 200, { ok: true, op: 'upsert_many', items: saved });
+      }
+      if (Array.isArray(body.selectUids)) {
+        const changed = setQueueSelectionBatch(body.selectUids, !!body.selected);
+        if (changed.length) broadcast('queue_changed', { op: 'select_many', uids: changed, selected: !!body.selected, by: session.displayName });
+        return sendJson(res, 200, { ok: true, op: 'select_many', uids: changed, selected: !!body.selected });
+      }
+      return sendJson(res, 400, { ok: false, error: 'Provide items or selectUids.' });
     }
 
     if (req.method === 'DELETE' && pathname === '/api/queue/item') {
       const body = await readJsonBody(req);
-      const queue = deleteQueueItem(body.uid);
-      broadcast('queue_changed', { stagedQueue: queue, by: session.displayName });
-      return sendJson(res, 200, { ok: true, stagedQueue: queue });
+      const uid = String(body.uid || '');
+      deleteQueueItem(uid);
+      broadcast('queue_changed', { op: 'delete', uid, by: session.displayName });
+      return sendJson(res, 200, { ok: true, op: 'delete', uid });
     }
 
     if (req.method === 'POST' && pathname === '/api/queue/schedule') {
@@ -2733,30 +2764,29 @@ const server = http.createServer(async (req, res) => {
         }
       }
       const curSt = loadStore();
+      const updatedItems = [];
       for (const uid of uids) {
         const q = (curSt.stagedQueue || []).find(x => String(x.uid) === uid);
         if (!q || q.status === 'published' || q.status === 'launching') continue;
-        if (parsed) {
-          updateQueueItemPatch(uid, {
-            scheduledAt: parsed.scheduledAt,
-            scheduledDateIst: parsed.scheduledDateIst,
-            scheduledTimeIst: parsed.scheduledTimeIst,
-            scheduledDisplay: parsed.scheduledDisplay,
-            statusText: `Scheduled ⏰ ${parsed.scheduledDisplay}`
-          });
-        } else {
-          updateQueueItemPatch(uid, {
-            scheduledAt: null,
-            scheduledDateIst: '',
-            scheduledTimeIst: '',
-            scheduledDisplay: '',
-            statusText: q.status === 'validated' ? 'Ready (Validated)' : 'Draft'
-          });
-        }
+        const patched = parsed
+          ? updateQueueItemPatch(uid, {
+              scheduledAt: parsed.scheduledAt,
+              scheduledDateIst: parsed.scheduledDateIst,
+              scheduledTimeIst: parsed.scheduledTimeIst,
+              scheduledDisplay: parsed.scheduledDisplay,
+              statusText: `Scheduled ⏰ ${parsed.scheduledDisplay}`
+            }, { defer: true })
+          : updateQueueItemPatch(uid, {
+              scheduledAt: null,
+              scheduledDateIst: '',
+              scheduledTimeIst: '',
+              scheduledDisplay: '',
+              statusText: q.status === 'validated' ? 'Ready (Validated)' : 'Draft'
+            }, { defer: true });
+        if (patched) updatedItems.push(patched);
       }
-      const freshSt = loadStore();
-      broadcast('queue_changed', { stagedQueue: freshSt.stagedQueue, by: session.displayName });
-      return sendJson(res, 200, { ok: true, scheduled: parsed, stagedQueue: freshSt.stagedQueue });
+      if (updatedItems.length) broadcast('queue_changed', { op: 'upsert_many', items: updatedItems, by: session.displayName });
+      return sendJson(res, 200, { ok: true, op: 'upsert_many', scheduled: parsed, items: updatedItems });
     }
 
     if (req.method === 'POST' && pathname === '/api/queue/clear-launched') {
@@ -2778,6 +2808,14 @@ const server = http.createServer(async (req, res) => {
     // ── IG PRESETS, LOCATIONS & AD COPIES ──
     if (req.method === 'GET' && pathname === '/api/locations') {
       const st = loadStore();
+      const locId = reqUrl.searchParams.get('id');
+      if (locId) {
+        const found = (st.locations || []).find(l => String(l.id) === String(locId) || String(l.name) === String(locId)) || null;
+        return sendJson(res, 200, { ok: true, location: found });
+      }
+      if (reqUrl.searchParams.get('summary') === '1') {
+        return sendJson(res, 200, { ok: true, locations: (st.locations || []).map(summarizeLocationForBootstrap), states: (st.locations || []).map(l => l.name) });
+      }
       return sendJson(res, 200, { ok: true, locations: st.locations || [], states: (st.locations || []).map(l => l.name) });
     }
 
@@ -5104,3 +5142,17 @@ server.listen(PORT, HOST, () => {
   console.log(`   Multi-user Locks, Per-Account API Counter & Rules Auto-Pilot active.`);
   console.log(`   Storage DATA_DIR: ${DATA_DIR} (${USING_EXTERNAL_VOLUME ? 'Persistent Volume' : 'Local ./data'})\n`);
 });
+
+let shuttingDown = false;
+function gracefulShutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  for (const r of sseClients) {
+    try { r.end(); } catch {}
+  }
+  sseClients.clear();
+  try { server.close(() => process.exit(0)); } catch { process.exit(0); }
+  setTimeout(() => process.exit(0), 1500).unref();
+}
+process.on('SIGTERM', gracefulShutdown);
+process.on('SIGINT', gracefulShutdown);
