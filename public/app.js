@@ -9705,7 +9705,7 @@ function renderRulesAll() {
   }
   const so = sched.shopifyOrderScale || {};
   if (document.getElementById('shopifyOrderScaleMeta')) {
-    document.getElementById('shopifyOrderScaleMeta').textContent = `${acctLabel(soAccts)} · ≤₹${so.splitBudgetRs ?? 1000} +${so.lowBoostPct ?? 25}% · >₹${so.splitBudgetRs ?? 1000} +${so.highBoostPct ?? 15}% · Cap ₹${so.maxBudgetCapRs ?? 3500} · ${so.startHour ?? 12}–${so.endHour ?? 24}h${so.includeEarlierToday !== false ? ' (+0h catch-up)' : ''} · Every ${so.pollIntervalMin ?? 2}m`;
+    document.getElementById('shopifyOrderScaleMeta').textContent = `${acctLabel(soAccts)} · ≤₹${so.splitBudgetRs ?? 1000} +${so.lowBoostPct ?? 25}% · >₹${so.splitBudgetRs ?? 1000} +${so.highBoostPct ?? 15}% · Cap ₹${so.maxBudgetCapRs ?? 3500} · ${so.startHour ?? 12}–${so.endHour ?? 24}h${so.includeEarlierToday !== false ? ' (+0h catch-up)' : ''} · Every ${so.pollIntervalMin ?? 5}m`;
   }
   const setVal = (id, val) => { const el = document.getElementById(id); if (el && val !== undefined && val !== null) el.value = val; };
   // Populate inline Auto-Apply settings panel
@@ -9734,7 +9734,7 @@ function renderRulesAll() {
   setVal('baIncPct', cfgObj.budgetIncreasePct ?? 10);
   setRuleAcctMulti('baAccounts', baAccts);
   // Populate inline Shopify Order Scale panel
-  setVal('soPollIntervalMin', so.pollIntervalMin ?? 2);
+  setVal('soPollIntervalMin', so.pollIntervalMin ?? 5);
   setVal('soStartHour', so.startHour ?? 12);
   setVal('soEndHour', so.endHour ?? 24);
   setVal('soSplitBudgetRs', so.splitBudgetRs ?? 1000);
@@ -10634,7 +10634,7 @@ async function saveShopifyOrderScaleSettings() {
       body: JSON.stringify({
         shopifyOrderScale: {
           enabled: curEnabled,
-          pollIntervalMin: Math.max(1, Math.min(60, Number(document.getElementById('soPollIntervalMin')?.value) || 2)),
+          pollIntervalMin: Math.max(1, Math.min(60, Number(document.getElementById('soPollIntervalMin')?.value) || 5)),
           startHour: Number(document.getElementById('soStartHour')?.value ?? 12),
           endHour: Number(document.getElementById('soEndHour')?.value ?? 24),
           splitBudgetRs: Math.max(100, Number(document.getElementById('soSplitBudgetRs')?.value) || 1000),
