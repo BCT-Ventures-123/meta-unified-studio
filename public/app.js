@@ -934,7 +934,7 @@ function connectSSE() {
 
   es.addEventListener('team_status', e => {
     STATE.teamStatus = JSON.parse(e.data || '{}');
-    renderAccountMeterStrip();
+    debounceUi('meterStrip', renderAccountMeterStrip, 250);
   });
 
   es.addEventListener('daily_counters', e => {
@@ -1293,7 +1293,11 @@ function connectSSE() {
   });
 
   es.addEventListener('automation_log_updated', () => {
-    loadRulesState();
+    if (STATE.activeMode === 'rules' || STATE.activeMode === 'analyzer') {
+      debounceUi('rulesStateLoad', loadRulesState, 1500);
+    } else {
+      STATE._rulesDirty = true;
+    }
   });
 
   es.addEventListener('rules_progress', e => {
@@ -2598,6 +2602,10 @@ function switchMode(mode) {
     }
   });
   if (mode === 'panel') renderPanelTable();
+  if ((mode === 'rules' || mode === 'analyzer') && STATE._rulesDirty) {
+    STATE._rulesDirty = false;
+    loadRulesState().catch(() => { });
+  }
   if (mode === 'analyzer') { loadAnalyzerCheckpoint().catch(() => { }); loadTopAdsCheckpoints().catch(() => { }); }
   if (mode === 'topads') initTopAdsDefaults();
   if (mode === 'logs' && typeof initActivityLogsView === 'function') initActivityLogsView();
@@ -12536,8 +12544,10 @@ function appendLog(msg, type = 'info') {
   const cls = type === 'error' ? 'text-rose-700' : type === 'success' ? 'text-emerald-700' : type === 'warn' ? 'text-amber-700' : 'text-slate-700';
   STATE.logs.unshift(`<div class="${cls}"><span class="text-slate-400 mr-1">[${new Date().toLocaleTimeString()}]</span>${esc(msg)}</div>`);
   if (STATE.logs.length > 100) STATE.logs.pop();
-  const feed = document.getElementById('activityLogFeed');
-  if (feed) feed.innerHTML = STATE.logs.join('');
+  debounceUi('activityLogFeed', () => {
+    const feed = document.getElementById('activityLogFeed');
+    if (feed) feed.innerHTML = STATE.logs.join('');
+  }, 250);
 }
 
 function clearActivityLog() {
