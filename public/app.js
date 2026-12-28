@@ -4975,7 +4975,13 @@ function mapClientPanelRow(r, mode) {
     newStatus: r.status,
     newBudgetRs: r.curBudgetRs || '',
     newBidRs: mode === 'campaigns' ? (r.curAdSetBidRs || '') : (r.curBidRs || ''),
+    curAdSetBidMin: Number(r.curAdSetBidMin || 0),
+    curAdSetBidMax: Number(r.curAdSetBidMax || 0),
+    bidMixed: !!r.bidMixed,
     curAdSetRoas: Number(r.curAdSetRoas || 0),
+    curAdSetRoasMin: Number(r.curAdSetRoasMin || 0),
+    curAdSetRoasMax: Number(r.curAdSetRoasMax || 0),
+    roasMixed: !!r.roasMixed,
     curRoas: Number(r.curRoas || 0),
     newRoas: mode === 'campaigns' ? (r.curAdSetRoas || '') : (r.curRoas || ''),
     aboBudgetOp: 'pct',
@@ -5214,8 +5220,8 @@ function hasPanelRowPendingEdit(r) {
   if (lvl === 'campaigns') {
     if (r.isCbo && Number(r.newBudgetRs) > 0 && Number(r.newBudgetRs) !== Number(r.curBudgetRs)) return true;
     if (!r.isCbo && r.aboBudgetVal !== '' && r.aboBudgetVal != null && Number(r.aboBudgetVal) !== 0) return true;
-    if (Number(r.newBidRs) > 0 && Number(r.newBidRs) !== Number(r.curAdSetBidRs)) return true;
-    if (Number(r.newRoas) > 0 && Number(r.newRoas) !== Number(r.curAdSetRoas)) return true;
+    if (Number(r.newBidRs) > 0 && (r._bidEdited || r.bidMixed || Number(r.newBidRs) !== Number(r.curAdSetBidRs))) return true;
+    if (Number(r.newRoas) > 0 && (r._roasEdited || r.roasMixed || Number(r.newRoas) !== Number(r.curAdSetRoas))) return true;
   } else {
     if (!r.isCbo && Number(r.newBudgetRs) > 0 && Number(r.newBudgetRs) !== Number(r.curBudgetRs)) return true;
     if (Number(r.newBidRs) > 0 && Number(r.newBidRs) !== Number(r.curBidRs)) return true;
@@ -6483,9 +6489,13 @@ function renderPanelMetricCell(colId, r, rowLevel, aboCur, aboPrev) {
       if (rowLevel === 'ads') return '<td class="px-2.5 py-2 text-slate-300 whitespace-nowrap">—</td>';
       const curBid = rowLevel === 'campaigns' ? r.curAdSetBidRs : r.curBidRs;
       const curRoasVal = rowLevel === 'campaigns' ? r.curAdSetRoas : r.curRoas;
-      return `<td class="px-2.5 py-2 whitespace-nowrap tabular-nums font-semibold">${r.isRoas
-        ? (curRoasVal ? `ROAS ${curRoasVal}x` : '<span class="text-violet-700 text-[10px]">Max Value</span>')
-        : (curBid ? `₹${curBid}` : '<span class="text-slate-400">—</span>')}</td>`;
+      const bidHtml = (rowLevel === 'campaigns' && r.bidMixed && r.curAdSetBidMin && r.curAdSetBidMax)
+        ? `<span title="Mixed bids across ad sets in this campaign">₹${r.curAdSetBidMin}–₹${r.curAdSetBidMax}</span> <span class="text-[9px] text-amber-700 font-bold">mixed</span>`
+        : (curBid ? `₹${curBid}` : '<span class="text-slate-400">—</span>');
+      const roasHtml = (rowLevel === 'campaigns' && r.roasMixed && r.curAdSetRoasMin && r.curAdSetRoasMax)
+        ? `ROAS ${r.curAdSetRoasMin}–${r.curAdSetRoasMax}x`
+        : (curRoasVal ? `ROAS ${curRoasVal}x` : '<span class="text-violet-700 text-[10px]">Max Value</span>');
+      return `<td class="px-2.5 py-2 whitespace-nowrap tabular-nums font-semibold">${r.isRoas ? roasHtml : bidHtml}</td>`;
     }
     case 'newBid':
       if (rowLevel === 'ads') return '<td class="px-2.5 py-2 text-slate-300 whitespace-nowrap">—</td>';
@@ -7003,6 +7013,8 @@ function panelEditField(id, field, val) {
   const r = findPanelRowAny(id);
   if (!r) return;
   r[field] = val;
+  if (field === 'newBidRs') r._bidEdited = true;
+  if (field === 'newRoas') r._roasEdited = true;
   r.selected = true;
   renderPanelTable();
 }
@@ -7075,6 +7087,8 @@ function resetPanelBidBudgetEdits() {
     r.newBudgetRs = r.curBudgetRs || '';
     r.newBidRs = lvl === 'campaigns' ? (r.curAdSetBidRs || '') : (r.curBidRs || '');
     r.newRoas = lvl === 'campaigns' ? (r.curAdSetRoas || '') : (r.curRoas || '');
+    r._bidEdited = false;
+    r._roasEdited = false;
     r.aboBudgetOp = 'pct';
     r.aboBudgetVal = '';
   });
@@ -7136,6 +7150,7 @@ function applyPanelQuickAdjust(kind, mode, amount, opts = {}) {
         ? amount
         : (mode === 'pct' ? base * (1 + amount / 100) : base + amount);
       r.newBidRs = Math.max(1, Math.round(nextBid * 100) / 100);
+      r._bidEdited = true;
     } else if (kind === 'roas') {
       if (!r.isRoas) return;
       const base = parseFloat(r.newRoas || (rowLevel === 'campaigns' ? r.curAdSetRoas : r.curRoas)) || 0;
@@ -7144,6 +7159,7 @@ function applyPanelQuickAdjust(kind, mode, amount, opts = {}) {
         ? amount
         : (mode === 'pct' ? base * (1 + amount / 100) : base + amount);
       r.newRoas = Math.max(0.1, Math.round(nextRoas * 100) / 100);
+      r._roasEdited = true;
     }
   });
   if (opts.render !== false) renderPanelTable();
@@ -7175,10 +7191,14 @@ function buildPanelPushPayloadItem(r, rowLevel, includePaused) {
     newBidRs: parseFloat(r.newBidRs) || 0,
     curAdSetBidRs: r.curAdSetBidRs,
     newAdSetBidRs: parseFloat(r.newBidRs) || 0,
+    bidMixed: !!r.bidMixed,
+    forceAdSetBid: !!(r._bidEdited || r.bidMixed),
     curRoas: r.curRoas || 0,
     newRoas: parseFloat(r.newRoas) || 0,
     curAdSetRoas: r.curAdSetRoas || 0,
     newAdSetRoas: parseFloat(r.newRoas) || 0,
+    roasMixed: !!r.roasMixed,
+    forceAdSetRoas: !!(r._roasEdited || r.roasMixed),
     bidStrategy: r.bidStrategy
   };
 }
@@ -7200,12 +7220,36 @@ function applyPanelPushResultsToCache(results, lvl) {
       if (out.updatedAboAll) row.aboAll = out.updatedAboAll;
       if (out.updatedAboActive || out.updatedAboAll) row.aboBudgetVal = '';
       if (row.newBidRs) {
-        if (lvl === 'campaigns') row.curAdSetBidRs = Number(row.newBidRs);
-        else if (lvl === 'adsets') row.curBidRs = Number(row.newBidRs);
+        if (lvl === 'campaigns') {
+          row.curAdSetBidRs = Number(row.newBidRs);
+          row.curAdSetBidMin = Number(row.newBidRs);
+          row.curAdSetBidMax = Number(row.newBidRs);
+          row.bidMixed = false;
+          row._bidEdited = false;
+          (STATE.panelCampAdsets && STATE.panelCampAdsets[row.id] ? STATE.panelCampAdsets[row.id] : []).forEach(child => {
+            child.curBidRs = Number(row.newBidRs);
+            child.newBidRs = Number(row.newBidRs);
+          });
+        } else if (lvl === 'adsets') {
+          row.curBidRs = Number(row.newBidRs);
+          row._bidEdited = false;
+        }
       }
       if (row.newRoas) {
-        if (lvl === 'campaigns') row.curAdSetRoas = Number(row.newRoas);
-        else if (lvl === 'adsets') row.curRoas = Number(row.newRoas);
+        if (lvl === 'campaigns') {
+          row.curAdSetRoas = Number(row.newRoas);
+          row.curAdSetRoasMin = Number(row.newRoas);
+          row.curAdSetRoasMax = Number(row.newRoas);
+          row.roasMixed = false;
+          row._roasEdited = false;
+          (STATE.panelCampAdsets && STATE.panelCampAdsets[row.id] ? STATE.panelCampAdsets[row.id] : []).forEach(child => {
+            child.curRoas = Number(row.newRoas);
+            child.newRoas = Number(row.newRoas);
+          });
+        } else if (lvl === 'adsets') {
+          row.curRoas = Number(row.newRoas);
+          row._roasEdited = false;
+        }
       }
       row.selected = false;
     }
