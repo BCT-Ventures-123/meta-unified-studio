@@ -13821,7 +13821,7 @@ function renderAslCampaignsTable() {
         <div class="font-semibold">${c.isCbo ? 'CBO' : 'ABO'} · ₹${c.sampleBudgetRs || c.budgetRs || '—'}</div>
         ${c.sampleBidStrategy ? `<div class="text-[10px] text-slate-500">${esc(c.sampleBidStrategy)}${c.sampleBidStrategy === 'ROAS' && c.sampleMinRoas ? ` ${c.sampleMinRoas}×` : (c.sampleBidRs ? ` ₹${c.sampleBidRs}` : '')}</div>` : ''}
       </td>
-      <td class="p-2.5">${c.adsetCount}</td>
+      <td class="p-2.5 font-semibold">${c.activeAdsetCount !== undefined ? c.activeAdsetCount : (c.adsetCount || 0)}</td>
       <td class="p-2.5 text-[11px] font-semibold">${esc(c.resultMsg || '')}</td>
     </tr>`).join('') + renderWindowMoreRow(visAsl.length, rows.length, 7, 'showMoreAslRows', '() => showMoreAslRows(0, true)', 'campaigns');
   renderAslMultiAcctConfig();
