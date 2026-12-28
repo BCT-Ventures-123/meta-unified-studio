@@ -17578,6 +17578,8 @@ async function previewSheetLaunchRows() {
         method: 'POST',
         body: JSON.stringify(payload)
       });
+      STATE.sheetLaunchTitle = res.sheetTitle || (upload ? (upload.fileName || 'Excel / CSV') : (sheetUrl ? 'Google Sheet' : 'Pasted Rows'));
+      STATE.sheetLaunchUrl = sheetUrl || '';
       STATE.sheetLaunchCampaigns = (res.campaigns || []).map(c => ({ ...c, selected: true }));
       const alertsEl = document.getElementById('sheetLaunchAlerts');
       if (alertsEl) {
@@ -17675,12 +17677,17 @@ async function commitSheetLaunch(mode = 'queue') {
   const ovTimeParsed = rawTimeOv ? parse24hTimeClient(rawTimeOv) : null;
   if (ovTimeParsed && ovTimeParsed.error) return showErrorBanner(ovTimeParsed.error);
   const baseTs = Date.now().toString(36);
+  const sheetMetaTitle = STATE.sheetLaunchTitle || 'Sheet';
+  const sheetMetaUrl = STATE.sheetLaunchUrl || '';
   const itemsToStage = selected.map((c, idx) => {
     const sched = (ovTimeParsed && !ovTimeParsed.error)
       ? ovTimeParsed
       : (c.scheduledAt ? { scheduledAt: c.scheduledAt, scheduledDateIst: c.scheduledDateIst || '', scheduledTimeIst: c.scheduledTimeIst || '', scheduledDisplay: c.scheduledDisplay || '' } : null);
     return {
       ...c,
+      source: 'sheet',
+      sheetTitle: sheetMetaTitle,
+      sheetUrl: sheetMetaUrl,
       uid: `q_${baseTs}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
       selected: true,
       status: 'draft',
@@ -17710,7 +17717,7 @@ async function commitSheetLaunch(mode = 'queue') {
         showLiveBanner(8, `Pushing Ads into existing Ad Sets (${itemsToStage.length} group(s))...`);
         await api('/api/launch/sheet-push-ads', {
           method: 'POST',
-          body: JSON.stringify({ campaigns: itemsToStage, launchStatus: chosenStatus })
+          body: JSON.stringify({ campaigns: itemsToStage, launchStatus: chosenStatus, sheetTitle: sheetMetaTitle, sheetUrl: sheetMetaUrl })
         });
         showToast(`Started Sheet Ads Push for ${itemsToStage.length} group(s)! Check Live Logs for progress.`, 'success');
         return;
@@ -17721,7 +17728,7 @@ async function commitSheetLaunch(mode = 'queue') {
         showLiveBanner(8, `${existingOnly ? 'Launching Ad Sets in' : 'Syncing / Fixing'} ${itemsToStage.length} existing campaign(s)...`);
         await api('/api/launch/sheet-sync', {
           method: 'POST',
-          body: JSON.stringify({ campaigns: itemsToStage, launchStatus: chosenStatus, existingOnly })
+          body: JSON.stringify({ campaigns: itemsToStage, launchStatus: chosenStatus, existingOnly, sheetTitle: sheetMetaTitle, sheetUrl: sheetMetaUrl })
         });
         showToast(`Started ${existingOnly ? 'Existing-Campaign Ad Set Launch' : 'Sheet Sync / Fix'} for ${itemsToStage.length} campaign(s)! Check Live Logs for progress.`, 'success');
         return;
@@ -17752,6 +17759,13 @@ async function commitSheetLaunch(mode = 'queue') {
       showErrorBanner(e.message);
     }
   });
+}
+
+function openSheetLaunchLogsTab() {
+  try { localStorage.setItem('actlog_cat', 'sheet_launch'); } catch {}
+  closeModal('modalSheetLaunch');
+  switchMode('logs');
+  if (typeof selectActivityLogCat === 'function') selectActivityLogCat('sheet_launch');
 }
 
 // ══════════════════════════════════════════════════════════════════════════════

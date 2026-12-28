@@ -3999,7 +3999,10 @@
           <h3 id="sheetLaunchModalTitle" class="text-sm sm:text-base font-bold text-slate-900">🚀 Launch New Campaigns from Excel / Google Sheet</h3>
           <p id="sheetLaunchModalSubtitle" class="text-[11px] text-slate-500">Upload an <strong>Excel (<code>.xlsx</code>, <code>.xls</code>, <code>.csv</code>)</strong> file from your computer, paste a Google Sheet URL (<strong>Anyone with link can view</strong>), or paste rows. Supports short codes (<code>MA1–MA4, FA1–FA5</code>) AND Meta account names (<code>Jadoo Diet</code>, <code>DBC 2</code>, <code>Dr.Bimal's</code>, etc.).</p>
         </div>
-        <button onclick="closeModal('modalSheetLaunch')" class="p-1 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
+        <div class="flex items-center gap-2 shrink-0">
+          <button type="button" onclick="openSheetLaunchLogsTab()" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-[11px]" title="Open the dedicated Sheet Launch / Sync dashboard log">📋 Sheet Launch Logs</button>
+          <button onclick="closeModal('modalSheetLaunch')" class="p-1 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
+        </div>
       </div>
       <div id="sheetLaunchAdsetPatternBanner" class="hidden rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] text-amber-950">
         <strong>➕ Existing Campaign Ad Set Mode:</strong> Required: <code>Account</code>, <code>Campaign ID</code> (or <code>Campaign Name</code>), <code>Budget</code>, <code>Bid Strategy</code>, <code>Bid / ROAS</code>, <code>Root</code>, <code>Language</code>, <code>Ad #</code> / <code>Ads</code>. Optional: <code>IG</code>, <code>State</code>, <code>Attribution</code>, <code>Placements</code> — <strong>if left blank, copies IG/Geo/Placements/Attribution from live (ACTIVE) ad sets first, or PAUSED ad sets if none are live</strong> (always uses Sheet Budget &amp; Bid).

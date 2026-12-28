@@ -154,6 +154,7 @@ const pinCampaigns = require('./lib/pin_campaigns');
 const {
   ACTIVITY_CATEGORIES,
   categoryForTask,
+  appendActivity,
   appendActivityLine,
   queryActivity,
   getActivitySummary,
@@ -806,6 +807,18 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
   const jobId = job.jobId;
   const shouldStop = () => isJobStopped(jobId);
   const resumeMode = !!(opts && opts.resumeMode);
+  const logSheetEvent = (item, fields = {}) => {
+    if (!item || item.source !== 'sheet') return;
+    try {
+      appendActivity({
+        cat: 'sheet_launch',
+        jobId,
+        user: session.displayName || '',
+        source: item.sheetTitle || 'Google Sheet / Excel',
+        ...fields
+      });
+    } catch {}
+  };
 
   // 1) Pre-read & resolve all queued campaigns' specs + Drive/local/TopAds groups UPFRONT cleanly
   broadcast('progress', { jobId, owner: session.username, pct: 3, label: `Pre-reading ${list.length} campaign(s) & media index...` });
@@ -1241,6 +1254,15 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
                 status: 'info',
                 detail: `Campaign created with ${validEntries.length} queued Ad Set(s) [${campSpec.launchStatus}].`
               });
+              logSheetEvent(item, {
+                account: acctName,
+                campaign: campSpec.campName,
+                target: campSpec.campName,
+                targetId: String(targetCampId),
+                action: 'SHEET_CAMPAIGN_CREATED',
+                status: 'INFO',
+                detail: `Campaign created with ${validEntries.length} queued Ad Set(s) [${campSpec.launchStatus}].`
+              });
             }
 
             const actNum = String(acct.id || '').replace(/^act_/i, '');
@@ -1454,6 +1476,17 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
                     status: 'success',
                     detail: `Completed Ad Set "${subSpec.asName}" (${adIds.length} ad(s) · ${cp.completedAdsets.length}/${validEntries.length}).`
                   });
+                  logSheetEvent(item, {
+                    account: acctName,
+                    campaign: campSpec.campName,
+                    adset: subSpec.asName,
+                    target: subSpec.asName,
+                    targetId: String(adsetId),
+                    action: 'SHEET_ADSET_DONE',
+                    status: 'SUCCESS',
+                    change: `${adIds.length} ad(s)`,
+                    detail: `Completed Ad Set "${subSpec.asName}" (${adIds.length} ad(s) · ${cp.completedAdsets.length}/${validEntries.length}).`
+                  });
                   broadcast('log', { jobId, owner: session.username, type: 'success', msg: `✅ Published ${adIds.length} Ad(s) in "${subSpec.asName}" (${cp.completedAdsets.length}/${validEntries.length}).` });
                 }
               } catch (asErr) {
@@ -1494,6 +1527,17 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
                   adsetId: adsetId ? String(adsetId) : '',
                   stage: 'ADSET_SKIPPED',
                   status: 'error',
+                  detail: `Skipped "${subSpec.asName}": ${errText}`
+                });
+                logSheetEvent(item, {
+                  account: acctName,
+                  campaign: campSpec.campName,
+                  adset: subSpec.asName,
+                  target: subSpec.asName,
+                  targetId: adsetId ? String(adsetId) : '',
+                  action: 'SHEET_ADSET_SKIPPED',
+                  status: 'FAILED',
+                  error: errText,
                   detail: `Skipped "${subSpec.asName}": ${errText}`
                 });
                 broadcast('log', { jobId, owner: session.username, type: 'error', msg: `⚠️ Skipped AdSet "${subSpec.asName}" (${adsetId ? 'cleaned up empty ad set' : 'not created'}): ${errText}. Continuing remaining Ad Sets.` });
@@ -1598,6 +1642,16 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
               status: skippedAdsets.length ? 'warning' : 'success',
               detail: `${resumedFromCheckpoint ? 'Resumed & completed' : 'Published'} ${createdAdsets.length}/${validEntries.length} Ad Sets (${totalAds} ads${skippedAdsets.length ? `, ${skippedAdsets.length} skipped` : ''}).`
             });
+            logSheetEvent(item, {
+              account: acctName,
+              campaign: campSpec.campName,
+              target: campSpec.campName,
+              targetId: String(targetCampId),
+              action: 'SHEET_CAMPAIGN_DONE',
+              status: skippedAdsets.length ? 'WARNING' : 'SUCCESS',
+              change: `${createdAdsets.length}/${validEntries.length} sets · ${totalAds} ads`,
+              detail: `${resumedFromCheckpoint ? 'Resumed & completed' : 'Published'} ${createdAdsets.length}/${validEntries.length} Ad Sets (${totalAds} ads${skippedAdsets.length ? `, ${skippedAdsets.length} skipped` : ''}).`
+            });
             appendTeamActivity({
               user: session.displayName,
               module: resumedFromCheckpoint ? 'Resume Launch' : 'Launch',
@@ -1647,6 +1701,16 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
               campaignId: targetCampId || '',
               stage: hasPartial ? 'FAILED_PARTIAL' : 'FAILED',
               status: 'error',
+              detail: `${msg}${hasPartial ? ` — Saved ${createdAdsets.length} completed Ad Set(s); click Continue to resume.` : ''}`
+            });
+            logSheetEvent(item, {
+              account: acctName,
+              campaign: item.campName || '',
+              target: item.campName || '',
+              targetId: targetCampId ? String(targetCampId) : '',
+              action: hasPartial ? 'SHEET_LAUNCH_PARTIAL' : 'SHEET_LAUNCH_FAILED',
+              status: 'FAILED',
+              error: msg,
               detail: `${msg}${hasPartial ? ` — Saved ${createdAdsets.length} completed Ad Set(s); click Continue to resume.` : ''}`
             });
             broadcast('log', { jobId, owner: session.username, type: 'error', msg: `❌ Launch failed for "${item.campName}": ${msg}` });
@@ -3291,7 +3355,25 @@ const server = http.createServer(async (req, res) => {
       if (!preflight.ok && !body.ignoreWarnings) {
         return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
       }
-      const job = registerJob({ owner: session.username, task: 'Sheet Sync/Fix', accounts: acctList });
+      const job = registerJob({
+        owner: session.username,
+        task: body.existingOnly ? 'Sheet Existing-Camp AdSet Launch' : 'Sheet Sync/Fix',
+        accounts: acctList
+      });
+      const sheetTitle = String(body.sheetTitle || '').trim();
+      try {
+        appendActivity({
+          cat: 'sheet_launch',
+          jobId: job.jobId,
+          user: session.displayName,
+          source: sheetTitle || (body.existingOnly ? 'Sheet (Existing Camp)' : 'Google Sheet / Excel'),
+          account: acctList.join(','),
+          action: body.existingOnly ? 'SHEET_EXISTING_ADSET_START' : 'SHEET_SYNC_START',
+          status: 'INFO',
+          change: `${campaigns.length} camp(s)`,
+          detail: `Started ${body.existingOnly ? 'Existing-Campaign Ad Set Launch' : 'Sheet Sync / Fix'} for ${campaigns.length} campaign(s) [${body.launchStatus || 'ACTIVE'}].`
+        });
+      } catch {}
       sendJson(res, 202, { ok: true, started: true, jobId: job.jobId, count: campaigns.length, warnings: preflight.warnings });
       syncSheetCampaigns({
         campaigns,
@@ -3299,6 +3381,7 @@ const server = http.createServer(async (req, res) => {
         userName: session.displayName,
         jobId: job.jobId,
         existingOnly: !!body.existingOnly,
+        sheetTitle,
         onLog: (msg, type = 'info') => broadcast('log', { jobId: job.jobId, owner: session.username, type, msg })
       })
         .then(resData => broadcast('sheet_sync_done', { ...resData, jobId: job.jobId, owner: session.username }))
@@ -3317,12 +3400,27 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
       }
       const job = registerJob({ owner: session.username, task: 'Sheet Ads Push', accounts: acctList });
+      const sheetTitle = String(body.sheetTitle || '').trim();
+      try {
+        appendActivity({
+          cat: 'sheet_launch',
+          jobId: job.jobId,
+          user: session.displayName,
+          source: sheetTitle || 'Sheet (Push Ads)',
+          account: acctList.join(','),
+          action: 'SHEET_ADS_PUSH_START',
+          status: 'INFO',
+          change: `${campaigns.length} camp(s)`,
+          detail: `Started Sheet Ads Push for ${campaigns.length} campaign group(s) [${body.launchStatus || 'ACTIVE'}].`
+        });
+      } catch {}
       sendJson(res, 202, { ok: true, started: true, jobId: job.jobId, count: campaigns.length, warnings: preflight.warnings });
       pushAdsIntoExistingAdSets({
         campaigns,
         launchStatus: body.launchStatus || 'ACTIVE',
         userName: session.displayName,
         jobId: job.jobId,
+        sheetTitle,
         onLog: (msg, type = 'info') => broadcast('log', { jobId: job.jobId, owner: session.username, type, msg })
       })
         .then(resData => broadcast('sheet_sync_done', { ...resData, jobId: job.jobId, owner: session.username }))
@@ -3343,7 +3441,25 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 409, { ok: false, error: preflight.blocked.join(' | '), preflight });
       }
 
-      const job = registerJob({ owner: session.username, task: 'Launch', accounts: acctList });
+      const sheetItems = items.filter(x => x && x.source === 'sheet');
+      const allFromSheet = sheetItems.length > 0 && sheetItems.length === items.length;
+      const job = registerJob({ owner: session.username, task: allFromSheet ? 'Sheet Launch' : 'Launch', accounts: acctList });
+      if (sheetItems.length) {
+        const sheetTitles = Array.from(new Set(sheetItems.map(x => x.sheetTitle || 'Google Sheet / Excel').filter(Boolean)));
+        try {
+          appendActivity({
+            cat: 'sheet_launch',
+            jobId: job.jobId,
+            user: session.displayName,
+            source: sheetTitles.join(', '),
+            account: acctList.join(','),
+            action: 'SHEET_LAUNCH_START',
+            status: 'INFO',
+            change: `${sheetItems.length} camp(s)`,
+            detail: `Started Sheet Launch for ${sheetItems.length} campaign(s) [${launchStatus}].`
+          });
+        } catch {}
+      }
       for (const it of items) {
         if (it && it.uid) updateQueueItemPatch(it.uid, { scheduledAt: null, scheduledDateIst: '', scheduledTimeIst: '', scheduledDisplay: '' });
       }
