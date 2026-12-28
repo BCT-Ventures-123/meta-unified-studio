@@ -8,10 +8,10 @@ $opts = @('-i', $key, '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=20')
 $pack = Join-Path $env:TEMP 'meta-studio-code.tgz'
 Set-Location $PSScriptRoot
 
-$changed = git status --porcelain -- server.js lib public package.json
+$changed = git status --porcelain -- server.js lib public package.json package-lock.json
 if ($changed) { Write-Warning "These uncommitted changes will NOT be deployed:`n$($changed -join "`n")" }
 
-git archive --format=tar.gz -o $pack HEAD server.js lib public package.json
+git archive --format=tar.gz -o $pack HEAD server.js lib public package.json package-lock.json
 if ($LASTEXITCODE -ne 0) { throw 'Could not pack the code.' }
 scp @opts -q $pack "${server}:/home/deploy/code.tgz"
 if ($LASTEXITCODE -ne 0) { throw 'Upload failed. Nothing on the server changed.' }

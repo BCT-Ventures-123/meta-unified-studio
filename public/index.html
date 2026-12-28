@@ -347,6 +347,10 @@
             <i data-lucide="calendar-clock" class="w-3.5 h-3.5 text-emerald-600"></i>
             <span>Counter &amp; Age</span>
           </button>
+          <button onclick="switchMode('dbperf')" id="modeBtn-dbperf" class="mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition">
+            <i data-lucide="database" class="w-3.5 h-3.5 text-cyan-600"></i>
+            <span>DB Performance</span>
+          </button>
         </nav>
 
         <!-- ROW 2: SHARED PER-ACCOUNT LIVE API COUNTER & VISIBLE TEAM LOCKS -->
@@ -3310,6 +3314,120 @@
 
           <div id="ageCampaignsWrap" class="space-y-2">
             <div class="p-8 text-center text-xs text-slate-400 border border-dashed border-slate-200 rounded-xl">Click <strong>🔍 Scan Live Meta Ages</strong> above to inspect every Campaign &amp; Ad Set age (`Today`, `1d`, `2d`, `3d`, `4d`, `5+d Old`).</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 11: META ADS POSTGRES DB PERFORMANCE & STREAMING EXPORT -->
+      <section id="view-dbperf" class="hidden space-y-4">
+        <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="text-base font-bold text-slate-900 flex items-center gap-2">
+                <i data-lucide="database" class="w-4 h-4 text-cyan-600"></i>
+                <span>Meta Ads &amp; Shopify DB Performance (PostgreSQL)</span>
+              </h2>
+              <p class="text-xs text-slate-500">Reads <code class="font-mono">shared.v_*</code> views joined with non-test Shopify orders (<code class="font-mono">is_test = false</code>). Spend figures show both Ex-GST and Incl. 18% GST (<code class="font-mono">× 1.18</code>).</p>
+            </div>
+            <div class="flex items-center gap-2">
+              <span id="dbStatusBadge" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600 border border-slate-200">Checking DB...</span>
+              <button type="button" onclick="initDbPerfView(true)" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 transition">↻ Refresh Coverage</button>
+            </div>
+          </div>
+
+          <div id="dbCoverageStrip" class="flex flex-wrap items-center gap-2 text-[11px] bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+            <span class="font-semibold text-slate-500">Loading <code class="font-mono">shared.v_coverage</code>...</span>
+          </div>
+
+          <div class="grid grid-cols-1 xl:grid-cols-12 gap-3 items-end text-xs">
+            <div class="xl:col-span-2">
+              <label class="block text-[11px] font-bold text-slate-600 mb-1">Group By Level</label>
+              <select id="dbLevel" onchange="loadDbPerformance()" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 font-semibold outline-none focus:border-cyan-600">
+                <option value="account">Account</option>
+                <option value="campaign">Campaign</option>
+                <option value="adset" selected>Ad Set</option>
+                <option value="ad">Ad</option>
+              </select>
+            </div>
+            <div class="xl:col-span-2">
+              <label class="block text-[11px] font-bold text-slate-600 mb-1">From Date (IST)</label>
+              <input id="dbFromDate" type="date" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 font-semibold outline-none focus:border-cyan-600" />
+            </div>
+            <div class="xl:col-span-2">
+              <label class="block text-[11px] font-bold text-slate-600 mb-1">To Date (IST)</label>
+              <input id="dbToDate" type="date" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 font-semibold outline-none focus:border-cyan-600" />
+            </div>
+            <div class="xl:col-span-2">
+              <label class="block text-[11px] font-bold text-slate-600 mb-1">Accounts</label>
+              <select id="dbAcctFilter" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 font-semibold"></select>
+            </div>
+            <div class="xl:col-span-2">
+              <label class="block text-[11px] font-bold text-slate-600 mb-1">Include Filter</label>
+              <input id="dbSearchInput" type="text" oninput="renderDbPerfTable()" placeholder="Campaign, Ad Set, ID..." class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 outline-none focus:border-cyan-600" />
+            </div>
+            <div class="xl:col-span-2">
+              <label class="block text-[11px] font-bold text-rose-700 mb-1">Exclude (comma)</label>
+              <input id="dbExcludeInput" type="text" oninput="renderDbPerfTable()" placeholder="Exclude..." class="w-full rounded-xl border border-rose-200 bg-rose-50/40 px-2.5 py-2 outline-none focus:border-rose-500" />
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 text-xs">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="text-[11px] font-semibold text-slate-500 mr-1">Quick Range:</span>
+              <button type="button" onclick="setDbQuickRange(1, true)" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Yesterday</button>
+              <button type="button" onclick="setDbQuickRange(0, true)" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Today</button>
+              <button type="button" onclick="setDbQuickRange(7)" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Last 7d</button>
+              <button type="button" onclick="setDbQuickRange(14)" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Last 14d</button>
+              <button type="button" onclick="setDbQuickRange(30)" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Last 30d</button>
+              <button type="button" id="btnLoadDbPerf" onclick="loadDbPerformance()" class="ml-1 inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold shadow-sm transition">
+                <i data-lucide="search" class="w-3.5 h-3.5"></i>
+                <span>Load DB Report</span>
+              </button>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 bg-cyan-50/70 border border-cyan-200 rounded-xl px-2.5 py-1.5">
+              <span class="text-[11px] font-bold text-cyan-900">Streaming CSV Export:</span>
+              <select id="dbExportGrain" class="rounded-lg border border-cyan-300 bg-white px-2 py-1 text-xs font-semibold">
+                <option value="adset_daily">Ad Set Daily (~90d)</option>
+                <option value="campaign_daily">Campaign Daily (~90d)</option>
+                <option value="ad_daily">Ad Daily (~90d, Streamed)</option>
+                <option value="campaign_hourly">Campaign Hourly (~15d)</option>
+                <option value="orders">Shopify Orders (~95d, is_test=false)</option>
+              </select>
+              <button type="button" id="btnDbExportCsv" onclick="downloadDbCsv()" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-cyan-700 hover:bg-cyan-800 text-white font-bold transition">
+                <i data-lucide="download" class="w-3.5 h-3.5"></i>
+                <span>Stream CSV</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div id="dbWarningBanner" class="hidden rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900 space-y-1"></div>
+
+        <div id="dbTotalsCards" class="grid grid-cols-2 sm:grid-cols-4 gap-3"></div>
+
+        <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+          <div class="px-4 py-2.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs bg-slate-50">
+            <span id="dbTableSummary" class="font-bold text-slate-700">Select dates and click Load DB Report.</span>
+            <div class="flex items-center gap-2">
+              <label class="inline-flex items-center gap-1 font-semibold text-slate-600">Sort by
+                <select id="dbSortSelect" onchange="renderDbPerfTable()" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-semibold">
+                  <option value="spend_gst">Spend (Incl. GST) ↓</option>
+                  <option value="real_orders">Real Orders ↓</option>
+                  <option value="units">Units ↓</option>
+                  <option value="cost_per_order_asc">Cost / Order ↑ (Low→High)</option>
+                  <option value="cost_per_order_desc">Cost / Order ↓ (High→Low)</option>
+                  <option value="revenue">Shopify Revenue ↓</option>
+                </select>
+              </label>
+            </div>
+          </div>
+          <div class="overflow-x-auto max-h-[68vh] overflow-y-auto thin-scroll">
+            <table class="w-full text-left text-xs">
+              <thead id="dbPerfThead" class="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-slate-600 uppercase text-[11px]"></thead>
+              <tbody id="dbPerfTbody" class="divide-y divide-slate-100">
+                <tr><td colspan="10" class="p-8 text-center text-slate-400">Open DB Performance and click <strong>Load DB Report</strong>.</td></tr>
+              </tbody>
+            </table>
           </div>
         </div>
       </section>

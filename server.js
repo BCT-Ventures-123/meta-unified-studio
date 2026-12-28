@@ -10,6 +10,14 @@ const { execFile } = require('child_process');
 const { loadDotEnv } = require('./lib/env');
 loadDotEnv();
 const { getUserPrefs, saveUserPrefs } = require('./lib/user_prefs');
+const {
+  isDbConfigured,
+  closeDbPools,
+  getCoverage,
+  queryPerformanceSummary,
+  prepareCsvExport,
+  streamCsvExport
+} = require('./lib/db');
 
 const {
   LOCATION_PRESETS,
@@ -2460,6 +2468,66 @@ const server = http.createServer(async (req, res) => {
       const limits = updateApiLimitsConfig(body);
       appendTeamActivity({ user: session.displayName, module: 'API Limits', account: 'ALL', summary: `Cap ${limits.hourlyCallCap}/hr · Stop ${limits.hardStopPct}% · Resume ≤${limits.resumeAtPct}% (${limits.cooldownMode})` });
       return sendJson(res, 200, { ok: true, limits });
+    }
+
+    // ── META ADS POSTGRES DB (shared schema views + streaming CSV) ──
+    if (req.method === 'GET' && pathname === '/api/db/status') {
+      const cfg = isDbConfigured('ro');
+      if (!cfg.ok) {
+        return sendJson(res, 200, { ok: true, configured: false, reason: cfg.reason, coverage: [] });
+      }
+      try {
+        const cov = await getCoverage();
+        return sendJson(res, 200, { ok: true, configured: true, connected: true, coverage: cov.items });
+      } catch (err) {
+        return sendJson(res, 200, { ok: true, configured: true, connected: false, reason: err.message, coverage: [] });
+      }
+    }
+
+    if (req.method === 'GET' && pathname === '/api/db/coverage') {
+      try {
+        const cov = await getCoverage();
+        return sendJson(res, 200, { ok: true, coverage: cov.items });
+      } catch (err) {
+        return sendJson(res, err.statusCode || 500, { ok: false, error: err.message });
+      }
+    }
+
+    if ((req.method === 'POST' || req.method === 'GET') && pathname === '/api/db/performance') {
+      try {
+        const body = req.method === 'POST' ? await readJsonBody(req) : {};
+        const level = body.level || reqUrl.searchParams.get('level') || 'account';
+        const from = body.from || reqUrl.searchParams.get('from') || '';
+        const to = body.to || reqUrl.searchParams.get('to') || '';
+        const accounts = body.accounts || reqUrl.searchParams.get('accounts') || 'ALL';
+        const search = body.search !== undefined ? body.search : (reqUrl.searchParams.get('search') || '');
+        const out = await queryPerformanceSummary({ level, from, to, accounts, search });
+        return sendJson(res, 200, out);
+      } catch (err) {
+        return sendJson(res, err.statusCode || 500, { ok: false, error: err.message });
+      }
+    }
+
+    if (req.method === 'GET' && pathname === '/api/db/export.csv') {
+      try {
+        const grain = reqUrl.searchParams.get('grain') || 'adset_daily';
+        const from = reqUrl.searchParams.get('from') || '';
+        const to = reqUrl.searchParams.get('to') || '';
+        const accounts = reqUrl.searchParams.get('accounts') || 'ALL';
+        const checkOnly = reqUrl.searchParams.get('check') === '1';
+        if (checkOnly) {
+          const meta = await prepareCsvExport({ grain, from, to, accounts });
+          return sendJson(res, 200, { ok: true, grain: meta.grainKey, filename: meta.filename, coverage: meta.coverage });
+        }
+        await streamCsvExport(res, { grain, from, to, accounts });
+        return;
+      } catch (err) {
+        if (!res.headersSent) {
+          return sendJson(res, err.statusCode || 500, { ok: false, error: err.message, coverage: err.coverage || null });
+        }
+        try { res.end(); } catch {}
+        return;
+      }
     }
 
     if (req.method === 'GET' && pathname === '/api/queue-list') {
@@ -5387,6 +5455,7 @@ function gracefulShutdown() {
     try { r.end(); } catch {}
   }
   sseClients.clear();
+  closeDbPools().catch(() => {});
   try { server.close(() => process.exit(0)); } catch { process.exit(0); }
   setTimeout(() => process.exit(0), 1500).unref();
 }

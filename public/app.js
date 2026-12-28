@@ -2466,6 +2466,7 @@ function populateDropdowns() {
   preserveSelect('topDeployTgtAcctFilter', allAcctOpts, 'ALL');
   preserveSelect('topAdsAutoAcctFilter', allAcctOpts, 'ALL');
   preserveSelect('pusherSchedAccounts', allAcctOpts, 'ALL');
+  preserveSelect('dbAcctFilter', allAcctOpts, 'ALL');
   const ruleAcctIds = [
     'ruleCardAcct-autoApply', 'ruleCardAcct-budgetAuto', 'ruleCardAcct-shopifyOrderScale',
     'ruleCardAcct-nightlyCut', 'ruleCardAcct-highSpendCut', 'ruleCardAcct-salesCut', 'ruleCardAcct-pusherAuto',
@@ -2486,6 +2487,7 @@ function populateDropdowns() {
     AcctMulti.enhance('cleanupQuotaAccount');
     AcctMulti.enhance('toolQuotaAccount');
     AcctMulti.enhance('topAdsAutoAcctFilter', { onChange: () => saveTopAdsAutoScanConfig() });
+    AcctMulti.enhance('dbAcctFilter');
     AcctMulti.enhance('pusherSchedAccounts', {
       onChange: () => {
         const accts = AcctMulti.list('pusherSchedAccounts').filter(x => x !== 'ALL');
@@ -2592,7 +2594,7 @@ function switchMode(mode) {
   STATE.activeMode = mode;
   setUserLocal('studio_mode', mode);
   saveUserPrefs({ activeMode: mode });
-  ['launch', 'panel', 'analyzer', 'topads', 'rules', 'tools', 'pin', 'logs', 'basegroups', 'counters'].forEach(m => {
+  ['launch', 'panel', 'analyzer', 'topads', 'rules', 'tools', 'pin', 'logs', 'basegroups', 'counters', 'dbperf'].forEach(m => {
     const el = document.getElementById(`view-${m}`);
     if (el) el.classList.toggle('hidden', m !== mode);
     const btn = document.getElementById(`modeBtn-${m}`);
@@ -2614,6 +2616,7 @@ function switchMode(mode) {
   if (mode === 'pin' && typeof initPinCampaignsView === 'function') initPinCampaignsView();
   if (mode === 'basegroups' && typeof initBaseGroupsView === 'function') initBaseGroupsView();
   if (mode === 'counters' && typeof initCountersPanelView === 'function') initCountersPanelView();
+  if (mode === 'dbperf' && typeof initDbPerfView === 'function') initDbPerfView();
   lucide.createIcons();
 }
 
@@ -18242,3 +18245,295 @@ function openSheetLaunchLogsTab() {
     }
   });
 })();
+
+// ══════════════════════════════════════════════════════════════════════════
+// META ADS POSTGRES DB PERFORMANCE & STREAMING CSV EXPORT
+// ══════════════════════════════════════════════════════════════════════════
+const DB_PERF_STATE = {
+  initialized: false,
+  configured: null,
+  connected: false,
+  coverage: [],
+  lastPayload: null,
+  rows: []
+};
+
+function dbTodayIstYmd(deltaDays = 0) {
+  const dt = new Date(Date.now() + 5.5 * 3600 * 1000 + deltaDays * 86400 * 1000);
+  return dt.toISOString().slice(0, 10);
+}
+
+function setDbQuickRange(daysBack, singleDay = false) {
+  const fromEl = document.getElementById('dbFromDate');
+  const toEl = document.getElementById('dbToDate');
+  if (!fromEl || !toEl) return;
+  if (singleDay) {
+    const d = dbTodayIstYmd(-daysBack);
+    fromEl.value = d;
+    toEl.value = d;
+  } else {
+    toEl.value = dbTodayIstYmd(-1);
+    fromEl.value = dbTodayIstYmd(-Math.max(1, daysBack));
+  }
+}
+
+function renderDbCoverageStrip(statusRes) {
+  const badge = document.getElementById('dbStatusBadge');
+  const strip = document.getElementById('dbCoverageStrip');
+  const cov = (statusRes && statusRes.coverage) || [];
+  DB_PERF_STATE.coverage = cov;
+  if (badge) {
+    if (!statusRes || !statusRes.configured) {
+      badge.className = 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200';
+      badge.textContent = 'DB Env Not Loaded';
+    } else if (statusRes.connected) {
+      badge.className = 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200';
+      badge.textContent = 'Connected (studio_ro)';
+    } else {
+      badge.className = 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-200';
+      badge.textContent = 'DB Unreachable';
+    }
+  }
+  if (!strip) return;
+  if (!statusRes || !statusRes.configured || !statusRes.connected) {
+    strip.innerHTML = `<span class="text-rose-700 font-semibold">${esc((statusRes && statusRes.reason) || 'PostgreSQL connection unavailable on this environment.')}</span>`;
+    return;
+  }
+  if (!cov.length) {
+    strip.innerHTML = '<span class="text-slate-500">No coverage rows reported by <code class="font-mono">shared.v_coverage</code>.</span>';
+    return;
+  }
+  strip.innerHTML = '<span class="font-bold text-slate-700 mr-1">Coverage:</span>' + cov.map(c =>
+    `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white border border-slate-200 text-slate-700">
+      <strong class="font-mono text-cyan-800">${esc(c.grain)}</strong>
+      <span>${esc(c.earliest_date || '?')} → ${esc(c.latest_date || '?')}</span>
+      <span class="text-slate-400">(${Number(c.days_present || 0)}d)</span>
+    </span>`
+  ).join('');
+}
+
+async function initDbPerfView(force = false) {
+  const fromEl = document.getElementById('dbFromDate');
+  const toEl = document.getElementById('dbToDate');
+  if (fromEl && !fromEl.value) fromEl.value = dbTodayIstYmd(-7);
+  if (toEl && !toEl.value) toEl.value = dbTodayIstYmd(-1);
+  if (DB_PERF_STATE.initialized && !force) return;
+  try {
+    const res = await api('/api/db/status');
+    DB_PERF_STATE.initialized = true;
+    DB_PERF_STATE.configured = !!res.configured;
+    DB_PERF_STATE.connected = !!res.connected;
+    renderDbCoverageStrip(res);
+    if (res.connected && !DB_PERF_STATE.lastPayload) {
+      await loadDbPerformance();
+    }
+  } catch (e) {
+    renderDbCoverageStrip({ configured: false, connected: false, reason: e.message, coverage: [] });
+  }
+}
+
+async function loadDbPerformance() {
+  const level = document.getElementById('dbLevel')?.value || 'adset';
+  const from = document.getElementById('dbFromDate')?.value || '';
+  const to = document.getElementById('dbToDate')?.value || '';
+  const acctList = window.AcctMulti ? AcctMulti.list('dbAcctFilter') : ['ALL'];
+  const accounts = acctList.includes('ALL') ? 'ALL' : acctList;
+  const warnEl = document.getElementById('dbWarningBanner');
+  const btn = document.getElementById('btnLoadDbPerf');
+  if (btn) { btn.disabled = true; btn.classList.add('opacity-60'); }
+  try {
+    const res = await api('/api/db/performance', {
+      method: 'POST',
+      body: JSON.stringify({ level, from, to, accounts })
+    });
+    DB_PERF_STATE.lastPayload = res;
+    DB_PERF_STATE.rows = Array.isArray(res.rows) ? res.rows : [];
+    if (res.coverage && Array.isArray(res.coverage.all)) {
+      renderDbCoverageStrip({ configured: true, connected: true, coverage: res.coverage.all });
+    }
+    if (warnEl) {
+      const msgs = Array.isArray(res.warnings) ? res.warnings : [];
+      if (msgs.length) {
+        warnEl.innerHTML = msgs.map(m => `<div>⚠️ ${esc(m)}</div>`).join('');
+        warnEl.classList.remove('hidden');
+      } else {
+        warnEl.classList.add('hidden');
+        warnEl.innerHTML = '';
+      }
+    }
+    renderDbPerfTable();
+  } catch (e) {
+    if (warnEl) {
+      warnEl.innerHTML = `<div>❌ ${esc(e.message)}</div>`;
+      warnEl.classList.remove('hidden');
+    } else {
+      showErrorBanner(e.message);
+    }
+  } finally {
+    if (btn) { btn.disabled = false; btn.classList.remove('opacity-60'); }
+  }
+}
+
+function getFilteredSortedDbRows() {
+  const q = String(document.getElementById('dbSearchInput')?.value || '').trim();
+  const exc = String(document.getElementById('dbExcludeInput')?.value || '').trim();
+  const sortBy = document.getElementById('dbSortSelect')?.value || 'spend_gst';
+  const rows = (DB_PERF_STATE.rows || []).filter(r => {
+    const hay = [r.account, r.campaign_name, r.campaign_id, r.adset_name, r.adset_id, r.ad_name, r.ad_id];
+    if (exc && matchesMultiSearch(exc, hay)) return false;
+    if (q && !matchesMultiSearch(q, hay)) return false;
+    return true;
+  });
+  rows.sort((a, b) => {
+    if (sortBy === 'real_orders') return (b.real_orders - a.real_orders) || (b.spend_gst - a.spend_gst);
+    if (sortBy === 'units') return (b.units - a.units) || (b.spend_gst - a.spend_gst);
+    if (sortBy === 'revenue') return (b.revenue - a.revenue) || (b.spend_gst - a.spend_gst);
+    if (sortBy === 'cost_per_order_asc') {
+      const av = a.cost_per_order === null ? 999999999 : a.cost_per_order;
+      const bv = b.cost_per_order === null ? 999999999 : b.cost_per_order;
+      return av - bv;
+    }
+    if (sortBy === 'cost_per_order_desc') {
+      const av = a.cost_per_order === null ? -1 : a.cost_per_order;
+      const bv = b.cost_per_order === null ? -1 : b.cost_per_order;
+      return bv - av;
+    }
+    return (b.spend_gst - a.spend_gst) || (b.real_orders - a.real_orders);
+  });
+  return rows;
+}
+
+function fmtInr(v, decimals = 0) {
+  if (v === null || v === undefined || !Number.isFinite(Number(v))) return '—';
+  return '₹' + Number(v).toLocaleString('en-IN', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+}
+
+function renderDbPerfTable() {
+  const payload = DB_PERF_STATE.lastPayload;
+  const level = (payload && payload.level) || (document.getElementById('dbLevel')?.value || 'adset');
+  const rows = getFilteredSortedDbRows();
+  const cardsEl = document.getElementById('dbTotalsCards');
+  const thead = document.getElementById('dbPerfThead');
+  const tbody = document.getElementById('dbPerfTbody');
+  const sumEl = document.getElementById('dbTableSummary');
+
+  const tot = rows.reduce((a, r) => {
+    a.spend_ex += Number(r.spend_ex_gst || 0);
+    a.spend_gst += Number(r.spend_gst || 0);
+    a.orders += Number(r.real_orders || 0);
+    a.units += Number(r.units || 0);
+    a.revenue += Number(r.revenue || 0);
+    a.meta_p += Number(r.meta_purchases || 0);
+    return a;
+  }, { spend_ex: 0, spend_gst: 0, orders: 0, units: 0, revenue: 0, meta_p: 0 });
+  const cpo = tot.orders > 0 ? tot.spend_gst / tot.orders : null;
+  const cpu = tot.units > 0 ? tot.spend_gst / tot.units : null;
+
+  if (cardsEl) {
+    cardsEl.innerHTML = `
+      <div class="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm">
+        <div class="text-[11px] font-bold text-slate-500 uppercase">Spend (Incl. 18% GST)</div>
+        <div class="text-xl font-extrabold text-slate-900 mt-1">${fmtInr(tot.spend_gst, 0)}</div>
+        <div class="text-[11px] text-slate-500 mt-0.5">Ex-GST: ${fmtInr(tot.spend_ex, 0)}</div>
+      </div>
+      <div class="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm">
+        <div class="text-[11px] font-bold text-slate-500 uppercase">Real Shopify Orders</div>
+        <div class="text-xl font-extrabold text-emerald-700 mt-1">${tot.orders.toLocaleString('en-IN')}</div>
+        <div class="text-[11px] text-slate-500 mt-0.5">Meta Pixel Purchases: ${tot.meta_p.toLocaleString('en-IN')}</div>
+      </div>
+      <div class="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm">
+        <div class="text-[11px] font-bold text-slate-500 uppercase">Units Sold &amp; Revenue</div>
+        <div class="text-xl font-extrabold text-indigo-700 mt-1">${tot.units.toLocaleString('en-IN')} units</div>
+        <div class="text-[11px] text-slate-500 mt-0.5">Revenue: ${fmtInr(tot.revenue, 0)}</div>
+      </div>
+      <div class="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm">
+        <div class="text-[11px] font-bold text-slate-500 uppercase">Cost / Order (Incl. GST)</div>
+        <div class="text-xl font-extrabold text-cyan-700 mt-1">${cpo === null ? '—' : fmtInr(cpo, 0)}</div>
+        <div class="text-[11px] text-slate-500 mt-0.5">Cost / Unit: ${cpu === null ? '—' : fmtInr(cpu, 0)}</div>
+      </div>`;
+  }
+
+  if (sumEl && payload) {
+    const provTag = payload.provisional ? ' · Provisional (trailing 10d)' : '';
+    sumEl.textContent = `${rows.length} row(s) shown (${level}) · ${payload.range?.from} → ${payload.range?.to}${provTag}`;
+  }
+
+  if (thead) {
+    const showCamp = level === 'campaign' || level === 'adset' || level === 'ad';
+    const showAdset = level === 'adset' || level === 'ad';
+    const showAd = level === 'ad';
+    thead.innerHTML = `<tr>
+      <th class="p-3">Account</th>
+      ${level === 'account' ? '<th class="p-3 text-right">Campaigns</th>' : ''}
+      ${showCamp ? '<th class="p-3">Campaign</th>' : ''}
+      ${showAdset ? '<th class="p-3">Ad Set</th>' : ''}
+      ${showAd ? '<th class="p-3">Ad</th>' : ''}
+      <th class="p-3 text-right">Spend (Ex-GST)</th>
+      <th class="p-3 text-right">Spend (18% GST)</th>
+      <th class="p-3 text-right">Real Orders</th>
+      <th class="p-3 text-right">Units</th>
+      <th class="p-3 text-right">Cost / Order</th>
+      <th class="p-3 text-right">Cost / Unit</th>
+      <th class="p-3 text-right">Meta Purch</th>
+      <th class="p-3 text-right">Revenue</th>
+    </tr>`;
+  }
+
+  if (!tbody) return;
+  if (!rows.length) {
+    tbody.innerHTML = '<tr><td colspan="12" class="p-8 text-center text-slate-400">No rows found for the selected range / filters.</td></tr>';
+    return;
+  }
+
+  const showCamp = level === 'campaign' || level === 'adset' || level === 'ad';
+  const showAdset = level === 'adset' || level === 'ad';
+  const showAd = level === 'ad';
+  tbody.innerHTML = rows.map(r => `
+    <tr class="hover:bg-slate-50/80">
+      <td class="p-3 font-bold text-slate-900 whitespace-nowrap">${esc(r.account)}</td>
+      ${level === 'account' ? `<td class="p-3 text-right font-semibold">${Number(r.campaigns_count || 0)}</td>` : ''}
+      ${showCamp ? `<td class="p-3 max-w-[260px]"><div class="font-semibold text-slate-900 truncate" title="${esc(r.campaign_name)}">${esc(r.campaign_name)}</div><div class="text-[10px] font-mono text-slate-400">${esc(r.campaign_id)}</div></td>` : ''}
+      ${showAdset ? `<td class="p-3 max-w-[240px]"><div class="font-semibold text-slate-900 truncate" title="${esc(r.adset_name)}">${esc(r.adset_name)}</div><div class="text-[10px] font-mono text-slate-400">${esc(r.adset_id)}</div></td>` : ''}
+      ${showAd ? `<td class="p-3 max-w-[220px]"><div class="font-semibold text-slate-900 truncate" title="${esc(r.ad_name)}">${esc(r.ad_name)}</div><div class="text-[10px] font-mono text-slate-400">${esc(r.ad_id)}</div></td>` : ''}
+      <td class="p-3 text-right font-mono text-slate-600">${fmtInr(r.spend_ex_gst, 0)}</td>
+      <td class="p-3 text-right font-mono font-bold text-slate-900">${fmtInr(r.spend_gst, 0)}</td>
+      <td class="p-3 text-right font-bold text-emerald-700">${Number(r.real_orders || 0).toLocaleString('en-IN')}</td>
+      <td class="p-3 text-right font-semibold text-indigo-700">${Number(r.units || 0).toLocaleString('en-IN')}</td>
+      <td class="p-3 text-right font-bold text-cyan-800">${r.cost_per_order === null ? '—' : fmtInr(r.cost_per_order, 0)}</td>
+      <td class="p-3 text-right font-semibold text-slate-700">${r.cost_per_unit === null ? '—' : fmtInr(r.cost_per_unit, 0)}</td>
+      <td class="p-3 text-right text-slate-600">${Number(r.meta_purchases || 0).toLocaleString('en-IN')}</td>
+      <td class="p-3 text-right font-semibold text-slate-700">${fmtInr(r.revenue, 0)}</td>
+    </tr>`).join('');
+}
+
+async function downloadDbCsv() {
+  const grain = document.getElementById('dbExportGrain')?.value || 'adset_daily';
+  const from = document.getElementById('dbFromDate')?.value || '';
+  const to = document.getElementById('dbToDate')?.value || '';
+  const acctList = window.AcctMulti ? AcctMulti.list('dbAcctFilter') : ['ALL'];
+  const accounts = acctList.includes('ALL') ? 'ALL' : acctList.join(',');
+  const qs = new URLSearchParams({ grain, from, to, accounts });
+  const btn = document.getElementById('btnDbExportCsv');
+  if (btn) { btn.disabled = true; btn.classList.add('opacity-60'); }
+  try {
+    // Pre-check range & shared.v_coverage cleanly before starting streaming browser download
+    await api(`/api/db/export.csv?${qs.toString()}&check=1`);
+    const a = document.createElement('a');
+    a.href = `/api/db/export.csv?${qs.toString()}`;
+    a.download = `meta-db-${grain}-${from}_to_${to}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    showToast(`Streaming ${grain} CSV download started...`, 'success');
+  } catch (e) {
+    const warnEl = document.getElementById('dbWarningBanner');
+    if (warnEl) {
+      warnEl.innerHTML = `<div>❌ <strong>CSV Export Blocked:</strong> ${esc(e.message)}</div>`;
+      warnEl.classList.remove('hidden');
+    }
+    showErrorBanner(e.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.classList.remove('opacity-60'); }
+  }
+}
+
