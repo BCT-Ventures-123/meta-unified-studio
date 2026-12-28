@@ -1030,7 +1030,7 @@
                 </div>
                 <div class="relative flex items-center">
                   <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-3 pointer-events-none"></i>
-                  <input id="aslSearch" type="text" oninput="renderAslCampaignsTable()" placeholder="Multi-search campaigns by comma-separated names or IDs (e.g. APTS, MH, Delhi)..." class="w-full rounded-xl border border-slate-300 bg-white pl-8 pr-3 py-1.5 text-xs outline-none focus:border-[#1877F2]" />
+                  <input id="aslSearch" type="text" oninput="scheduleRenderAslTable(true)" placeholder="Multi-search campaigns by comma-separated names or IDs (e.g. APTS, MH, Delhi)..." class="w-full rounded-xl border border-slate-300 bg-white pl-8 pr-3 py-1.5 text-xs outline-none focus:border-[#1877F2]" />
                 </div>
               </div>
               <div class="overflow-x-auto max-h-[560px] overflow-y-auto thin-scroll">
@@ -1124,13 +1124,13 @@
               <div class="flex flex-wrap items-center gap-2">
                 <div class="relative flex items-center">
                   <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none"></i>
-                  <input id="panelSearch" type="text" oninput="renderPanelTable()" onkeydown="if (event.key === 'Enter') handlePanelSearchEnter()" placeholder="Include (name, ID, comma)..." class="w-52 sm:w-60 rounded-xl border border-slate-300 pl-8 pr-16 py-1.5 text-xs outline-none focus:border-indigo-500" />
+                  <input id="panelSearch" type="text" oninput="scheduleRenderPanelTable(true)" onkeydown="if (event.key === 'Enter') handlePanelSearchEnter()" placeholder="Include (name, ID, comma)..." class="w-52 sm:w-60 rounded-xl border border-slate-300 pl-8 pr-16 py-1.5 text-xs outline-none focus:border-indigo-500" />
                   <button id="panelSearchClear" onclick="clearPanelSearch()" class="hidden absolute right-12 text-slate-400 hover:text-slate-700 text-xs px-1" title="Clear include search">✕</button>
                   <button onclick="lookupPanelIdFromSearch()" class="absolute right-1.5 px-2 py-0.5 rounded-lg bg-slate-100 hover:bg-indigo-50 text-[10px] font-bold text-slate-700 hover:text-indigo-700 border border-slate-200" title="Look up Campaign ID / Ad Set ID directly on Meta">Find ID</button>
                 </div>
                 <div class="relative flex items-center">
                   <i data-lucide="ban" class="w-3.5 h-3.5 text-rose-400 absolute left-2.5 pointer-events-none"></i>
-                  <input id="panelSearchExclude" type="text" oninput="renderPanelTable()" placeholder="Exclude (comma)..." class="w-36 sm:w-44 rounded-xl border border-rose-200 bg-rose-50/40 pl-7 pr-6 py-1.5 text-xs outline-none focus:border-rose-500" title="Hide rows matching any of these comma-separated terms" />
+                  <input id="panelSearchExclude" type="text" oninput="scheduleRenderPanelTable(true)" placeholder="Exclude (comma)..." class="w-36 sm:w-44 rounded-xl border border-rose-200 bg-rose-50/40 pl-7 pr-6 py-1.5 text-xs outline-none focus:border-rose-500" title="Hide rows matching any of these comma-separated terms" />
                   <button id="panelSearchExcludeClear" onclick="clearPanelExcludeSearch()" class="hidden absolute right-1.5 text-rose-400 hover:text-rose-700 text-xs px-1" title="Clear exclude">✕</button>
                 </div>
               </div>
@@ -1767,11 +1767,11 @@
             <div class="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
               <div class="relative flex-1 min-w-[200px]">
                 <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5 pointer-events-none"></i>
-                <input id="topAdsSearch" type="text" oninput="renderTopAdsCurrentLever()" placeholder="Include (comma e.g. APTS, MH, Cycle)..." class="w-full rounded-xl border border-slate-300 bg-white pl-8 pr-3 py-1.5 text-xs outline-none focus:border-rose-500" />
+                <input id="topAdsSearch" type="text" oninput="scheduleRenderTopAds()" placeholder="Include (comma e.g. APTS, MH, Cycle)..." class="w-full rounded-xl border border-slate-300 bg-white pl-8 pr-3 py-1.5 text-xs outline-none focus:border-rose-500" />
               </div>
               <div class="relative w-full sm:w-56">
                 <i data-lucide="ban" class="w-3.5 h-3.5 text-rose-400 absolute left-2.5 top-2.5 pointer-events-none"></i>
-                <input id="topAdsSearchExclude" type="text" oninput="renderTopAdsCurrentLever()" placeholder="Exclude (e.g. Gujarati, Ended)..." class="w-full rounded-xl border border-rose-200 bg-rose-50/40 pl-7 pr-6 py-1.5 text-xs outline-none focus:border-rose-500" />
+                <input id="topAdsSearchExclude" type="text" oninput="scheduleRenderTopAds()" placeholder="Exclude (e.g. Gujarati, Ended)..." class="w-full rounded-xl border border-rose-200 bg-rose-50/40 pl-7 pr-6 py-1.5 text-xs outline-none focus:border-rose-500" />
                 <button id="topAdsExcludeClear" onclick="document.getElementById('topAdsSearchExclude').value=''; renderTopAdsCurrentLever()" class="hidden absolute right-2 top-1.5 text-rose-400 hover:text-rose-700 text-xs font-bold">✕</button>
               </div>
             </div>
@@ -3199,7 +3199,7 @@
               <button type="button" onclick="setAgeBucketFilter('d5p')" data-age="d5p" class="age-filter-btn px-2.5 py-1 rounded-lg border font-semibold bg-rose-50 text-rose-800 border-rose-200">5+ Days Old</button>
             </div>
             <div class="flex flex-wrap items-center gap-2">
-              <input type="text" id="ageSearchInput" oninput="renderAgeCampaignsList()" placeholder="Search campaign or ad set..." class="w-56 rounded-xl border border-slate-300 px-3 py-1.5 text-xs outline-none focus:border-[#1877F2]" />
+              <input type="text" id="ageSearchInput" oninput="scheduleRenderAgeCampaigns()" placeholder="Search campaign or ad set..." class="w-56 rounded-xl border border-slate-300 px-3 py-1.5 text-xs outline-none focus:border-[#1877F2]" />
               <button type="button" onclick="toggleAllAgeCampaigns(true)" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Expand All</button>
               <button type="button" onclick="toggleAllAgeCampaigns(false)" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Collapse All</button>
             </div>

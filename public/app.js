@@ -65,6 +65,7 @@ const STATE = {
   panelColumns: null,
   panelUserViews: { activeViewId: 'default', views: [] },
   panelDraggedColId: null,
+  panelRenderLimit: 150,
   // Analyzer & Pusher
   analyzerTab: 'analyze',
   analyzerFilter: 'ALL',
@@ -73,6 +74,8 @@ const STATE = {
   analyzerSearchExclude: '',
   analyzerSort: '',
   analyzerSelectedUids: new Set(),
+  analyzerRenderLimit: 150,
+  aslRenderLimit: 150,
   analyzerCheckpoint: null,
   driveRoots: { AT: '', MT: '' },
   topAdsAutoScan: { enabled: true, hour: 6, minute: 30, maxCpt: 250, days: 7 },
@@ -5473,10 +5476,56 @@ function onPanelMetricPresetChange() {
   renderPanelTable();
 }
 
+const _uiDebounceTimers = new Map();
+function debounceUi(key, fn, waitMs = 180) {
+  if (_uiDebounceTimers.has(key)) clearTimeout(_uiDebounceTimers.get(key));
+  _uiDebounceTimers.set(key, setTimeout(() => {
+    _uiDebounceTimers.delete(key);
+    fn();
+  }, waitMs));
+}
+
+function renderWindowMoreRow(shownCount, totalCount, colSpan, moreFnName, allFnName, unit = 'rows') {
+  if (shownCount >= totalCount) return '';
+  const rem = totalCount - shownCount;
+  return `<tr class="bg-slate-50 border-t border-slate-200"><td colspan="${colSpan}" class="px-4 py-2.5 text-center text-xs text-slate-600">
+    Showing <strong>${shownCount}</strong> of <strong>${totalCount}</strong> ${esc(unit)} (${rem} more hidden for speed)
+    <button type="button" onclick="${moreFnName}(200, false)" class="ml-2 px-2.5 py-1 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-700 text-[11px]">Show +${Math.min(200, rem)} more</button>
+    <button type="button" onclick="${allFnName}()" class="ml-1 px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-slate-700 font-semibold hover:bg-slate-100 text-[11px]">Show All (${totalCount})</button>
+  </td></tr>`;
+}
+
+function scheduleRenderPanelTable(resetLimit = false) {
+  if (resetLimit) STATE.panelRenderLimit = 150;
+  debounceUi('panelTable', renderPanelTable, 180);
+}
+function showMorePanelRows(add = 200, showAll = false) {
+  STATE.panelRenderLimit = showAll ? 100000 : ((STATE.panelRenderLimit || 150) + add);
+  renderPanelTable();
+}
+function showMoreAnalyzerRows(add = 200, showAll = false) {
+  STATE.analyzerRenderLimit = showAll ? 100000 : ((STATE.analyzerRenderLimit || 150) + add);
+  renderAnalyzerTable();
+}
+function showMoreAslRows(add = 200, showAll = false) {
+  STATE.aslRenderLimit = showAll ? 100000 : ((STATE.aslRenderLimit || 150) + add);
+  renderAslCampaignsTable();
+}
+function scheduleRenderAslTable(resetLimit = false) {
+  if (resetLimit) STATE.aslRenderLimit = 150;
+  debounceUi('aslTable', renderAslCampaignsTable, 180);
+}
+function scheduleRenderTopAds() {
+  debounceUi('topAds', renderTopAdsCurrentLever, 180);
+}
+function scheduleRenderAgeCampaigns() {
+  debounceUi('ageCamps', renderAgeCampaignsList, 180);
+}
+
 function onPanelCustomThresholdInput() {
   const pEl = document.getElementById('panelMetricPreset');
   if (pEl) pEl.value = 'custom';
-  renderPanelTable();
+  scheduleRenderPanelTable(true);
 }
 
 function applyPanelFilterPill(kind) {
@@ -6475,8 +6524,11 @@ function renderPanelTable() {
     return;
   }
 
+  const totalRows = rows.length;
+  const limit = Math.max(50, Number(STATE.panelRenderLimit) || 150);
+  const visibleRows = rows.slice(0, limit);
   const htmlParts = [];
-  for (const r of rows) {
+  for (const r of visibleRows) {
     htmlParts.push(renderPanelSingleRowHtml(r, mode, visibleCols, { indent: 0 }));
 
     // Expanded child Ad Sets directly underneath Campaign row
@@ -6528,6 +6580,9 @@ function renderPanelTable() {
         }
       }
     }
+  }
+  if (totalRows > visibleRows.length) {
+    htmlParts.push(renderWindowMoreRow(visibleRows.length, totalRows, colSpan, 'showMorePanelRows', '() => showMorePanelRows(0, true)', mode));
   }
   body.innerHTML = htmlParts.join('');
 }
@@ -8859,22 +8914,29 @@ function setAnalyzerSearch(val) {
   STATE.analyzerSearch = String(val || '');
   const clr = document.getElementById('btnAnaSearchClear');
   if (clr) clr.classList.toggle('hidden', !STATE.analyzerSearch.trim());
+  STATE.analyzerRenderLimit = 150;
   renderAnalyzerFilterChips();
-  renderAnalyzerTable();
+  debounceUi('anaTable', renderAnalyzerTable, 180);
 }
 
 function clearAnalyzerSearch() {
   const el = document.getElementById('anaSearch');
   if (el) el.value = '';
-  setAnalyzerSearch('');
+  STATE.analyzerSearch = '';
+  const clr = document.getElementById('btnAnaSearchClear');
+  if (clr) clr.classList.add('hidden');
+  STATE.analyzerRenderLimit = 150;
+  renderAnalyzerFilterChips();
+  renderAnalyzerTable();
 }
 
 function setAnalyzerExcludeSearch(val) {
   STATE.analyzerSearchExclude = String(val || '');
   const clr = document.getElementById('btnAnaSearchExcludeClear');
   if (clr) clr.classList.toggle('hidden', !STATE.analyzerSearchExclude.trim());
+  STATE.analyzerRenderLimit = 150;
   renderAnalyzerFilterChips();
-  renderAnalyzerTable();
+  debounceUi('anaTable', renderAnalyzerTable, 180);
 }
 
 function clearAnalyzerExcludeSearch() {
@@ -9229,7 +9291,9 @@ function renderAnalyzerTable() {
     body.innerHTML = '<tr><td colspan="12" class="p-8 text-center text-slate-400">No ad sets match current filter/search.</td></tr>';
     return;
   }
-  body.innerHTML = rows.map(r => {
+  const anaLimit = Math.max(50, Number(STATE.analyzerRenderLimit) || 150);
+  const visAna = rows.slice(0, anaLimit);
+  body.innerHTML = visAna.map(r => {
     const isRowChecked = STATE.analyzerSelectedUids.has(r.uid);
     const badgeCls = r.suggest === 'Relaunch' ? 'bg-blue-100 text-blue-800'
       : r.suggest === 'Stop or New Root' ? 'bg-rose-100 text-rose-800'
@@ -9306,7 +9370,7 @@ function renderAnalyzerTable() {
         </td>
         <td class="p-3 text-[11px] font-semibold">${esc(r.resultMsg || '')}</td>
       </tr>`;
-  }).join('');
+  }).join('') + renderWindowMoreRow(visAna.length, rows.length, 12, 'showMoreAnalyzerRows', '() => showMoreAnalyzerRows(0, true)', 'ad sets');
 }
 
 function updateAnaRow(uid, field, val) {
@@ -9548,7 +9612,7 @@ function renderNoSpendTable() {
         <td class="p-3">${repTxt}</td>
         <td class="p-3 text-[11px] font-semibold">${esc(r.resultMsg || '')}</td>
       </tr>`;
-  }).join('');
+  }).join('') + renderWindowMoreRow(visAna.length, rows.length, 12, 'showMoreAnalyzerRows', '() => showMoreAnalyzerRows(0, true)', 'ad sets');
 }
 
 function toggleNoSpendUid(uid, on) {
@@ -13520,7 +13584,9 @@ function renderAslCampaignsTable() {
     body.innerHTML = `<tr><td colspan="7" class="p-8 text-center text-slate-400">${STATE.aslCampaigns.length ? 'No campaigns match these filters / multi-name search.' : 'Click <strong>Load Existing Campaigns</strong> to pick target campaigns.'}</td></tr>`;
     return;
   }
-  body.innerHTML = rows.map(c => `
+  const aslLimit = Math.max(50, Number(STATE.aslRenderLimit) || 150);
+  const visAsl = rows.slice(0, aslLimit);
+  body.innerHTML = visAsl.map(c => `
     <tr onclick="if(event.target.type!=='checkbox') toggleAslCampaignSelect('${esc(c.campaignId)}')" class="hover:bg-slate-50 cursor-pointer">
       <td class="p-2.5"><input type="checkbox" ${STATE.aslSelectedIds.has(c.campaignId) ? 'checked' : ''} onchange="toggleAslCampaignSelect('${esc(c.campaignId)}', this.checked)" /></td>
       <td class="p-2.5">
@@ -13538,7 +13604,7 @@ function renderAslCampaignsTable() {
       </td>
       <td class="p-2.5">${c.adsetCount}</td>
       <td class="p-2.5 text-[11px] font-semibold">${esc(c.resultMsg || '')}</td>
-    </tr>`).join('');
+    </tr>`).join('') + renderWindowMoreRow(visAsl.length, rows.length, 7, 'showMoreAslRows', '() => showMoreAslRows(0, true)', 'campaigns');
   renderAslMultiAcctConfig();
 }
 
