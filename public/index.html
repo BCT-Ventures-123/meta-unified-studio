@@ -1168,6 +1168,40 @@
             <input type="hidden" id="panelSortBy" value="state_series" />
 
             <div class="inline-flex items-center gap-1">
+              <span class="font-bold text-slate-500">Account:</span>
+              <select id="panelAcctFilter" onchange="renderPanelTable()" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 outline-none">
+                <option value="ALL">All Accounts</option>
+              </select>
+            </div>
+
+            <div class="inline-flex items-center gap-1">
+              <span class="font-bold text-slate-500">Product:</span>
+              <select id="panelProductFilter" onchange="renderPanelTable()" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 outline-none">
+                <option value="ALL">All</option>
+                <option value="AT">AT</option>
+                <option value="MT">MT</option>
+              </select>
+            </div>
+
+            <div class="inline-flex items-center gap-1">
+              <span class="font-bold text-slate-500">Budget:</span>
+              <select id="panelBudgetModeFilter" onchange="renderPanelTable()" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 outline-none">
+                <option value="ALL">All (ABO/CBO)</option>
+                <option value="ABO">ABO</option>
+                <option value="CBO">CBO</option>
+              </select>
+            </div>
+
+            <div class="inline-flex items-center gap-1">
+              <span class="font-bold text-slate-500">Goal:</span>
+              <select id="panelGoalFilter" onchange="renderPanelTable()" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 outline-none">
+                <option value="ALL">All Goals</option>
+                <option value="CPT">CPT / Bid Cap</option>
+                <option value="ROAS">ROAS</option>
+              </select>
+            </div>
+
+            <div class="inline-flex items-center gap-1">
               <span class="font-bold text-slate-500">State:</span>
               <select id="panelStateFilter" onchange="renderPanelTable()" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 outline-none">
                 <option value="ALL">All States</option>
@@ -1191,23 +1225,78 @@
               </select>
             </div>
 
+            <div class="inline-flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-lg px-2 py-0.5" title="Filter by Date Created (IST)">
+              <span class="font-bold text-slate-500">Created:</span>
+              <input id="panelCreatedFrom" type="date" onchange="renderPanelTable()" class="bg-white border border-slate-200 rounded px-1.5 py-0.5 text-[11px] font-semibold outline-none" title="Created From Date (IST)" />
+              <span class="text-slate-400">→</span>
+              <input id="panelCreatedTo" type="date" onchange="renderPanelTable()" class="bg-white border border-slate-200 rounded px-1.5 py-0.5 text-[11px] font-semibold outline-none" title="Created To Date (IST)" />
+            </div>
+
             <div class="inline-flex items-center gap-1">
-              <span class="font-bold text-slate-500">Filter:</span>
+              <span class="font-bold text-slate-500">Preset:</span>
               <select id="panelMetricPreset" onchange="onPanelMetricPresetChange()" class="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 outline-none">
                 <option value="all">All Spend &amp; CPT</option>
                 <option value="spend_lt_50">Spend &lt; ₹50</option>
                 <option value="cpt_gt_300">CPT &gt; ₹300</option>
                 <option value="cpt_gt_350">CPT &gt; ₹350</option>
-                <option value="high_spend_nosale">Spend &gt; ₹200 &amp; 0 Sales</option>
-                <option value="custom">Custom Threshold...</option>
+                <option value="high_spend_nosale">Spend &gt;= ₹200 &amp; 0 Sales</option>
+                <option value="custom">Custom Rule...</option>
               </select>
             </div>
 
             <div id="panelCustomThresholdWrap" class="inline-flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-lg px-2 py-0.5">
-              <span class="text-slate-500">Spend &lt; ₹</span>
-              <input id="panelFilterMaxSpend" type="number" min="0" placeholder="50" oninput="onPanelCustomThresholdInput()" class="w-14 bg-white border border-slate-200 rounded px-1.5 py-0.5 font-semibold outline-none" />
-              <span class="text-slate-500 ml-1">CPT &gt; ₹</span>
-              <input id="panelFilterMinCpt" type="number" min="0" placeholder="300" oninput="onPanelCustomThresholdInput()" class="w-14 bg-white border border-slate-200 rounded px-1.5 py-0.5 font-semibold outline-none" />
+              <span class="text-slate-500">Spend</span>
+              <select id="panelSpendOp" onchange="onPanelCustomThresholdInput()" class="bg-white border border-slate-200 rounded px-1 py-0.5 font-bold outline-none">
+                <option value="gte" selected>&gt;=</option>
+                <option value="lte">&lt;=</option>
+                <option value="lt">&lt;</option>
+                <option value="gt">&gt;</option>
+              </select>
+              <input id="panelFilterMaxSpend" type="number" min="0" placeholder="₹" oninput="onPanelCustomThresholdInput()" class="w-14 bg-white border border-slate-200 rounded px-1.5 py-0.5 font-semibold outline-none" />
+              <span class="text-slate-500 ml-1">CPT</span>
+              <select id="panelCptOp" onchange="onPanelCustomThresholdInput()" class="bg-white border border-slate-200 rounded px-1 py-0.5 font-bold outline-none">
+                <option value="gte" selected>&gt;=</option>
+                <option value="lte">&lt;=</option>
+                <option value="gt">&gt;</option>
+                <option value="lt">&lt;</option>
+              </select>
+              <input id="panelFilterMinCpt" type="number" min="0" placeholder="₹" oninput="onPanelCustomThresholdInput()" class="w-14 bg-white border border-slate-200 rounded px-1.5 py-0.5 font-semibold outline-none" />
+            </div>
+
+            <div class="inline-flex items-center gap-1 bg-indigo-50/60 border border-indigo-200 rounded-lg px-2 py-0.5" title="Filter any Panel metric using >=, <=, >, <, =">
+              <span class="font-bold text-indigo-800">Metric:</span>
+              <select id="panelRuleMetric" onchange="scheduleRenderPanelTable(true)" class="bg-white border border-indigo-200 rounded px-1.5 py-0.5 font-semibold text-slate-800 outline-none">
+                <option value="spendToday">Spend (₹)</option>
+                <option value="realSales">Real Sales</option>
+                <option value="cpt">Real CPT (₹)</option>
+                <option value="metaPurchases">Meta Sales</option>
+                <option value="panelCpt">Panel CPT (₹)</option>
+                <option value="curBudget">Budget (₹)</option>
+                <option value="curBid">Bid / ROAS</option>
+                <option value="roas">Meta ROAS</option>
+                <option value="realRoas">Real ROAS</option>
+                <option value="shopifyUnits">Shopify Orders</option>
+                <option value="shopifyCpt">Shopify CPT (₹)</option>
+                <option value="shopifyRoas">Shopify ROAS</option>
+                <option value="ctr">CTR %</option>
+                <option value="cpc">CPC (₹)</option>
+                <option value="cpm">CPM (₹)</option>
+                <option value="impressions">Impressions</option>
+                <option value="clicks">Clicks</option>
+                <option value="linkClicks">Link Clicks</option>
+                <option value="cvr">Real CVR %</option>
+                <option value="panelCvr">Panel CVR %</option>
+                <option value="adsetsCount">Ad Sets Count</option>
+              </select>
+              <select id="panelRuleOp" onchange="scheduleRenderPanelTable(true)" class="bg-white border border-indigo-200 rounded px-1 py-0.5 font-bold text-indigo-900 outline-none">
+                <option value="gte" selected>&gt;=</option>
+                <option value="lte">&lt;=</option>
+                <option value="gt">&gt;</option>
+                <option value="lt">&lt;</option>
+                <option value="eq">=</option>
+              </select>
+              <input id="panelRuleVal" type="number" step="any" placeholder="value" oninput="scheduleRenderPanelTable(true)" class="w-16 bg-white border border-indigo-200 rounded px-1.5 py-0.5 font-semibold outline-none" />
+              <button type="button" onclick="addPanelMetricRule()" class="px-2 py-0.5 rounded bg-indigo-600 text-white font-bold hover:bg-indigo-700" title="Lock this rule and add another">+ Rule</button>
             </div>
 
             <div class="inline-flex items-center gap-1 flex-wrap">
@@ -1217,6 +1306,7 @@
               <button onclick="applyPanelFilterPill('cpt_gt_350')" class="px-2 py-1 rounded-lg bg-rose-50 text-rose-700 font-semibold hover:bg-rose-100">CPT &gt; ₹350</button>
               <button onclick="applyPanelFilterPill('reset')" class="px-2 py-1 rounded-lg bg-slate-100 text-slate-600 font-semibold hover:bg-slate-200">Clear Filters</button>
             </div>
+            <div id="panelActiveRulesBar" class="hidden w-full flex flex-wrap items-center gap-1.5 pt-1"></div>
 
             <div class="inline-flex items-center gap-1.5 ml-auto flex-wrap">
               <button type="button" id="btnPanelCollapseAll" onclick="collapseAllPanelTree()" class="hidden px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 font-semibold hover:bg-slate-200" title="Collapse all expanded campaigns &amp; ad sets">▴ Collapse All</button>
@@ -4005,7 +4095,7 @@
         </div>
       </div>
       <div id="sheetLaunchAdsetPatternBanner" class="hidden rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] text-amber-950">
-        <strong>➕ Existing Campaign Ad Set Mode:</strong> Required: <code>Account</code>, <code>Campaign ID</code> (or <code>Campaign Name</code>), <code>Budget</code>, <code>Bid Strategy</code>, <code>Bid / ROAS</code>, <code>Root</code>, <code>Language</code>, <code>Ad #</code> / <code>Ads</code>. Optional: <code>IG</code>, <code>State</code>, <code>Attribution</code>, <code>Placements</code> — <strong>if left blank, copies IG/Geo/Placements/Attribution from live (ACTIVE) ad sets first, or PAUSED ad sets if none are live</strong> (always uses Sheet Budget &amp; Bid).
+        <strong>➕ Existing Campaign Ad Set Mode:</strong> Required in Sheet (blank = error): <code>Account</code>, <code>Campaign ID</code> (or <code>Campaign Name</code>), <code>Budget</code>, <code>Bid Strategy</code>, <code>Bid / ROAS</code>, <code>Product</code>, <code>Root</code>, <code>Language</code>, <code>IG</code>, <code>Attribution</code>, <code>Ad #</code> / <code>Ads</code>. <strong>State / Location column is removed — ONLY State &amp; Location are inherited from the existing campaign's ad sets</strong> (everything else must be written in the Sheet).
       </div>
 
       <div class="flex flex-wrap items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50/50 p-2">
@@ -4432,7 +4522,7 @@
 
       <div class="rounded-xl bg-slate-50 border border-slate-200 p-2.5 text-[11px] space-y-1">
         <div class="font-bold text-slate-700">Supports Standard Sheet OR Multi-Tab Action Workbooks (<code>Pause</code>, <code>Turn On</code>, <code>Budget Up</code>, <code>Bid Change</code>, <code>Campaign PAUSE</code>, <code>Ad Set Budget UP</code>...)</div>
-        <div class="text-slate-500">Standard Pattern: <code class="font-mono text-indigo-700">Account | Target ID | Action | Budget | Bid / ROAS | Rename | IG | Include Location | Exclude Location | Age | Gender</code> · Account can be <code>MA1</code> or Meta name like <code>Jadoo Diet</code> / <code>Dr Bimal's</code>.</div>
+        <div class="text-slate-500">Standard Pattern: <code class="font-mono text-indigo-700">Account | Target ID | Action | Budget | Bid / ROAS | Rename | IG | Include Location | Exclude Location | Age | Gender</code> (or separate <code class="font-mono text-indigo-700">Campaign ID | AdSet ID</code> — if Campaign ID is empty, checks AdSet ID and fetches its Campaign ID automatically; whichever ID is written is checked). Account can be <code>MA1</code> or Meta name like <code>Jadoo Diet</code> / <code>Dr Bimal's</code>.</div>
       </div>
 
       <div class="flex flex-wrap items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/50 p-2.5">

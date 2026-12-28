@@ -5470,16 +5470,23 @@ function onPanelMetricPresetChange() {
   const p = document.getElementById('panelMetricPreset')?.value || 'all';
   const maxEl = document.getElementById('panelFilterMaxSpend');
   const minEl = document.getElementById('panelFilterMinCpt');
+  const spendOpEl = document.getElementById('panelSpendOp');
+  const cptOpEl = document.getElementById('panelCptOp');
   if (p === 'spend_lt_50') {
+    if (spendOpEl) spendOpEl.value = 'lt';
     if (maxEl) maxEl.value = '50';
     if (minEl) minEl.value = '';
   } else if (p === 'cpt_gt_300') {
+    if (cptOpEl) cptOpEl.value = 'gt';
     if (maxEl) maxEl.value = '';
     if (minEl) minEl.value = '300';
   } else if (p === 'cpt_gt_350') {
+    if (cptOpEl) cptOpEl.value = 'gt';
     if (maxEl) maxEl.value = '';
     if (minEl) minEl.value = '350';
   } else if (p === 'all' || p === 'high_spend_nosale') {
+    if (spendOpEl) spendOpEl.value = 'gte';
+    if (cptOpEl) cptOpEl.value = 'gte';
     if (maxEl) maxEl.value = '';
     if (minEl) minEl.value = '';
   }
@@ -5543,27 +5550,48 @@ function applyPanelFilterPill(kind) {
   const pEl = document.getElementById('panelMetricPreset');
   const maxEl = document.getElementById('panelFilterMaxSpend');
   const minEl = document.getElementById('panelFilterMinCpt');
+  const spendOpEl = document.getElementById('panelSpendOp');
+  const cptOpEl = document.getElementById('panelCptOp');
   if (kind === 'active') {
     if (stEl) stEl.value = (stEl.value === 'ACTIVE') ? 'ALL' : 'ACTIVE';
   } else if (kind === 'spend_lt_50') {
     if (pEl) pEl.value = 'spend_lt_50';
+    if (spendOpEl) spendOpEl.value = 'lt';
     if (maxEl) maxEl.value = '50';
     if (minEl) minEl.value = '';
   } else if (kind === 'cpt_gt_300') {
     if (pEl) pEl.value = 'cpt_gt_300';
+    if (cptOpEl) cptOpEl.value = 'gt';
     if (maxEl) maxEl.value = '';
     if (minEl) minEl.value = '300';
   } else if (kind === 'cpt_gt_350') {
     if (pEl) pEl.value = 'cpt_gt_350';
+    if (cptOpEl) cptOpEl.value = 'gt';
     if (maxEl) maxEl.value = '';
     if (minEl) minEl.value = '350';
   } else if (kind === 'reset') {
     if (stEl) stEl.value = 'ALL';
     if (pEl) pEl.value = 'all';
+    if (spendOpEl) spendOpEl.value = 'gte';
+    if (cptOpEl) cptOpEl.value = 'gte';
     if (maxEl) maxEl.value = '';
     if (minEl) minEl.value = '';
+    ['panelAcctFilter', 'panelProductFilter', 'panelBudgetModeFilter', 'panelGoalFilter'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.value = 'ALL';
+    });
+    const cfEl = document.getElementById('panelCreatedFrom');
+    const ctEl = document.getElementById('panelCreatedTo');
+    if (cfEl) cfEl.value = '';
+    if (ctEl) ctEl.value = '';
+    const rvEl = document.getElementById('panelRuleVal');
+    if (rvEl) rvEl.value = '';
+    STATE.panelMetricRules = [];
+    renderPanelActiveRulesBar();
     const sEl = document.getElementById('panelSearch');
     if (sEl) sEl.value = '';
+    const exEl = document.getElementById('panelSearchExclude');
+    if (exEl) exEl.value = '';
   }
   renderPanelTable();
 }
@@ -5776,6 +5804,7 @@ async function loadPanelData(mergeExisting = false) {
       const skippedTxt = rl.length ? ` · Skipped (API Limit): ${rl.map(x => x.account).join(', ')}` : '';
       const errTxt = res.errors && res.errors.length ? ` · Errors: ${res.errors.join(', ')}` : '';
       document.getElementById('panelMetaSummary').textContent = `Loaded ${STATE.panelRows.length} ${label.toLowerCase()}${skippedTxt}${errTxt}`;
+      populatePanelAccountFilter();
       populatePanelStateFilter();
       populatePanelCampFilter();
       renderPanelTable();
@@ -5875,6 +5904,105 @@ function uiResolveState(rawName) {
   return 'Unmapped';
 }
 
+function populatePanelAccountFilter() {
+  const sel = document.getElementById('panelAcctFilter');
+  if (!sel) return;
+  const prev = sel.value || 'ALL';
+  const counts = {};
+  (STATE.panelRows || []).forEach(r => {
+    const a = String(r.account || '').toUpperCase();
+    if (a) counts[a] = (counts[a] || 0) + 1;
+  });
+  const accts = Object.keys(counts).sort();
+  sel.innerHTML = `<option value="ALL">All Accounts (${(STATE.panelRows || []).length})</option>` + accts.map(a => `<option value="${esc(a)}">${esc(a)} (${counts[a]})</option>`).join('');
+  sel.value = accts.includes(prev) ? prev : 'ALL';
+}
+
+function metaCreatedIstYmd(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+}
+
+function panelRowProduct(r) {
+  const text = `${r.campaignName || ''} ${r.adsetName || ''} ${r.name || ''}`.trim();
+  if (/^MT\b|\bMT\b/i.test(text)) return 'MT';
+  return 'AT';
+}
+
+function getPanelMetricValue(r, key) {
+  if (!r) return null;
+  if (key === 'curBudget') {
+    return (r._panelLevel === 'campaigns' && !r.isCbo)
+      ? Number((r.aboAll && r.aboAll.totalRs) || 0)
+      : Number(r.curBudgetRs || 0);
+  }
+  if (key === 'curBid') {
+    if (r.isRoas) return Number(r._panelLevel === 'campaigns' ? (r.curAdSetRoas || 0) : (r.curRoas || 0));
+    return Number(r._panelLevel === 'campaigns' ? (r.curAdSetBidRs || 0) : (r.curBidRs || 0));
+  }
+  if (key === 'cpt' || key === 'panelCpt' || key === 'shopifyCpt') {
+    const v = r[key];
+    return (v != null && Number.isFinite(Number(v))) ? Number(v) : null;
+  }
+  if (key === 'roas') return Number(r.panelRoas != null ? r.panelRoas : (r.roas || 0));
+  const raw = r[key];
+  if (raw == null || raw === '') return 0;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function evalPanelMetricOp(val, op, target) {
+  if (val == null || !Number.isFinite(val) || !Number.isFinite(target)) return false;
+  if (op === 'gte') return val >= target;
+  if (op === 'lte') return val <= target;
+  if (op === 'gt') return val > target;
+  if (op === 'lt') return val < target;
+  if (op === 'eq') return val === target;
+  return true;
+}
+
+const PANEL_RULE_LABELS = {
+  spendToday: 'Spend', realSales: 'Real Sales', cpt: 'Real CPT', metaPurchases: 'Meta Sales',
+  panelCpt: 'Panel CPT', curBudget: 'Budget', curBid: 'Bid/ROAS', roas: 'Meta ROAS',
+  realRoas: 'Real ROAS', shopifyUnits: 'Shopify Orders', shopifyCpt: 'Shopify CPT',
+  shopifyRoas: 'Shopify ROAS', ctr: 'CTR%', cpc: 'CPC', cpm: 'CPM',
+  impressions: 'Impr', clicks: 'Clicks', linkClicks: 'Link Clicks',
+  cvr: 'Real CVR%', panelCvr: 'Panel CVR%', adsetsCount: 'Ad Sets'
+};
+const PANEL_OP_SYMBOL = { gte: '>=', lte: '<=', gt: '>', lt: '<', eq: '=' };
+
+function renderPanelActiveRulesBar() {
+  const bar = document.getElementById('panelActiveRulesBar');
+  if (!bar) return;
+  const rules = STATE.panelMetricRules || [];
+  bar.classList.toggle('hidden', !rules.length);
+  if (!rules.length) { bar.innerHTML = ''; return; }
+  bar.innerHTML = `<span class="text-[10px] font-bold text-indigo-800">Active Rules:</span>` + rules.map((rl, idx) =>
+    `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-900 text-[10px] font-bold">${esc(PANEL_RULE_LABELS[rl.metric] || rl.metric)} ${esc(PANEL_OP_SYMBOL[rl.op] || rl.op)} ${esc(rl.val)} <button type="button" onclick="removePanelMetricRule(${idx})" class="hover:text-rose-700 font-bold">×</button></span>`
+  ).join('');
+}
+
+function addPanelMetricRule() {
+  const metric = document.getElementById('panelRuleMetric')?.value || 'spendToday';
+  const op = document.getElementById('panelRuleOp')?.value || 'gte';
+  const raw = document.getElementById('panelRuleVal')?.value;
+  const val = parseFloat(raw);
+  if (raw === '' || raw == null || !Number.isFinite(val)) return showToast('Enter a number first for the metric filter.', 'warn');
+  STATE.panelMetricRules = STATE.panelMetricRules || [];
+  STATE.panelMetricRules.push({ metric, op, val });
+  document.getElementById('panelRuleVal').value = '';
+  renderPanelActiveRulesBar();
+  renderPanelTable();
+}
+
+function removePanelMetricRule(idx) {
+  STATE.panelMetricRules = (STATE.panelMetricRules || []).filter((_, i) => i !== idx);
+  renderPanelActiveRulesBar();
+  renderPanelTable();
+}
+
 function populatePanelStateFilter() {
   const sel = document.getElementById('panelStateFilter');
   if (!sel) return;
@@ -5893,10 +6021,28 @@ function getFilteredPanelRows() {
   const mode = STATE.panelMode;
   let baseRows = (STATE.panelRows || []).slice();
 
-  // 1b. Multi-State & Multi-Campaign filters
+  // 1b. Account, Product, Budget Mode, Goal, State, Campaign & Created Date filters
+  const acctFlt = String(document.getElementById('panelAcctFilter')?.value || 'ALL').toUpperCase();
+  const prodFlt = String(document.getElementById('panelProductFilter')?.value || 'ALL').toUpperCase();
+  const bgtModeFlt = String(document.getElementById('panelBudgetModeFilter')?.value || 'ALL').toUpperCase();
+  const goalFlt = String(document.getElementById('panelGoalFilter')?.value || 'ALL').toUpperCase();
+  const createdFrom = String(document.getElementById('panelCreatedFrom')?.value || '').trim();
+  const createdTo = String(document.getElementById('panelCreatedTo')?.value || '').trim();
+
   baseRows = baseRows.filter(r => {
     const st = r.state || uiResolveState(r.campaignName || r.name || '');
     r.state = st;
+    if (acctFlt !== 'ALL' && String(r.account || '').toUpperCase() !== acctFlt) return false;
+    if (prodFlt !== 'ALL' && panelRowProduct(r) !== prodFlt) return false;
+    if (bgtModeFlt !== 'ALL' && String(r.budgetMode || (r.isCbo ? 'CBO' : 'ABO')).toUpperCase() !== bgtModeFlt) return false;
+    if (goalFlt === 'ROAS' && !r.isRoas) return false;
+    if (goalFlt === 'CPT' && r.isRoas) return false;
+    if (createdFrom || createdTo) {
+      const ymd = metaCreatedIstYmd(r.createdTime);
+      if (!ymd) return false;
+      if (createdFrom && ymd < createdFrom) return false;
+      if (createdTo && ymd > createdTo) return false;
+    }
     if (window.StateMulti && !StateMulti.has('panelStateFilter', st)) return false;
     const cid = mode === 'campaigns' ? String(r.id || '') : String(r.campaignId || '');
     if (window.CampMulti && cid && !CampMulti.has('panelCampFilter', cid)) return false;
@@ -5931,21 +6077,37 @@ function getFilteredPanelRows() {
     baseRows = baseRows.filter(r => /ISSUE|DISAPPROVED|ERROR|PAUSED/i.test(String(r.deliveryStatus || r.status || '')));
   }
 
-  // 3. Metric threshold filters (Spend < 50, CPT > 300, CPT > 350, custom)
+  // 3. Metric threshold filters (Spend, CPT & Universal Metric Rule Builder with >=, <=, >, <, =)
   const metricPreset = document.getElementById('panelMetricPreset')?.value || 'all';
   const maxSpendRaw = document.getElementById('panelFilterMaxSpend')?.value;
   const minCptRaw = document.getElementById('panelFilterMinCpt')?.value;
+  const spendOp = document.getElementById('panelSpendOp')?.value || 'gte';
+  const cptOp = document.getElementById('panelCptOp')?.value || 'gte';
   if (metricPreset === 'high_spend_nosale') {
-    baseRows = baseRows.filter(r => Number(r.spendToday || 0) > 200 && Number(r.realSales || 0) === 0);
+    baseRows = baseRows.filter(r => Number(r.spendToday || 0) >= 200 && Number(r.realSales || 0) === 0);
   } else {
-    const maxSpend = maxSpendRaw !== '' && maxSpendRaw != null ? parseFloat(maxSpendRaw) : (metricPreset === 'spend_lt_50' ? 50 : NaN);
-    const minCpt = minCptRaw !== '' && minCptRaw != null ? parseFloat(minCptRaw) : (metricPreset === 'cpt_gt_300' ? 300 : (metricPreset === 'cpt_gt_350' ? 350 : NaN));
-    if (Number.isFinite(maxSpend)) {
-      baseRows = baseRows.filter(r => Number(r.spendToday || 0) < maxSpend);
+    const spendVal = maxSpendRaw !== '' && maxSpendRaw != null ? parseFloat(maxSpendRaw) : (metricPreset === 'spend_lt_50' ? 50 : NaN);
+    const spendUseOp = (maxSpendRaw !== '' && maxSpendRaw != null) ? spendOp : 'lt';
+    const cptVal = minCptRaw !== '' && minCptRaw != null ? parseFloat(minCptRaw) : (metricPreset === 'cpt_gt_300' ? 300 : (metricPreset === 'cpt_gt_350' ? 350 : NaN));
+    const cptUseOp = (minCptRaw !== '' && minCptRaw != null) ? cptOp : 'gt';
+    if (Number.isFinite(spendVal)) {
+      baseRows = baseRows.filter(r => evalPanelMetricOp(Number(r.spendToday || 0), spendUseOp, spendVal));
     }
-    if (Number.isFinite(minCpt)) {
-      baseRows = baseRows.filter(r => r.cpt != null && Number(r.cpt) > minCpt);
+    if (Number.isFinite(cptVal)) {
+      baseRows = baseRows.filter(r => evalPanelMetricOp(r.cpt != null ? Number(r.cpt) : null, cptUseOp, cptVal));
     }
+  }
+  const activeRules = [...(STATE.panelMetricRules || [])];
+  const liveRuleVal = document.getElementById('panelRuleVal')?.value;
+  if (liveRuleVal !== '' && liveRuleVal != null && Number.isFinite(parseFloat(liveRuleVal))) {
+    activeRules.push({
+      metric: document.getElementById('panelRuleMetric')?.value || 'spendToday',
+      op: document.getElementById('panelRuleOp')?.value || 'gte',
+      val: parseFloat(liveRuleVal)
+    });
+  }
+  if (activeRules.length) {
+    baseRows = baseRows.filter(r => activeRules.every(rl => evalPanelMetricOp(getPanelMetricValue(r, rl.metric), rl.op, rl.val)));
   }
 
   // 4. Text & ID Search filter (Include + Separate Exclude)
@@ -7810,10 +7972,11 @@ function renderPanelSheetCrossCheckTable() {
           ${metaAcc && metaAcc !== r.account ? `<div class="text-[10px] text-slate-500">${esc(metaAcc)}</div>` : ''}
           ${sheetAccNote ? `<div class="text-[9px] text-indigo-600 font-semibold">${esc(sheetAccNote)}</div>` : ''}
         </td>
-        <td class="p-2"><span class="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 font-bold uppercase text-[10px]">${esc(r.level)}</span></td>
-        <td class="p-2 max-w-[240px]">
+        <td class="p-2"><span class="px-1.5 py-0.5 rounded font-bold uppercase text-[10px] ${r.level === 'campaigns' ? 'bg-purple-100 text-purple-800' : (r.level === 'adsets' ? 'bg-indigo-50 text-indigo-700' : 'bg-sky-100 text-sky-800')}">${esc(r.level === 'campaigns' ? 'CAMPAIGN' : (r.level === 'adsets' ? 'ADSET' : 'AD'))}</span></td>
+        <td class="p-2 max-w-[260px]">
           <div class="font-semibold text-slate-900 truncate" title="${esc(r.entityName)} (${esc(r.targetId)})">${esc(r.entityName)}</div>
           <div class="text-[10px] font-mono text-slate-400">${esc(r.targetId)} · ${esc(r.curStatus)}${r.curBudgetRs ? ` · ₹${r.curBudgetRs}` : ''}${r.curBidRs ? ` · Bid ₹${r.curBidRs}` : ''}${r.matchSource === 'name' ? ' <span class="text-indigo-600 font-sans font-bold">[Matched by Name]</span>' : ''}</div>
+          ${(r.level !== 'campaigns' && (r.campaignId || r.campaignName)) ? `<div class="text-[10px] text-indigo-700 truncate" title="${esc(r.campaignName || '')} (${esc(r.campaignId || '')})">Camp: ${esc(r.campaignName || '')}${r.campaignId ? ` <span class="font-mono">(${esc(r.campaignId)})</span>` : ''}</div>` : ''}
         </td>
         <td class="p-2 ${actCls}">${esc(r.actionsSummary)}</td>
       </tr>`;
@@ -17463,13 +17626,13 @@ function openSheetLaunchModal(mode = 'campaign') {
     btnLaunch?.classList.add('hidden');
   } else if (nextMode === 'adset') {
     if (titleEl) titleEl.textContent = '➕ Launch New Ad Sets into Existing Campaigns (Excel / Google Sheet)';
-    if (subEl) subEl.innerHTML = 'Upload your <strong>Existing-Campaign Ad Set Excel</strong> or Google Sheet. Use <code>Product</code> (<code>AT</code>, <code>MT</code>, or <code>BOTH</code> for 50/50 split). Matches <code>Campaign ID</code> first (or Campaign Name), inherits IG/Geo/Placements/Attribution from live (ACTIVE) ad sets or PAUSED ad sets when blank, and uses Sheet <strong>Budget &amp; Bid</strong>.';
+    if (subEl) subEl.innerHTML = 'Upload your <strong>Existing-Campaign Ad Set Excel</strong> or Google Sheet. Use <code>Product</code> (<code>AT</code>, <code>MT</code>, or <code>BOTH</code>). Matches <code>Campaign ID</code> (or Campaign Name), inherits <strong>ONLY State / Location</strong> from existing campaign ad sets, and uses all other settings directly from your Sheet.';
     if (adsetBanner) {
-      adsetBanner.innerHTML = '<strong>➕ Existing Campaign Ad Set Mode:</strong> Required: <code>Account</code>, <code>Campaign ID</code> (or <code>Campaign Name</code>), <code>Budget</code>, <code>Bid Strategy</code>, <code>Bid / ROAS</code>, <code>Product</code> (<code>AT</code> / <code>MT</code> / <code>BOTH</code>), <code>Root</code>, <code>Language</code>, <code>Ad #</code> / <code>Ads</code>. Optional: <code>IG</code>, <code>State</code>, <code>Attribution</code>, <code>Placements</code> — <strong>if left blank, copies IG/Geo/Placements/Attribution from live (ACTIVE) ad sets first, or PAUSED ad sets if none are live</strong> (always uses Sheet Budget &amp; Bid).';
+      adsetBanner.innerHTML = '<strong>➕ Existing Campaign Ad Set Mode:</strong> Required in Sheet (blank = error): <code>Account</code>, <code>Campaign ID</code> (or <code>Campaign Name</code>), <code>Budget</code>, <code>Bid Strategy</code>, <code>Bid / ROAS</code>, <code>Product</code>, <code>Root</code>, <code>Language</code>, <code>IG</code>, <code>Attribution</code>, <code>Ad #</code> / <code>Ads</code>. <strong>Location / State column removed — ONLY State &amp; Location are inherited from existing campaign ad sets</strong>.';
       adsetBanner.classList.remove('hidden');
     }
     if (copyBtn) copyBtn.textContent = '📋 Copy Ad Set Sheet Format';
-    if (pastedEl) pastedEl.placeholder = 'Account\tCampaign ID\tCampaign Name\tBudget\tBid Strategy\tBid / ROAS\tProduct\tRoot\tLanguage\tAd #\tAds\tStart #\tStatus\tIG\tState\tAttribution\tPartnership\nMA1\t120252333182270015\tAT Uttar Pradesh state Camp  IG 18 CPT ABO\t2282\tCost Cap\t70\tAT\tLT5\tHindi\t23,21,14,13,22,24,31,32\t8\t1\tACTIVE\t\t\t\tAuto';
+    if (pastedEl) pastedEl.placeholder = 'Account\tCampaign ID\tCampaign Name\tBudget\tBid Strategy\tBid / ROAS\tProduct\tRoot\tLanguage\tAd #\tAds\tStart #\tStatus\tIG\tAttribution\tPartnership\nMA1\t120252333182270015\tAT Uttar Pradesh state Camp  IG 18 CPT ABO\t2282\tCost Cap\t70\tAT\tLT5\tHindi\t23,21,14,13,22,24,31,32\t8\t1\tACTIVE\tIG 18\t7-1-1\tAuto';
     btnAds?.classList.add('hidden');
     btnAdset?.classList.remove('hidden');
     btnSync?.classList.add('hidden');
@@ -17505,13 +17668,13 @@ function copySheetLaunchTemplate() {
     return;
   }
   if (STATE.sheetLaunchMode === 'adset') {
-    const header = ['Account', 'Campaign ID', 'Campaign Name', 'Budget', 'Bid Strategy', 'Bid / ROAS', 'Product', 'Root', 'Language', 'Ad #', 'Ads', 'Start #', 'Status', 'IG', 'State', 'Attribution', 'Partnership'].join('\t');
-    const row1 = ['MA1', '120252333182270015', 'AT Uttar Pradesh state Camp  IG 18 CPT ABO', '2282', 'Cost Cap', '70', 'AT', 'LT5', 'Hindi', '23,21,14,13,22,24,31,32', '8', '1', 'ACTIVE', '', '', '', 'Auto'].join('\t');
-    const row2 = ['MA1', '120252333182270015', 'MT Uttar Pradesh state Camp  IG 18 CPT ABO', '2282', 'Cost Cap', '70', 'MT', 'SWAP', 'Hindi', '139,126,136,129,153,150', '6', '1', 'ACTIVE', 'IG 18', 'Uttar Pradesh', '7-1-1', 'Auto'].join('\t');
+    const header = ['Account', 'Campaign ID', 'Campaign Name', 'Budget', 'Bid Strategy', 'Bid / ROAS', 'Product', 'Root', 'Language', 'Ad #', 'Ads', 'Start #', 'Status', 'IG', 'Attribution', 'Partnership'].join('\t');
+    const row1 = ['MA1', '120252333182270015', 'AT Uttar Pradesh state Camp  IG 18 CPT ABO', '2282', 'Cost Cap', '70', 'AT', 'LT5', 'Hindi', '23,21,14,13,22,24,31,32', '8', '1', 'ACTIVE', 'IG 18', '7-1-1', 'Auto'].join('\t');
+    const row2 = ['MA1', '120252333182270015', 'MT Uttar Pradesh state Camp  IG 18 CPT ABO', '2282', 'Cost Cap', '70', 'MT', 'SWAP', 'Hindi', '139,126,136,129,153,150', '6', '1', 'ACTIVE', 'IG 18', '7-1-1', 'Auto'].join('\t');
     const tpl = `${header}\n${row1}\n${row2}`;
     navigator.clipboard?.writeText(tpl).then(
-      () => showToast('Copied Existing-Campaign Ad Set Sheet Format (with Product: AT / MT / BOTH)! Leave IG / State / Attribution blank to copy from live/paused ad sets.', 'success'),
-      () => showToast('Columns: Account, Campaign ID, Campaign Name, Budget, Bid Strategy, Bid / ROAS, Product, Root, Language, Ad #, Ads, Start #, Status, IG, State, Attribution, Partnership', 'info')
+      () => showToast('Copied Ad Set Sheet Format (State/Location removed — inherited from campaign; all other fields required in Sheet)!', 'success'),
+      () => showToast('Columns: Account, Campaign ID, Campaign Name, Budget, Bid Strategy, Bid / ROAS, Product, Root, Language, Ad #, Ads, Start #, Status, IG, Attribution, Partnership', 'info')
     );
     return;
   }
@@ -17676,8 +17839,8 @@ function renderSheetLaunchPreview() {
     }).join(' · ');
     const isAdsetMode = STATE.sheetLaunchMode === 'adset';
     const isAdsMode = STATE.sheetLaunchMode === 'ads';
-    const stateTxt = isAdsMode ? 'Existing Ad Set' : ((isAdsetMode && c.stateBlank) ? 'Auto (Live/Paused Camp)' : locNameLabel(c.state));
-    const igTxt = isAdsMode ? (c.adsetId ? `AdSet ID: ${c.adsetId}` : 'Match by Name / Root+Lang') : ((isAdsetMode && c.igBlank) ? 'Auto (Live/Paused IG)' : c.ig);
+    const stateTxt = isAdsMode ? 'Existing Ad Set' : (isAdsetMode ? 'Inherit (Existing Camp Location)' : locNameLabel(c.state));
+    const igTxt = isAdsMode ? (c.adsetId ? `AdSet ID: ${c.adsetId}` : 'Match by Name / Root+Lang') : c.ig;
     return `
     <tr class="hover:bg-slate-50/70">
       <td class="p-2.5"><input type="checkbox" ${c.selected ? 'checked' : ''} onchange="toggleSheetLaunchRow(${idx}, this.checked)" /></td>
