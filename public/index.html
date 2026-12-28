@@ -1653,6 +1653,19 @@
 
           <div id="pusherApplyStatusBanner" class="hidden rounded-2xl border p-4 text-xs shadow-sm space-y-2"></div>
 
+          <div class="bg-white rounded-xl border border-slate-200 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="font-bold text-slate-800">Short Ad Sets</span>
+              <span id="pusherSummaryPill" class="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 font-semibold">Not scanned yet</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <input id="pusherSearch" type="text" oninput="renderPusherTable()" placeholder="Include Account, State, AdSet, Root..." class="w-52 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs outline-none focus:border-indigo-500" />
+              <input id="pusherExclude" type="text" oninput="renderPusherTable()" placeholder="Exclude (comma)..." title="Hide ad sets matching any of these comma-separated terms" class="w-40 rounded-lg border border-rose-200 bg-rose-50/40 px-2.5 py-1 text-xs outline-none focus:border-rose-500" />
+              <button type="button" onclick="togglePusherSelectAll(true)" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Select All Visible</button>
+              <button type="button" onclick="togglePusherSelectAll(false)" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Clear</button>
+            </div>
+          </div>
+
             <div id="panelDupStatusBanner" class="hidden"></div>
           <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-x-auto thin-scroll">
             <table class="w-full text-left text-xs">
@@ -3988,7 +4001,8 @@
       </div>
       <div class="flex flex-wrap sm:flex-nowrap items-center gap-2">
         <select id="topDeployTgtAcctFilter" onchange="renderTopDeployTargetOptions()" title="Push only into these accounts" class="shrink-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold"></select>
-        <input id="topDeploySearch" type="text" oninput="renderTopDeployTargetOptions()" placeholder="Paste Ad Set IDs or search targets (e.g. 12025..., APTS, MH)..." class="flex-1 min-w-[180px] rounded-lg border border-slate-300 px-2.5 py-1.5" />
+        <input id="topDeploySearch" type="text" oninput="renderTopDeployTargetOptions()" placeholder="Paste Ad Set IDs or search targets (e.g. 12025..., APTS, MH)..." class="flex-1 min-w-[160px] rounded-lg border border-slate-300 px-2.5 py-1.5" />
+        <input id="topDeployExclude" type="text" oninput="renderTopDeployTargetOptions()" placeholder="Exclude (comma)..." title="Hide targets matching any of these comma-separated terms" class="w-36 sm:w-44 rounded-lg border border-rose-200 bg-rose-50/40 px-2.5 py-1.5 outline-none focus:border-rose-500" />
         <button type="button" onclick="toggleTopDeployAllVisible()" class="shrink-0 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Select All</button>
         <button type="button" onclick="clearTopDeploySelection()" class="shrink-0 px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 font-semibold">Clear</button>
       </div>
@@ -4263,7 +4277,8 @@
         <div class="flex flex-wrap sm:flex-nowrap items-center gap-2">
           <select id="topAdSetsTgtAcctFilter" onchange="renderTopAdSetsDeployCampaigns()" class="shrink-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold"></select>
           <select id="topAdSetsTgtStateFilter" onchange="renderTopAdSetsDeployCampaigns()" class="shrink-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold"><option value="ALL">All States</option></select>
-          <input id="topAdSetsTgtSearch" type="text" oninput="renderTopAdSetsDeployCampaigns()" placeholder="Filter by State, Name, Account..." class="flex-1 min-w-[160px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5" />
+          <input id="topAdSetsTgtSearch" type="text" oninput="renderTopAdSetsDeployCampaigns()" placeholder="Filter by State, Name, Account..." class="flex-1 min-w-[140px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5" />
+          <input id="topAdSetsTgtExclude" type="text" oninput="renderTopAdSetsDeployCampaigns()" placeholder="Exclude (comma)..." title="Hide target campaigns matching any of these comma-separated terms" class="w-36 sm:w-44 rounded-lg border border-rose-200 bg-rose-50/40 px-2.5 py-1.5 outline-none focus:border-rose-500" />
           <button type="button" onclick="toggleTopAdSetsDeployAllVisible()" class="shrink-0 px-3 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 font-semibold">Select All</button>
           <button type="button" onclick="clearTopAdSetsDeploySelection()" class="shrink-0 px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 font-semibold">Clear</button>
         </div>

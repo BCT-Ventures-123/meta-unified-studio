@@ -9677,19 +9677,48 @@ async function runPusherScan(mergeExisting = false) {
   });
 }
 
+function getFilteredPusherRows() {
+  const q = String(document.getElementById('pusherSearch')?.value || '').trim();
+  const exc = String(document.getElementById('pusherExclude')?.value || '').trim();
+  return (STATE.pusherRows || []).filter(r => {
+    const hay = [r.account, r.state, r.adsetName, r.adsetId, r.campaignName, r.product, formatProdLabel(r.product), r.offer, r.lang, r.reason];
+    if (exc && matchesMultiSearch(exc, hay)) return false;
+    if (q && !matchesMultiSearch(q, hay)) return false;
+    return true;
+  });
+}
+
 function togglePusherSelectAll(checked) {
-  STATE.pusherRows.forEach(r => { if (r.canPush) r.selected = checked; });
+  getFilteredPusherRows().forEach(r => { if (r.canPush) r.selected = checked; });
   renderPusherTable();
 }
 
 function renderPusherTable() {
   if (typeof renderAllDriveOrderPills === 'function') renderAllDriveOrderPills();
   const body = document.getElementById('pusherTableBody');
+  const pill = document.getElementById('pusherSummaryPill');
+  const chkAll = document.getElementById('pusherSelectAll');
   if (!STATE.pusherRows.length) {
+    if (pill) pill.textContent = '0 short ad sets';
+    if (chkAll) chkAll.checked = false;
     body.innerHTML = '<tr><td colspan="7" class="p-8 text-center text-slate-400">All active ad sets already have enough live ads!</td></tr>';
     return;
   }
-  body.innerHTML = STATE.pusherRows.map(r => {
+  const rows = getFilteredPusherRows();
+  const readyVisible = rows.filter(r => r.canPush);
+  const selectedReady = readyVisible.filter(r => r.selected);
+  const hiddenCnt = STATE.pusherRows.length - rows.length;
+  if (pill) {
+    pill.textContent = `${rows.length} shown (${readyVisible.length} ready, ${selectedReady.length} selected)${hiddenCnt ? ` · ${hiddenCnt} excluded/hidden` : ''}`;
+  }
+  if (chkAll) {
+    chkAll.checked = readyVisible.length > 0 && selectedReady.length === readyVisible.length;
+  }
+  if (!rows.length) {
+    body.innerHTML = '<tr><td colspan="7" class="p-8 text-center text-slate-400">No ad sets match the current Include / Exclude filter.</td></tr>';
+    return;
+  }
+  body.innerHTML = rows.map(r => {
     const acctObj = STATE.accountMap[r.account] || {};
     const dir = (r.driveOrder || acctObj.driveOrder || 'asc') === 'desc' ? 'desc' : 'asc';
     const dirBadge = dir === 'desc'
@@ -9724,10 +9753,18 @@ function renderPusherTable() {
 function updatePusherSelect(uid, checked) {
   const r = STATE.pusherRows.find(x => x.uid === uid);
   if (r) r.selected = checked;
+  const rows = getFilteredPusherRows();
+  const readyVisible = rows.filter(x => x.canPush);
+  const selectedReady = readyVisible.filter(x => x.selected);
+  const hiddenCnt = STATE.pusherRows.length - rows.length;
+  const pill = document.getElementById('pusherSummaryPill');
+  if (pill) pill.textContent = `${rows.length} shown (${readyVisible.length} ready, ${selectedReady.length} selected)${hiddenCnt ? ` · ${hiddenCnt} excluded/hidden` : ''}`;
+  const chkAll = document.getElementById('pusherSelectAll');
+  if (chkAll) chkAll.checked = readyVisible.length > 0 && selectedReady.length === readyVisible.length;
 }
 
 async function applyPusherSelected() {
-  const items = STATE.pusherRows.filter(r => r.selected && r.canPush);
+  const items = getFilteredPusherRows().filter(r => r.selected && r.canPush);
   if (!items.length) return showErrorBanner('Select at least one ready ad set to top up.');
   const modeLabel = 'Account Config (ON / OFF)';
   await withBusyAction('pusher_apply', `Starting Ad Pusher (${items.length} Ad Sets)...`, `Uploading unused Drive creatives (${modeLabel}).`, 'btnPusherApply', async () => {
@@ -14975,6 +15012,8 @@ async function openTopAdSetsDeployModal(leverKind) {
   if (perSetEl) perSetEl.value = '6';
   const idInput = document.getElementById('topAdSetsCampIdsInput');
   if (idInput) idInput.value = '';
+  const exInput = document.getElementById('topAdSetsTgtExclude');
+  if (exInput) exInput.value = '';
   if (window.AcctMulti) {
     const mainAccts = AcctMulti.list('topAdsAccountFilter');
     AcctMulti.set('topAdSetsTgtAcctFilter', mainAccts.length ? mainAccts : ['ALL'], true);
@@ -15047,12 +15086,15 @@ function getFilteredTopAdSetsDeployCampaigns() {
   const ctx = STATE.topAdSetsDeployCtx;
   if (!ctx || !ctx.campaigns) return [];
   const q = document.getElementById('topAdSetsTgtSearch')?.value || '';
+  const exQ = String(document.getElementById('topAdSetsTgtExclude')?.value || '').trim();
   const idQ = document.getElementById('topAdSetsCampIdsInput')?.value || '';
   const pastedIds = idQ.split(/[\s,;|\n]+/).map(s => s.trim()).filter(Boolean);
   let list = ctx.campaigns.filter(c => {
     if (!AcctMulti.has('topAdSetsTgtAcctFilter', c.account)) return false;
     if (window.StateMulti && !StateMulti.has('topAdSetsTgtStateFilter', c.state || 'Unmapped')) return false;
-    if (q && !matchesMultiSearch(q, [c.account, c.state, c.campaignName, c.campaignId])) return false;
+    const hay = [c.account, c.state, c.campaignName, c.campaignId];
+    if (exQ && matchesMultiSearch(exQ, hay)) return false;
+    if (q && !matchesMultiSearch(q, hay)) return false;
     if (pastedIds.length && !pastedIds.some(pid => String(c.campaignId) === pid || String(c.campaignId).includes(pid))) return false;
     return true;
   });
@@ -15070,6 +15112,7 @@ function selectTopAdSetsByPastedIds() {
   const ctx = STATE.topAdSetsDeployCtx;
   if (!ctx) return;
   const idQ = document.getElementById('topAdSetsCampIdsInput')?.value || '';
+  const exQ = String(document.getElementById('topAdSetsTgtExclude')?.value || '').trim();
   const pastedIds = idQ.split(/[\s,;|\n]+/).map(s => s.trim()).filter(Boolean);
   if (!pastedIds.length) return showToast('Paste at least one Campaign ID first.', 'warn');
   const maxCap = Math.max(1, Math.min(50, parseInt(document.getElementById('topAdSetsMaxPerCamp')?.value || '10', 10) || 10));
@@ -15078,6 +15121,7 @@ function selectTopAdSetsByPastedIds() {
   (ctx.campaigns || []).forEach(c => {
     if (!AcctMulti.has('topAdSetsTgtAcctFilter', c.account)) return;
     if (window.StateMulti && !StateMulti.has('topAdSetsTgtStateFilter', c.state || 'Unmapped')) return;
+    if (exQ && matchesMultiSearch(exQ, [c.account, c.state, c.campaignName, c.campaignId])) return;
     if (!pastedIds.some(pid => String(c.campaignId) === pid || String(c.campaignId).includes(pid))) return;
     const m = topAdSetCampNeedMeta(c, ctx.sourceAdSets, maxCap);
     if (m.actionable) {
@@ -15124,9 +15168,10 @@ function renderTopAdSetsDeployCampaigns() {
     }
   }
   const maxCap = Math.max(1, Math.min(50, parseInt(document.getElementById('topAdSetsMaxPerCamp')?.value || '10', 10) || 10));
-  // Prune any selection outside active Account/State filters so hidden accounts never push
+  const exQ = String(document.getElementById('topAdSetsTgtExclude')?.value || '').trim();
+  // Prune any selection outside active Account/State/Exclude filters so hidden targets never push
   (ctx.campaigns || []).forEach(c => {
-    if (!AcctMulti.has('topAdSetsTgtAcctFilter', c.account) || (window.StateMulti && !StateMulti.has('topAdSetsTgtStateFilter', c.state || 'Unmapped'))) {
+    if (!AcctMulti.has('topAdSetsTgtAcctFilter', c.account) || (window.StateMulti && !StateMulti.has('topAdSetsTgtStateFilter', c.state || 'Unmapped')) || (exQ && matchesMultiSearch(exQ, [c.account, c.state, c.campaignName, c.campaignId]))) {
       ctx.selectedCampIds.delete(c.campaignId);
     }
   });
@@ -16014,6 +16059,8 @@ async function openTopAdsDeployModal(sourceAds, defaultMode = 'existing_adset', 
   document.getElementById('topDeployMode').value = defaultMode;
   const bidEl = document.getElementById('topDeployBid');
   if (bidEl) bidEl.value = '';
+  const tdExEl = document.getElementById('topDeployExclude');
+  if (tdExEl) tdExEl.value = '';
   document.getElementById('modalTopAdsDeployTarget').classList.remove('hidden');
   renderTopDeployTargetOptions();
   if (defaultMode === 'existing_adset') {
@@ -16098,6 +16145,7 @@ async function renderTopDeployTargetOptions() {
   const trimToCap = limitMode === 'replace_to_cap';
   const targetTotalMode = limitMode !== 'max_push';
   const q = document.getElementById('topDeploySearch').value || '';
+  const exQ = String(document.getElementById('topDeployExclude')?.value || '').trim();
   const sameRLOnly = true; // root + language match is always on
   const inAcct = a => !window.AcctMulti || AcctMulti.has('topDeployTgtAcctFilter', a);
   const srcProducts = new Set(ctx.sourceAds.map(uiAdProduct));
@@ -16120,10 +16168,12 @@ async function renderTopDeployTargetOptions() {
   if (mode === 'existing_adset') {
     const idxMap = (STATE.topAdsData && STATE.topAdsData.adsetCreativeIndex) || {};
     const combinedMap = { ...idxMap, ...ctx.lookupById };
-    // Prune any selection whose account is excluded by the Account filter
+    // Prune any selection whose account is excluded by Account or Exclude filter
     Array.from(ctx.selectedTargetIds).forEach(id => {
       const m = combinedMap[id];
-      if (m && !inAcct(m.account)) ctx.selectedTargetIds.delete(id);
+      if (m && (!inAcct(m.account) || (exQ && matchesMultiSearch(exQ, [m.account, m.state, m.adsetName, m.campaignName, m.adsetId, m.offer, m.lang])))) {
+        ctx.selectedTargetIds.delete(id);
+      }
     });
     const keyOf = (p, o, l) => `${p}::${uiRootKey(o)}::${uiLangOrHindi(l).toLowerCase()}`;
     const wantKeys = new Set(ctx.sourceAds.map(a => keyOf(uiAdProduct(a), a.offer, a.lang)));
@@ -16143,7 +16193,7 @@ async function renderTopDeployTargetOptions() {
       if (waitingIds.length) {
         pendingLookupNote = `<div class="px-2 py-1.5 rounded bg-indigo-50 text-indigo-800 text-[11px] font-semibold">🔍 Looking up ${waitingIds.length} pasted Ad Set ID(s) on Meta...</div>`;
       }
-      adsets = idTokens.map(id => combinedMap[id]).filter(Boolean).filter(m => inAcct(m.account));
+      adsets = idTokens.map(id => combinedMap[id]).filter(Boolean).filter(m => inAcct(m.account) && (!exQ || !matchesMultiSearch(exQ, [m.account, m.state, m.adsetName, m.campaignName, m.adsetId, m.offer, m.lang])));
     } else {
       adsets = Object.values(combinedMap).filter(m => {
         if (!inAcct(m.account)) return false;
@@ -16152,7 +16202,9 @@ async function renderTopDeployTargetOptions() {
         if (own && own !== campProd) return false; // crossed ad set (MT ad set in AT campaign or the other way)
         if (!m.offer || !wantKeys.has(keyOf(campProd, m.offer, m.lang))) return false;
         if (!isLangAllowedForStateUi(m.lang, m.state, { campaignName: m.campaignName, allStates: m.allStates, existingLangs: m.campaignExistingLangs })) return false;
-        if (q && !matchesMultiSearch(q, [m.account, m.state, m.adsetName, m.campaignName, m.adsetId, m.offer, m.lang])) return false;
+        const hay = [m.account, m.state, m.adsetName, m.campaignName, m.adsetId, m.offer, m.lang];
+        if (exQ && matchesMultiSearch(exQ, hay)) return false;
+        if (q && !matchesMultiSearch(q, hay)) return false;
         return true;
       }).sort((a, b) => a.state.localeCompare(b.state) || a.account.localeCompare(b.account) || a.adsetName.localeCompare(b.adsetName));
     }
@@ -16204,13 +16256,14 @@ async function renderTopDeployTargetOptions() {
       const campRes = await api('/api/campaigns/existing', { method: 'POST', body: JSON.stringify({ accounts: ['ALL'], includePaused: false, includeTargeting: false }) }).catch(() => ({ campaigns: [] }));
       ctx.campaigns = campRes.campaigns || [];
     }
-    // Prune any selection whose account is excluded by the Account filter
+    // Prune any selection whose account is excluded by Account or Exclude filter
     (ctx.campaigns || []).forEach(c => {
-      if (!inAcct(c.account)) ctx.selectedTargetIds.delete(c.campaignId);
+      if (!inAcct(c.account) || (exQ && matchesMultiSearch(exQ, [c.account, c.state, c.campaignName, c.campaignId]))) ctx.selectedTargetIds.delete(c.campaignId);
     });
     const camps = (ctx.campaigns || []).filter(c => c.sampleAdsetId && inAcct(c.account)
       && srcProducts.has(uiCampaignProduct(c.campaignName))
       && ctx.sourceAds.some(a => uiAdProduct(a) === uiCampaignProduct(c.campaignName) && isLangAllowedForStateUi(a.lang, c.state, { campaignName: c.campaignName, allStates: c.allStates, existingLangs: c.existingLangs }))
+      && (!exQ || !matchesMultiSearch(exQ, [c.account, c.state, c.campaignName, c.campaignId]))
       && (!q || matchesMultiSearch(q, [c.account, c.state, c.campaignName, c.campaignId])));
     wrap.innerHTML = camps.map(c => `
       <label class="flex items-center justify-between gap-2 p-1.5 rounded hover:bg-white cursor-pointer">
