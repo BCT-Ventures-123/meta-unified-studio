@@ -1169,12 +1169,14 @@ function connectSSE() {
     if (!d.jobId) return;
     STATE.queues = STATE.queues || {};
     STATE.queues[d.jobId] = { ...d, seenAt: Date.now() };
-    if (d.finished) setTimeout(() => { if (STATE.queues[d.jobId] && STATE.queues[d.jobId].finished) { delete STATE.queues[d.jobId]; renderQueuePanel(); updateQueueBadge(); } }, 30000);
-    renderQueuePanel();
-    updateQueueBadge();
-    if (!document.getElementById('modalQueueList')?.classList.contains('hidden')) {
-      renderQueueListModalBody();
-    }
+    if (d.finished) setTimeout(() => { if (STATE.queues[d.jobId] && STATE.queues[d.jobId].finished) { delete STATE.queues[d.jobId]; debounceUi('queuePanel', () => { renderQueuePanel(); updateQueueBadge(); }, 250); } }, 30000);
+    debounceUi('queuePanel', () => {
+      renderQueuePanel();
+      updateQueueBadge();
+      if (!document.getElementById('modalQueueList')?.classList.contains('hidden')) {
+        renderQueueListModalBody();
+      }
+    }, 250);
   });
 
   es.addEventListener('top_ads_cache_updated', async () => {
@@ -12567,7 +12569,7 @@ function renderTeamActivity() {
 
 function showLiveBanner(pct, label) {
   WORK_DOCK.live = { pct: pct || 0, label: label || 'Working…' };
-  renderWorkDock();
+  debounceUi('workDock', renderWorkDock, 120);
 }
 
 function hideLiveBanner() {
