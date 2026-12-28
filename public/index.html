@@ -4039,9 +4039,13 @@
 
       <div class="flex flex-wrap items-center justify-between gap-2">
         <span id="sheetLaunchSummaryPill" class="px-3 py-1 rounded-full bg-slate-100 font-semibold text-slate-600">Paste a Google Sheet URL or rows and click Preview Sheet</span>
-        <div class="flex items-center gap-2">
-          <button type="button" onclick="toggleAllSheetLaunchRows(true)" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Select All</button>
-          <button type="button" onclick="toggleAllSheetLaunchRows(false)" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Clear</button>
+        <div class="flex flex-wrap items-center gap-2">
+          <select id="sheetLaunchAcctFilter" onchange="renderSheetLaunchPreview()" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700" title="Filter preview by Account (e.g. MA1)">
+            <option value="ALL">All Accounts</option>
+          </select>
+          <button type="button" onclick="selectOnlyFilteredSheetRows()" id="btnSheetSelectOnlyFiltered" class="hidden px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 font-bold">Select Only This Account</button>
+          <button type="button" onclick="toggleAllSheetLaunchRows(true)" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Select Visible</button>
+          <button type="button" onclick="toggleAllSheetLaunchRows(false)" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">Clear Visible</button>
         </div>
       </div>
 

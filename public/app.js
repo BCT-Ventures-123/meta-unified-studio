@@ -17581,6 +17581,7 @@ async function previewSheetLaunchRows() {
       STATE.sheetLaunchTitle = res.sheetTitle || (upload ? (upload.fileName || 'Excel / CSV') : (sheetUrl ? 'Google Sheet' : 'Pasted Rows'));
       STATE.sheetLaunchUrl = sheetUrl || '';
       STATE.sheetLaunchCampaigns = (res.campaigns || []).map(c => ({ ...c, selected: true }));
+      populateSheetLaunchAcctFilter();
       const alertsEl = document.getElementById('sheetLaunchAlerts');
       if (alertsEl) {
         const lines = [
@@ -17601,26 +17602,67 @@ async function previewSheetLaunchRows() {
   });
 }
 
-function renderSheetLaunchPreview() {
+function populateSheetLaunchAcctFilter() {
+  const sel = document.getElementById('sheetLaunchAcctFilter');
+  if (!sel) return;
   const list = STATE.sheetLaunchCampaigns || [];
+  const counts = new Map();
+  list.forEach(c => {
+    const a = String(c.accountName || '').toUpperCase() || 'OTHER';
+    const prev = counts.get(a) || { camps: 0, sets: 0 };
+    prev.camps++;
+    prev.sets += (c.adsets && c.adsets.length) || 0;
+    counts.set(a, prev);
+  });
+  const totalSets = list.reduce((s, c) => s + ((c.adsets && c.adsets.length) || 0), 0);
+  sel.innerHTML = `<option value="ALL">All Accounts (${list.length} camps · ${totalSets} sets)</option>` +
+    Array.from(counts.entries()).map(([a, st]) => `<option value="${esc(a)}">${esc(a)} (${st.camps} camps · ${st.sets} sets)</option>`).join('');
+  sel.value = 'ALL';
+}
+
+function getVisibleSheetLaunchEntries() {
+  const list = STATE.sheetLaunchCampaigns || [];
+  const acctFilter = String(document.getElementById('sheetLaunchAcctFilter')?.value || 'ALL').toUpperCase();
+  const entries = [];
+  list.forEach((c, idx) => {
+    if (acctFilter !== 'ALL' && String(c.accountName || '').toUpperCase() !== acctFilter) return;
+    entries.push({ c, idx });
+  });
+  return { list, acctFilter, entries };
+}
+
+function renderSheetLaunchPreview() {
+  const { list, acctFilter, entries } = getVisibleSheetLaunchEntries();
   const body = document.getElementById('sheetLaunchPreviewBody');
   const pill = document.getElementById('sheetLaunchSummaryPill');
   const selEl = document.getElementById('sheetLaunchSelCount');
   const master = document.getElementById('sheetLaunchMasterChk');
-  const selCount = list.filter(c => c.selected).length;
+  const onlyBtn = document.getElementById('btnSheetSelectOnlyFiltered');
+  if (onlyBtn) {
+    onlyBtn.classList.toggle('hidden', acctFilter === 'ALL' || !list.length);
+    if (acctFilter !== 'ALL') onlyBtn.textContent = `Select Only ${acctFilter} (${entries.length})`;
+  }
+  const selectedRows = list.filter(c => c.selected);
+  const selCount = selectedRows.length;
+  const selSets = selectedRows.reduce((s, c) => s + ((c.adsets && c.adsets.length) || 0), 0);
   const totalSets = list.reduce((s, c) => s + ((c.adsets && c.adsets.length) || 0), 0);
-  if (pill) pill.textContent = list.length ? `${list.length} Campaign(s) · ${totalSets} Ad Set(s)` : 'Paste a Google Sheet URL or rows and click Preview Sheet';
-  if (selEl) selEl.textContent = `${selCount} of ${list.length} campaign(s) selected`;
-  if (master) master.checked = list.length > 0 && selCount === list.length;
+  const visSelected = entries.filter(e => e.c.selected).length;
+  if (pill) pill.textContent = list.length ? `${list.length} Campaign(s) · ${totalSets} Ad Set(s)${acctFilter !== 'ALL' ? ` · Showing ${entries.length} (${acctFilter})` : ''}` : 'Paste a Google Sheet URL or rows and click Preview Sheet';
+  if (selEl) selEl.textContent = `${selCount} of ${list.length} campaign(s) selected (${selSets} set(s))`;
+  if (master) master.checked = entries.length > 0 && visSelected === entries.length;
   if (!body) return;
   if (!list.length) {
     body.innerHTML = '<tr><td colspan="7" class="p-6 text-center text-slate-400">No valid campaigns loaded yet.</td></tr>';
     return;
   }
+  if (!entries.length) {
+    body.innerHTML = `<tr><td colspan="7" class="p-6 text-center text-slate-400">No campaigns for ${esc(acctFilter)}.</td></tr>`;
+    return;
+  }
   const stOverride = document.getElementById('sheetLaunchStatusOverride')?.value || 'SHEET';
   const rawTimeOv = (document.getElementById('sheetLaunchScheduleTime')?.value || '').trim();
   const ovTimeParsed = rawTimeOv ? parse24hTimeClient(rawTimeOv) : null;
-  body.innerHTML = list.map((c, idx) => {
+  body.innerHTML = entries.map(({ c, idx }) => {
     const effStatus = stOverride === 'SHEET' ? (c.launchStatus || 'ACTIVE') : stOverride;
     const effTimer = (ovTimeParsed && !ovTimeParsed.error) ? ovTimeParsed.scheduledDisplay : (c.scheduledDisplay || '');
     const bidInfo = c.bidStrategy === 'ROAS'
@@ -17665,7 +17707,16 @@ function toggleSheetLaunchRow(idx, checked) {
 }
 
 function toggleAllSheetLaunchRows(checked) {
-  (STATE.sheetLaunchCampaigns || []).forEach(c => { c.selected = !!checked; });
+  const { entries } = getVisibleSheetLaunchEntries();
+  entries.forEach(({ c }) => { c.selected = !!checked; });
+  renderSheetLaunchPreview();
+}
+
+function selectOnlyFilteredSheetRows() {
+  const { list, acctFilter } = getVisibleSheetLaunchEntries();
+  list.forEach(c => {
+    c.selected = acctFilter === 'ALL' ? true : (String(c.accountName || '').toUpperCase() === acctFilter);
+  });
   renderSheetLaunchPreview();
 }
 
