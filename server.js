@@ -286,7 +286,14 @@ const {
   parseLaunchWorkbookAllTabs,
   parseScheduledLaunchTime
 } = require('./lib/sheet_launch');
-const { syncSheetCampaigns, pushAdsIntoExistingAdSets } = require('./lib/sheet_sync');
+const {
+  syncSheetCampaigns,
+  pushAdsIntoExistingAdSets,
+  todayIstYmd,
+  isCreatedTodayIst,
+  normalizeMatchText,
+  adsetMatchesSheetRow
+} = require('./lib/sheet_sync');
 
 const PORT = process.env.PORT || 3000;
 const HOST = process.env.HOST || undefined;
@@ -1073,6 +1080,23 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
           await verifyAccountHealth(acctName);
         }
         await resolveAccountPageId(acct, shouldStop);
+        let sheetTodayCampsPromise = null;
+        const getAcctCampaignsForTodayCheck = () => {
+          if (!sheetTodayCampsPromise) {
+            const actId = normalizeActId(acct.id);
+            sheetTodayCampsPromise = (async () => {
+              const list = [];
+              await fetchAllMeta(
+                `/${actId}/campaigns?fields=id,name,status,effective_status,created_time&limit=200`,
+                acct.token,
+                row => { if (row && row.id) list.push(row); },
+                { accountName: acctName, shouldStop }
+              ).catch(() => {});
+              return list;
+            })();
+          }
+          return sheetTodayCampsPromise;
+        };
 
         // Run 1 campaign at a time cleanly per account & 1 Ad Set sequentially per campaign (media already pre-warmed + cached per account)
         const launchOne = async (item) => {
@@ -1129,7 +1153,10 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
 
             // Check checkpoint resume state if a prior run left a campaign shell on Meta
             const doneByAIdx = new Map();
+            const skippedTodaySet = new Set();
             let resumedFromCheckpoint = false;
+            let reusedTodayCamp = false;
+            const todayYmd = todayIstYmd();
 
             if (existingCp && existingCp.campaignId) {
               broadcast('log', { jobId, owner: session.username, type: 'info', msg: `🔄 Inspecting checkpoint Campaign ${existingCp.campaignId} ("${campSpec.campName}") on ${acctName}...` });
@@ -1242,6 +1269,99 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
               }
             }
 
+            // Backend Sheet Rule: before creating a new Sheet campaign, check Meta to see if it (and its ad sets) were already launched today.
+            if (!targetCampId && item.source === 'sheet' && !resumeMode) {
+              const liveCamps = await getAcctCampaignsForTodayCheck();
+              const targetNorm = normalizeMatchText(campSpec.campName);
+              const targetCampIdHint = String(campSpec.campaignId || '').trim();
+              const todayCamp = (targetCampIdHint && liveCamps.find(c => String(c.id) === targetCampIdHint && c.effective_status !== 'DELETED' && c.effective_status !== 'ARCHIVED'))
+                || liveCamps.find(c =>
+                  c.effective_status !== 'DELETED'
+                  && c.effective_status !== 'ARCHIVED'
+                  && isCreatedTodayIst(c.created_time, todayYmd)
+                  && normalizeMatchText(c.name) === targetNorm
+                )
+                || null;
+              if (todayCamp) {
+                const todayState = await fetchCampaignResumeState(acct, todayCamp.id);
+                if (todayState.exists && Array.isArray(todayState.adsets) && todayState.adsets.length) {
+                  const campProd = /^mt\b|\bmt\b/i.test(campSpec.campName) ? 'MT' : (campSpec.product || 'AT');
+                  for (const entry of validEntries) {
+                    const matchedTodayAs = todayState.adsets.find(las => {
+                      if (!isCreatedTodayIst(las.created_time, todayYmd)) return false;
+                      if (!Array.isArray(las.adsList) || !las.adsList.length) return false;
+                      return normalizeMatchText(las.name) === normalizeMatchText(entry.subSpec.asName)
+                        || adsetMatchesSheetRow(las.name, { product: entry.subSpec.product, offer: entry.subSpec.offer, lang: entry.subSpec.lang, campProduct: campProd });
+                    });
+                    if (matchedTodayAs) {
+                      skippedTodaySet.add(entry.aIdx);
+                      broadcast('log', { jobId, owner: session.username, type: 'info', msg: `⏭️ [${acctName}] Skipping "${entry.subSpec.asName}" — already launched today (${matchedTodayAs.id}).` });
+                      logSheetEvent(item, {
+                        account: acctName,
+                        campaign: campSpec.campName,
+                        adset: entry.subSpec.asName,
+                        target: entry.subSpec.asName,
+                        targetId: String(matchedTodayAs.id),
+                        action: 'SHEET_ADSET_SKIPPED_TODAY',
+                        status: 'INFO',
+                        detail: `Skipped "${entry.subSpec.asName}" — already launched today in campaign ${todayCamp.id}.`
+                      });
+                    }
+                  }
+                  if (skippedTodaySet.size >= validEntries.length) {
+                    broadcast('log', { jobId, owner: session.username, type: 'info', msg: `⏭️ [${acctName}] Skipped "${campSpec.campName}" — all ${validEntries.length} ad set(s) already launched today (${todayCamp.id}).` });
+                    updateItemState({
+                      status: 'published',
+                      statusText: `Skipped — all ${validEntries.length} ad set(s) already launched today`,
+                      launchCheckpoint: null,
+                      selected: false,
+                      validation: { ok: true, errors: [], warnings: [`All ${validEntries.length} ad set(s) already launched today on Meta (${todayCamp.id}).`] },
+                      result: { ok: true, skippedToday: true, campaignId: String(todayCamp.id), campaignName: campSpec.campName, totalAds: 0, adsets: [] }
+                    });
+                    appendLaunchLog({
+                      account: acctName,
+                      campaignName: campSpec.campName,
+                      campaignId: String(todayCamp.id),
+                      stage: 'CAMPAIGN_SKIPPED_TODAY',
+                      status: 'info',
+                      detail: `Skipped Sheet launch — all ${validEntries.length} ad set(s) already launched today.`
+                    });
+                    logSheetEvent(item, {
+                      account: acctName,
+                      campaign: campSpec.campName,
+                      target: campSpec.campName,
+                      targetId: String(todayCamp.id),
+                      action: 'SHEET_CAMPAIGN_SKIPPED_TODAY',
+                      status: 'INFO',
+                      change: `0 launched · ${validEntries.length} skipped (today)`,
+                      detail: `Skipped campaign "${campSpec.campName}" — all ${validEntries.length} ad set(s) already launched today.`
+                    });
+                    completedBatchAdsets += validEntries.length;
+                    reportAdsetProgress();
+                    ctx.markDone(item);
+                    const skipRes = { ok: true, skippedToday: true, campaignId: String(todayCamp.id), campaignName: campSpec.campName, totalAds: 0, adsets: [] };
+                    launchResults.push(skipRes);
+                    return skipRes;
+                  }
+                  if (skippedTodaySet.size > 0) {
+                    targetCampId = String(todayCamp.id);
+                    reusedTodayCamp = true;
+                    broadcast('log', { jobId, owner: session.username, type: 'info', msg: `♻️ [${acctName}] Campaign "${campSpec.campName}" (${targetCampId}) already exists today: skipping ${skippedTodaySet.size} launched-today set(s), launching ${validEntries.length - skippedTodaySet.size} remaining.` });
+                    logSheetEvent(item, {
+                      account: acctName,
+                      campaign: campSpec.campName,
+                      target: campSpec.campName,
+                      targetId: targetCampId,
+                      action: 'SHEET_CAMPAIGN_REUSE_TODAY',
+                      status: 'INFO',
+                      change: `${skippedTodaySet.size} skipped · ${validEntries.length - skippedTodaySet.size} remaining`,
+                      detail: `Reusing today's Meta campaign ${targetCampId}; launching remaining ad set(s) only.`
+                    });
+                  }
+                }
+              }
+            }
+
             if (!targetCampId) {
               broadcast('log', { jobId, owner: session.username, type: 'info', msg: `⏳ [1/3] Creating Campaign "${campSpec.campName}" (${validEntries.length}/${rawAdsets.length} valid AdSets) on ${acctName}...` });
               targetCampId = await createCampaignShell(acct, campSpec);
@@ -1285,13 +1405,13 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
               completed: false,
               updatedAt: new Date().toISOString()
             };
-            if (doneByAIdx.size > 0) {
-              completedBatchAdsets += doneByAIdx.size;
+            if (doneByAIdx.size > 0 || skippedTodaySet.size > 0) {
+              completedBatchAdsets += doneByAIdx.size + skippedTodaySet.size;
               reportAdsetProgress();
             }
             updateItemState({
               status: 'launching',
-              statusText: `${resumedFromCheckpoint ? 'Resuming' : 'Launching'} (${cp.completedAdsets.length}/${validEntries.length} Ad Sets)...`,
+              statusText: `${resumedFromCheckpoint ? 'Resuming' : (reusedTodayCamp ? 'Launching remaining' : 'Launching')} (${cp.completedAdsets.length}/${validEntries.length} Ad Sets)...`,
               launchCheckpoint: cp,
               result: { ok: false, partial: true, campaignId: targetCampId, campaignName: campSpec.campName, adsManagerUrl, totalAds, adsets: createdAdsets.map(({ _raw, ...rest }) => rest) }
             });
@@ -1300,7 +1420,7 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
             let stoppedMidway = false;
             const pendingSlots = validEntries
               .map((entry, slot) => ({ entry, slot }))
-              .filter(({ entry }) => !doneByAIdx.has(entry.aIdx));
+              .filter(({ entry }) => !doneByAIdx.has(entry.aIdx) && !skippedTodaySet.has(entry.aIdx));
 
             await runBoundedPool(pendingSlots, 3, async ({ entry, slot }) => {
               if (shouldStop()) {
@@ -1547,8 +1667,8 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
               }
             });
 
-            if (stoppedMidway || (shouldStop() && (createdAdsets.length + skippedAdsets.length) < validEntries.length)) {
-              if (!createdAdsets.length) {
+            if (stoppedMidway || (shouldStop() && (createdAdsets.length + skippedAdsets.length + skippedTodaySet.size) < validEntries.length)) {
+              if (!createdAdsets.length && !reusedTodayCamp) {
                 await rollbackEmptyCampaign(acct, targetCampId);
                 updateItemState({
                   status: 'stopped',
@@ -1664,7 +1784,7 @@ async function handleLaunchQueue(items, launchStatus = 'ACTIVE', session, job, o
           } catch (err) {
             let msg = err.message || String(err);
             const hasPartial = !!(targetCampId && createdAdsets.length > 0);
-            if (targetCampId && createdAdsets.length === 0) {
+            if (targetCampId && createdAdsets.length === 0 && !reusedTodayCamp) {
               await rollbackEmptyCampaign(acct, targetCampId);
               msg += ` (Cleaned up empty campaign ${targetCampId})`;
               broadcast('log', { jobId, owner: session.username, type: 'info', msg: `🧹 Auto-rolled back empty campaign ${targetCampId}.` });
